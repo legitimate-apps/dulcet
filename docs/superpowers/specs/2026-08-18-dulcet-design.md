@@ -3633,12 +3633,15 @@ and reconciliation against a changed server item. The platform owns the **execut
   songs can still queue a download.
 - **Credential change mid-flight** invalidates outstanding tasks; the reconciler re-issues them.
   Finished files stay as they are: they belong to the account, not to its password.
-- **Server-side change** in a known positive source size marks the file stale. Durations can be
-  rounded differently. A stale original already at the reported length is current, and without
-  a known size it stays playable as it is. A retained original of a different length, including
-  one downloaded by hand, refreshes on an unmetered connection. It counts and plays throughout.
-  The replacement must validate at the latest reported size before its new path becomes current.
-  Playback and preload keep the previous path and its mix until they let go. **Revision 104:**
+- **Server-side change** can trigger a refresh only when the installed original matched the size
+  reported for its download. A new positive size then gets its own retry allowance, even if it
+  arrived during the first transfer. The first copy stays playable. With Original selected, a
+  retained song refreshes on an unmetered connection. With a quality cap it keeps its copy.
+  Only a validated replacement matching the latest report takes over. A valid delivery of a
+  different length leaves the old file in place and ends attempts for that size.
+  Playback and preload keep the previous path and its mix across changes of song ID. Within an
+  album, a unique match on title, disc, track number, container and known size tolerates up to
+  two seconds of duration rounding. Without both sizes the durations must match. **Revision 104:**
   there is no next sync. The change is detected when the track's album is next read live, and after
   every catalog-epoch change the albums containing downloads are re-read at concurrency 1 (§16.11
   rule 4). A track is `gone` when a successful `getAlbum` of its album no longer lists it, or when a
@@ -3682,18 +3685,13 @@ and reconciliation against a changed server item. The platform owns the **execut
   an unknown length. A failure is recorded with the core, which owns the retry boundary, and the
   executor asks WorkManager to wake it at that boundary rather than retrying by itself; anything
   thrown, an `Error` included, is such a failure, so no row stays `downloading` with no task behind
-  it. **A stopped transfer resumes.** WorkManager stops ordinary work after about ten minutes and runs
-  it again, and a cancellation leaves the row and its partial file as they are; the next run asks for
-  the rest with `Range: bytes=<partial length>-` and appends only when the answer is a 206 whose
-  `Content-Range` is exactly `bytes <partial>-<total-1>/<total>`, where `total` is the exact length
-  the first response declared, kept as the row's resume data. A 200 is taken as the whole file
-  again; any other range, or a 416, discards the partial file and restarts from zero, so a changed
-  file is never stitched onto an old prefix. This was chosen over long-running foreground work:
-  it needs no foreground-service type, permission or notification, it survives process death as
-  well as the time limit, and each run makes progress however short it is. `/rest` has no
-  validators (§16.11), so a file changed on the server to the *same* length between two runs is not
-  detected by the range check; the promoted file is still signature- and length-checked. A
-  connection failure keeps the partial file for the retry, across a relaunch too: the worker reports
+  it. **A stopped transfer can resume.** WorkManager stops ordinary work after about ten minutes.
+  For a single address, Android saves the strong ETag and declared length beside a partial file.
+  It asks for the rest with `Range: bytes=<partial length>-` and sends the tag in `If-Range`.
+  It appends only on a 206 with the same strong tag and an exact remaining range and total.
+  A 200 supplies the whole file. A mismatched 206 or a 416 triggers a new request from zero.
+  Without a strong tag or a known length, the next run starts at zero.
+  A connection failure can leave a partial file across a relaunch. The worker reports
   a failed run as finished, so the next launch finds no task for the row, and reconciliation keeps the
   partial file of an `interrupted` row of its own account that holds `Range` resume data (§28,
   2026-10-05). A refusal,
