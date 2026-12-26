@@ -3396,6 +3396,15 @@ struct DulcetReaderTrackListPage: View {
 #if os(iOS)
         .toolbar { pageToolbar(model.window) }
 #elseif os(macOS)
+        .dulcetPageBarItem(.action, isShown: libraryTarget(model.window) != nil) {
+            if let item = model.window?.header, let target = libraryTarget(model.window) {
+                DulcetMyLibraryButton(target: target, style: .toolbar, itemTitle: item.displayTitle)
+                    .dulcetToolbarMenuTint()
+            }
+        }
+        .dulcetPageBarItem(.more, isShown: model.window?.header != nil) {
+            if let item = model.window?.header { moreMenu(item, model.window).dulcetToolbarMenuTint() }
+        }
         .modifier(DulcetMacFindInAlbum(typed: $typed, isAlbum: kind == .album))
         .onChange(of: typed) { store.songSelection.reconcile(in: songList) }
         .onChange(of: model.window?.items) { _, items in
@@ -3592,41 +3601,38 @@ struct DulcetReaderTrackListPage: View {
             playbackActions(window)
 #endif
         }
-#if os(macOS)
-        .toolbar { pageToolbar(window) }
-#endif
     }
 
+#if os(macOS)
+    private func libraryTarget(_ window: DulcetLibraryWindow?) -> DulcetFavouriteTarget? {
+        kind == .album && store.libraryIsPicked ? window?.header?.favouriteTarget : nil
+    }
+#endif
+
 #if !os(tvOS)
+    private func moreMenu(_ item: DulcetReaderItem, _ window: DulcetLibraryWindow?) -> some View {
+        DulcetPageMoreMenu(identifier: "dulcet.\(kind.rawValue).more") {
+            DulcetReaderItemMenuItems(
+                item: item,
+                albumTracks: kind == .album ? window?.items.compactMap(\.downloadableTrack) : nil,
+                songs: showCompleteAlbum == nil ? nil : query
+            )
+        }
+    }
+#endif
+
+#if os(iOS)
     /// The page's More. On iOS the header is a `List` cell, and a cell scrolled out of the list
     /// takes its toolbar items with it, so the page carries them instead of the header.
     @ToolbarContentBuilder
     private func pageToolbar(_ window: DulcetLibraryWindow?) -> some ToolbarContent {
         if let item = window?.header {
-#if os(iOS)
             if kind == .album, !openedFromDownloaded, store.libraryIsPicked, let target = item.favouriteTarget {
                 ToolbarItem(placement: .primaryAction) {
                     DulcetMyLibraryButton(target: target, style: .glyph, itemTitle: item.displayTitle)
                 }
             }
-#elseif os(macOS)
-            if kind == .album, store.libraryIsPicked, let target = item.favouriteTarget {
-                ToolbarItem(placement: .primaryAction) {
-                    DulcetMyLibraryButton(target: target, style: .toolbar, itemTitle: item.displayTitle)
-                        .dulcetToolbarMenuTint()
-                }
-            }
-#endif
-            ToolbarItem(placement: .primaryAction) {
-                DulcetPageMoreMenu(identifier: "dulcet.\(kind.rawValue).more") {
-                    DulcetReaderItemMenuItems(
-                        item: item,
-                        albumTracks: kind == .album ? window?.items.compactMap(\.downloadableTrack) : nil,
-                        songs: showCompleteAlbum == nil ? nil : query
-                    )
-                }
-                .dulcetToolbarMenuTint()
-            }
+            ToolbarItem(placement: .primaryAction) { moreMenu(item, window).dulcetToolbarMenuTint() }
         }
     }
 #endif
