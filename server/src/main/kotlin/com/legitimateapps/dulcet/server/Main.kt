@@ -353,7 +353,7 @@ fun Application.dulcetModule(ctx: ServerContext) {
             else call.respondText("Dulcet Server\n\nIt is running. In the Dulcet app, enter the address of this page as the server address.\n", ContentType.Text.Plain)
         }
         players?.install(this)
-        val prefixes = if (ctx.config.routes.isEmpty()) listOf("") else (ctx.config.routes.map { it.prefix } + listOfNotNull(ctx.config.publicUrl?.takeIf { it.startsWith("https://") }?.let { "" }) + ctx.config.legacyOwnershipAnchors.map { java.net.URI(it).rawPath.orEmpty().trimEnd('/') }).distinct()
+        val prefixes = if (ctx.config.routes.isEmpty()) listOf("") else (ctx.config.routes.map { it.prefix } + listOfNotNull(ctx.config.publicUrl?.let { "" }) + ctx.config.legacyOwnershipAnchors.map { java.net.URI(it).rawPath.orEmpty().trimEnd('/') }).distinct()
         prefixes.forEach { prefix ->
             // Separate subtrees prevent Ktor from merging root/nested path nodes and
             // running another mount's interceptors around this mount's handlers.

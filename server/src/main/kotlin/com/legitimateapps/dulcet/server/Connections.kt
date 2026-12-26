@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.api.*
 import com.legitimateapps.dulcet.server.auth.User
+import com.legitimateapps.dulcet.server.streaming.Players
 import com.legitimateapps.dulcet.server.v1.ApiProblem
 import com.legitimateapps.dulcet.server.v1.hash
 import io.ktor.http.*
@@ -66,6 +67,8 @@ fun parseLegacyAnchors(text: String?): List<String> = text?.let {
 
 private val signInPage = Regex("/streaming/(open|sign-in|callback)/[a-zA-Z0-9]+")
 private val legacyDiscovery = AttributeKey<Boolean>("dulcet.legacy-discovery")
+private val legacyBase = AttributeKey<String>("dulcet.legacy-base")
+internal fun ApplicationCall.legacyBase() = attributes.getOrNull(legacyBase)
 private val receivingPrefix = AttributeKey<String>("dulcet.receiving-prefix")
 private val receivingRoute = AttributeKey<ClientRoute>("dulcet.receiving-route")
 fun ApplicationCall.configuredRoute(): ClientRoute? = attributes.getOrNull(receivingRoute)
@@ -74,9 +77,11 @@ fun ApplicationCall.configuredRoute(): ClientRoute? = attributes.getOrNull(recei
 class Connections(private val ctx: ServerContext) {
     val routes = ctx.config.routes
     private val publicPage = ctx.config.publicUrl?.takeIf { it.startsWith("https://") }?.let { ClientRoute("browser", it) }
+    private val homePage = ctx.config.publicUrl?.takeIf { it.startsWith("http://") }?.let(::checkedLegacyAnchor)
     internal fun publicSignIn(user: User): String? =
         routes.filter { it.role == "public" && it.visible(user) }.minWithOrNull(compareBy({ it.priority }, { it.id }))?.base
             ?: publicPage?.base?.takeUnless { base -> routes.any { it.base == base && !it.visible(user) } }
+            ?: homePage?.toASCIIString()
 
     val revision: Long
     init {
@@ -112,13 +117,15 @@ class Connections(private val ctx: ServerContext) {
         // Deliberate compatibility for previously configured single-origin HTTP REST clients.
         // This metadata never becomes a route in the authenticated directory.
         val legacy = if (call.request.local.scheme == "http" && path.substringAfterLast('/').removeSuffix(".view") != "getDulcetConnections")
-            ctx.config.legacyOwnershipAnchors.map { checkedLegacyAnchor(it) }.filter { anchor ->
+            (ctx.config.legacyOwnershipAnchors.map(::checkedLegacyAnchor) + listOfNotNull(homePage?.takeIf { signInPage.matches(path) })).filter { anchor ->
                 val prefix = anchor.rawPath.orEmpty().trimEnd('/')
                 anchor.host.equals(host.host, true) &&
                     (if(anchor.port < 0) 80 else anchor.port) == (if(host.port < 0) 80 else host.port) &&
-                    (path.startsWith("$prefix/rest/") || path == "$prefix/.well-known/dulcet" || path == "/.well-known/dulcet")
+                    (path.startsWith("$prefix/rest/") || path == "$prefix/.well-known/dulcet" || path == "/.well-known/dulcet" ||
+                        path.startsWith(prefix) && signInPage.matches(path.removePrefix(prefix)) && Players.fromHome(call))
             }.maxByOrNull { it.rawPath.orEmpty().length } else null
         if (legacy != null) {
+            call.attributes.put(legacyBase, legacy.toASCIIString())
             call.attributes.put(receivingPrefix, legacy.rawPath.orEmpty().trimEnd('/'))
             if (path.endsWith("/.well-known/dulcet")) call.attributes.put(legacyDiscovery, true)
             return

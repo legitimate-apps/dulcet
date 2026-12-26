@@ -1,6 +1,7 @@
 package com.legitimateapps.dulcet.server.api
 
 import com.legitimateapps.dulcet.server.ServerContext
+import com.legitimateapps.dulcet.server.legacyBase
 import com.legitimateapps.dulcet.server.streaming.AskedAlbum
 import com.legitimateapps.dulcet.server.streaming.AskedSong
 import com.legitimateapps.dulcet.server.streaming.MusicAssistantFailure
@@ -46,15 +47,15 @@ fun streamingHandlers(ctx: ServerContext): Map<String, Handler> {
         )))
     }
     fun step(call: Call, value: JsonObject): Reply {
-        val local = if ("shortUrl" in value && ctx.connections.publicSignIn(call.user) == null) j("homeOnly" to true) else emptyMap()
+        val local = if ("shortUrl" in value && ctx.connections.publicSignIn(call.user)?.startsWith("https://") != true) j("homeOnly" to true) else emptyMap()
         return extensionReply("dulcetStreamingStep", JsonObject(value + person(call) + local))
     }
     fun origin(call: Call): String {
-        val here = call.ktor.origin()
-        if (!here.startsWith("https://") && ctx.config.publicUrl?.startsWith("https://") != true && !Players.fromHome(call.ktor)) {
+        val here = call.ktor.legacyBase() ?: call.ktor.origin()
+        if (!here.startsWith("https://") && (call.ktor.legacyBase() != null || ctx.config.publicUrl?.startsWith("https://") != true) && !Players.fromHome(call.ktor)) {
             throw SubsonicError(0, "Connect at home or use the server's HTTPS address.", "https-required")
         }
-        return ctx.connections.publicSignIn(call.user) ?: ctx.config.publicUrl?.takeIf { ctx.config.routes.isEmpty() } ?: here
+        return ctx.connections.publicSignIn(call.user) ?: here
     }
     return mapOf(
         "getDulcetStreaming" to handler { c -> answer(c) },
