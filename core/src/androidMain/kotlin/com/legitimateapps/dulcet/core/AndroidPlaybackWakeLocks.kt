@@ -63,65 +63,73 @@ internal class AndroidPlaybackStartWakeLock(context: Context) {
  * and route recovery. Only recovery needs the extra wake lock.
  */
 internal class AndroidPlaybackWaitingGuard(
-    context: Context,
+    private val context: Context,
     private val wakeLock: AndroidPlaybackStartWakeLock,
     private val onPause: () -> Unit,
     private val onInterrupted: (Boolean) -> Unit,
 ) {
     private var wakeHold: Long? = null
-    private var output = AndroidPlaybackOutputGuard(context, onPause, ::interrupted)
+    private var wakeTimeout: Long? = null
+    private var output: AndroidPlaybackOutputGuard? = null
 
-    private fun interrupted(interrupted: Boolean) {
-        if (interrupted) {
-            wakeHold?.let(wakeLock::release)
-            wakeHold = null
-        } else wakeHold = wakeLock.hold(AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS)
-        onInterrupted(interrupted)
-    }
-
-    val isActive: Boolean get() = output.active
+    val isActive: Boolean get() = output != null
+    val isInterrupted: Boolean get() = output?.isInterrupted == true
     val holdsWakeLock: Boolean get() = wakeHold != null
 
     fun protectOutput(opening: AndroidPlaybackOutputGuard? = null) {
         if (isActive) return
-        if (opening != null) {
-            output = opening
-            output.onPause = onPause
-            output.onInterrupted = ::interrupted
+        val guard = opening ?: AndroidPlaybackOutputGuard(context, onPause)
+        output = guard
+        guard.onPause = onPause
+        guard.onInterrupted = { interrupted ->
+            updateWakeLock()
+            onInterrupted(interrupted)
         }
-        output.observe()
-        if (!output.requestFocus()) { release(); onPause() }
+        guard.observe()
+        if (!guard.requestFocus()) { release(); onPause() }
     }
 
     fun acquire(remainingMs: Long) {
         protectOutput()
         if (!isActive) return
-        wakeHold = wakeLock.hold(remainingMs.coerceIn(1_000L, AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS))
+        wakeTimeout = remainingMs.coerceIn(1_000L, AndroidPlaybackOutagePolicy.OUTAGE_MAX_MS)
+        updateWakeLock()
+    }
+
+    private fun updateWakeLock() {
+        wakeHold?.let(wakeLock::release)
+        wakeHold = if (isInterrupted) null else wakeTimeout?.let(wakeLock::hold)
     }
 
     fun releaseWakeLock() {
-        wakeHold?.let(wakeLock::release)
-        wakeHold = null
+        wakeTimeout = null
+        updateWakeLock()
     }
 
     fun release() {
         releaseWakeLock()
-        output.release()
+        output?.release()
+        output = null
     }
 }
 
 internal class AndroidPlaybackOutputGuard(
     context: Context,
     var onPause: () -> Unit,
-    var onInterrupted: (Boolean) -> Unit = {},
 ) {
+    var onInterrupted: (Boolean) -> Unit = {}
+    var isInterrupted = false
+        private set(value) {
+            if (field == value) return
+            field = value
+            onInterrupted(value)
+        }
+
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    var active = false
-        private set
+    private var active = false
     private var noisyRegistered = false
-    private var hasFocus = false
     private var focusRequest: AudioFocusRequest? = null
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -131,8 +139,8 @@ internal class AndroidPlaybackOutputGuard(
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         if (active) when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> onPause()
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> onInterrupted(true)
-            AudioManager.AUDIOFOCUS_GAIN -> onInterrupted(false)
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> isInterrupted = true
+            AudioManager.AUDIOFOCUS_GAIN -> isInterrupted = false
         }
     }
 
@@ -151,25 +159,20 @@ internal class AndroidPlaybackOutputGuard(
     fun release() {
         if (!active) return
         active = false
-        hasFocus = false
         if (noisyRegistered) { noisyRegistered = false; runCatching { appContext.unregisterReceiver(noisyReceiver) } }
-        audioManager?.let { m ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) focusRequest?.let { runCatching { m.abandonAudioFocusRequest(it) } }.also { focusRequest = null }
-            else @Suppress("DEPRECATION") runCatching { m.abandonAudioFocus(focusListener) }
-        }
+        focusRequest?.let { runCatching { audioManager?.abandonAudioFocusRequest(it) } }
+        focusRequest = null
     }
 
     fun requestFocus(): Boolean {
-        if (hasFocus) return true
-        val m = audioManager ?: return true
-        hasFocus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(PlatformAudioAttributes.Builder().setUsage(PlatformAudioAttributes.USAGE_MEDIA)
-                    .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MUSIC).build())
-                .setOnAudioFocusChangeListener(focusListener, main).build().also { focusRequest = it }
-            m.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        } else @Suppress("DEPRECATION") (m.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN) ==
-            AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
-        return hasFocus
+        if (focusRequest != null) return true
+        val manager = audioManager ?: return false
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(PlatformAudioAttributes.Builder().setUsage(PlatformAudioAttributes.USAGE_MEDIA)
+                .setContentType(PlatformAudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setOnAudioFocusChangeListener(focusListener, main).build()
+        if (manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+        focusRequest = request
+        return true
     }
 }
