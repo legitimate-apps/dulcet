@@ -366,7 +366,7 @@ internal class SystemMediaLibrary(
     private suspend fun mine(reader: AndroidLibraryReader): MyLibraryPublication? {
         val answer = CompletableDeferred<AndroidMyLibraryPublication?>()
         val library = AndroidMyLibrary(reader)
-        val watch = library.observe(AndroidMyLibrarySort.Alphabetical) {
+        val watch = library.observe(AndroidMyLibrarySort.UnfilteredByName) {
             when {
                 it.availability == AndroidMyLibraryAvailability.Unavailable -> answer.complete(null)
                 it.songs.isNotEmpty() || it.syncState == AndroidMyLibrarySyncState.Current ||
@@ -505,7 +505,6 @@ internal class SystemMediaLibrary(
             SHUFFLE_DOWNLOADED -> read(reader, AndroidLibraryQuery.Downloaded).playableTracks(provider)
             SHUFFLE_MINE -> mine(reader)?.songs.orEmpty().map { it.toLibraryTrack() }.filter { it.canBeQueued() }
                 .shuffled().take(SHUFFLED).mapNotNull { it.toTrack(provider) }
-                .ifEmpty { read(reader, AndroidLibraryQuery.Downloaded).playableTracks(provider) }
             else -> (if (isOnline(reader)) runCatching { read(reader, AndroidLibraryQuery.ShuffleSongs).playableTracks(provider) }.getOrNull() else null)
                 ?.takeIf { it.isNotEmpty() } ?: read(reader, AndroidLibraryQuery.Downloaded).playableTracks(provider)
         }

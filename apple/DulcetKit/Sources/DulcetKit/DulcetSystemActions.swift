@@ -183,7 +183,7 @@ public final class DulcetSystemActions {
         }
     }
 
-    public func shuffleLibrary(next: Bool? = nil) async throws {
+    public func shuffleLibrary(next: Bool? = nil, allowServerFallback: Bool = false) async throws {
         let choice = next == nil ? store?.notePlaybackChoice() : nil
         let session = try await readySession()
         let sameQueue = store?.currentQueueCheck()
@@ -193,13 +193,13 @@ public final class DulcetSystemActions {
             guard session.readerGeneration == generation else { throw Failure.changedAccount }
             try await Task.sleep(for: .milliseconds(50))
         }
-        let own = session.myLibrary.songs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack)
-        // Without the server and with none of them on the device it is what else is downloaded.
+        guard session.readerGeneration == generation else { throw Failure.changedAccount }
+        let own = session.myLibrary.unfilteredSongs.filter { !$0.isUnavailableOffline }.compactMap(\.playableTrack)
         if session.myLibrary.availability == .available, !own.isEmpty {
             try enqueue(own, kind: .library, name: DulcetStrings.myLibraryTitle, id: nil, shuffle: true, after: choice, next: next, into: sameQueue)
             return
         }
-        guard session.myLibrary.availability != .unknown else { throw Failure.unavailable }
+        guard allowServerFallback, session.myLibrary.availability != .unknown else { throw Failure.unavailable }
         try await shuffleServerLibrary(after: choice, next: next, into: sameQueue)
     }
 

@@ -97,7 +97,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         guard let library else { return }
         let both = withObservationTracking {
             guard let mine = actions.store?.librarySession?.myLibrary, mine.availability != .unknown else { return showsBoth ?? true }
-            return mine.availability == .available && !mine.songs.isEmpty
+            return mine.availability == .available && !mine.unfilteredSongs.isEmpty
         } onChange: { [weak self] in
             Task { @MainActor in self?.observeLibrary() }
         }
@@ -121,9 +121,9 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         library.updateSections([
             CPListSection(items: [
                 action("Shuffle", symbol: "shuffle") { [weak self] in try await self?.startPlaying { try await $0.shuffleLibrary() } },
-                folder("Artists", symbol: "music.mic", query: .artists, local: \.artists),
-                folder("Albums", symbol: "square.stack", query: .albums(.alphabeticalByName), local: \.albums),
-                folder("Songs", symbol: "music.note", query: .songs, local: \.songs)
+                folder("Artists", symbol: "music.mic", query: .artists, local: \.unfilteredArtists),
+                folder("Albums", symbol: "square.stack", query: .albums(.alphabeticalByName), local: \.unfilteredAlbums),
+                folder("Songs", symbol: "music.note", query: .songs, local: \.unfilteredSongs)
             ] + kept, header: "My Library", sectionIndexTitle: nil),
             CPListSection(items: server, header: "Server Library", sectionIndexTitle: nil)
         ])
@@ -691,15 +691,14 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         } onChange: { [weak self] in
             self?.observe()
         }
-        if let session, session.account != nil { if localItems(session) == nil { model.open(in: session) } }
+        if let session, session.account != nil { if local == nil { model.open(in: session) } }
         else { store.prepareForExternalPlayback() }
     }
 
-    /// The person's own Library when that is what the phone shows, and there is something in it.
     private func localItems(_ session: DulcetLibrarySession) -> [DulcetReaderItem]? {
         guard let local, session.myLibrary.availability == .available else { return nil }
         let items = session.myLibrary[keyPath: local]
-        return items.isEmpty ? nil : Self.byName(items)
+        return Self.byName(items)
     }
 
     private static func byName(_ items: [DulcetReaderItem]) -> [DulcetReaderItem] {
@@ -712,7 +711,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
             return patience.waitForAccount(template, store: store)
         }
         let own = localItems(session)
-        let window = own == nil ? model.window : nil
+        let window = local == nil ? model.window : nil
         guard var items = own ?? window?.playlists(in: folder, on: session.account?.providerInstanceID), own != nil || window?.freshness != .loading,
               !(window?.items.isEmpty == true && window?.itemsState == .loading) else { return patience.wait(template, online: session.isOnline) }
         patience.end()

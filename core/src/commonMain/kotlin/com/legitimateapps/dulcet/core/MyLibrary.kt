@@ -110,7 +110,7 @@ internal enum class MyLibraryMembership {
     Unknown,
 }
 
-internal enum class MyLibrarySort { RecentlyAdded, Alphabetical }
+internal enum class MyLibrarySort { RecentlyAdded, Alphabetical, UnfilteredByName }
 
 // ---- Transport ------------------------------------------------------------------------------------
 
@@ -1450,6 +1450,7 @@ internal class MyLibrary(
         sort: MyLibrarySort, items: List<T>, category: String, name: (T) -> String, stripArticles: Boolean, id: (T) -> String, rank: (T) -> Long, item: (T) -> LibraryItem,
     ): List<T> = when (sort) {
         MyLibrarySort.RecentlyAdded -> items.sortedWith(compareByDescending<T> { rank(it) }.thenBy { id(it) })
+        MyLibrarySort.UnfilteredByName -> items.sortedByCatalogKey(stripArticles, name, id)
         MyLibrarySort.Alphabetical -> reader.applyMyLibraryCategory(items, category, name, stripArticles, id, rank, item = item)
     }
 
