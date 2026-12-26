@@ -37,6 +37,22 @@ class PlaybackServiceOwnershipTest {
         } finally { lifecycle.destroy() }
         assertTrue(service.sessions.isEmpty())
     }
+
+    @Test fun aDetachedSessionCanBeUsedAgainOrReleased() {
+        val lifecycle = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = lifecycle.get()
+        try {
+            val player = assertNotNull(service.ensurePlayback())
+            val session = service.sessions.single()
+            service.removeSession(session)
+            assertSame(player, service.ensurePlayback())
+            assertSame(session, service.sessions.single())
+            service.removeSession(session)
+            service.releasePlayback()
+            assertTrue(player.isClosed)
+        } finally { lifecycle.destroy() }
+    }
+
     @Test fun mediaBrowserCanSubscribeToTheBrowseRootAndBuiltInFolders() {
         val lifecycle = Robolectric.buildService(PlaybackService::class.java).create()
         val service = lifecycle.get()

@@ -204,6 +204,7 @@ class PlaybackService : MediaLibraryService() {
      */
     @OptIn(UnstableApi::class)
     fun ensurePlayback(): AndroidPlaybackController? {
+        ensureSessionAdded()
         val store = AndroidAccountCredentialStore(this)
         val activeId = store.activeAccountId()
         if (activeId != null && AndroidAccountData.removalInProgress(activeId)) return null
@@ -327,6 +328,7 @@ class PlaybackService : MediaLibraryService() {
 
     @OptIn(UnstableApi::class)
     private fun onControllerState(state: AndroidPlaybackState) {
+        if (state.playWhenReady) ensureSessionAdded()
         if (notice === Removed && state.playWhenReady) notice = Media3
         if ((notice as? Opening)?.handover != null && !state.playWhenReady) removeStart()
         surfacePlayer?.sync(state)
@@ -404,6 +406,10 @@ class PlaybackService : MediaLibraryService() {
         return ok
     }
 
+    private fun ensureSessionAdded() {
+        session?.let { if (!isSessionAdded(it)) addSession(it) }
+    }
+
     private fun teardownPlayback(stopController: Boolean) {
         favouriteWatch?.close(); favouriteWatch = null; watchedTrackRawId = null; currentFavourite = null
         widgetMetadataListener?.let { playback?.sessionPlayer?.removeListener(it) }; widgetMetadataListener = null
@@ -411,7 +417,10 @@ class PlaybackService : MediaLibraryService() {
         libraryCallback?.close(); libraryCallback = null
         lastArtworkTrackId = null; lastWidgetDisplay = null; lastButtonState = null
         if (stopController) playback?.stop()
-        session?.let { removeSession(it); it.release() }
+        session?.let {
+            if (isSessionAdded(it)) removeSession(it)
+            it.release()
+        }
         playback?.close()
         session = null; surfacePlayer = null; playback = null; playbackAccountId = null; playbackRecord = null; playbackEndpointAccount = null
     }
@@ -538,6 +547,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun openConnectionForSystemPlay() {
         val controller = playback ?: return
+        ensureSessionAdded()
         libraryCallback?.openConnectionForPlayback(controller)
     }
 
