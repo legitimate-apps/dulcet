@@ -1,8 +1,6 @@
 package com.legitimateapps.dulcet
 
-import android.os.Looper
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
@@ -15,24 +13,22 @@ import androidx.compose.ui.test.performClick
 import com.legitimateapps.dulcet.core.AndroidLibraryCachedReason
 import com.legitimateapps.dulcet.core.AndroidLibraryFreshness
 import com.legitimateapps.dulcet.core.AndroidLibraryPublication
-import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
 import com.legitimateapps.dulcet.core.ListenNowShelf
 import com.legitimateapps.dulcet.library.*
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
-import java.util.concurrent.TimeUnit
+import com.legitimateapps.dulcet.search.conformance.closeLibraryReader
+import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import kotlin.test.fail
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** Listen Now when the server goes away: the page keeps what it has, and something on it says so. */
@@ -52,10 +48,7 @@ class PhoneListenNowOfflineTest {
 
     @After fun close() {
         if (::session.isInitialized) session.close()
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        while (!closed && System.nanoTime() < deadline) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        closeLibraryReader()
         server.close()
         context.deleteDatabase("dulcet.db")
     }
@@ -76,9 +69,7 @@ class PhoneListenNowOfflineTest {
     /** A new process in everything but the process: the reader closed, the same database, a new session. */
     private fun relaunch() {
         compose.runOnIdle { session.close() }
-        var closed = false
-        AndroidLibraryReader.closeCurrent { closed = true }
-        await("the reader to close") { closed }
+        closeLibraryReader()
         compose.runOnIdle { launch.intValue++ }
     }
 
@@ -88,8 +79,12 @@ class PhoneListenNowOfflineTest {
     private fun statements() = tags().filter { it in setOf("library.saved", "library.connection", "listenNow.freshness") }
 
     private fun await(what: String, condition: () -> Boolean) {
-        try { compose.waitUntil(30_000) { shadowOf(Looper.getMainLooper()).idle(); condition() } }
-        catch (e: Throwable) { fail("$what (${e.message}); tags=${tags()}; connection=${session.connection.value}; shelf=${shelf?.freshness}") }
+        waitOnMain(
+            what,
+            compose = compose,
+            detail = { "tags=${tags()}; connection=${session.connection.value}; shelf=${shelf?.freshness}" },
+            condition = condition,
+        )
     }
 
     @Test fun aSessionThatLosesTheServerMidUseSaysSoOnceAndKeepsTheShelf() {
@@ -185,7 +180,6 @@ class PhoneListenNowOfflineTest {
         server.close()
         relaunch()
         await("the session to find the server gone and its shelves to settle") {
-            compose.waitForIdle() // A full-suite run has timed out with the page settled but not yet composed.
             session.connection.value is LibraryConnectionState.Offline && tags().none { it.endsWith(".loading") }
         }
         println("PHONE LISTEN NOW RELAUNCH read=$read kept=${shelves()} tags=${tags()}")

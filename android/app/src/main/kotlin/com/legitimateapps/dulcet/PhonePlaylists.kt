@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -87,6 +88,7 @@ import com.legitimateapps.dulcet.downloads.DownloadRequests
 import com.legitimateapps.dulcet.downloads.downloadItem
 import com.legitimateapps.dulcet.downloads.playlistDownloadLine
 import com.legitimateapps.dulcet.downloads.rememberDownloadStatuses
+import com.legitimateapps.dulcet.downloads.rememberLacksDownloadSpace
 import com.legitimateapps.dulcet.downloads.rememberPlaylistDownload
 import com.legitimateapps.dulcet.library.LibraryObservation
 import com.legitimateapps.dulcet.library.PlaylistQuestion
@@ -175,12 +177,15 @@ internal fun PlaylistsList(
     var note by remember { mutableStateOf<String?>(null) }
     val questions by session.playlistQuestions.asking.collectAsState()
     val playlists = current?.items.orEmpty().filterIsInstance<AndroidLibraryItem.Playlist>()
-    val settledEmpty = current != null && current.items.isEmpty() && current.itemsState == AndroidLibraryItemsState.Present &&
+    val filtered = controls.filter.isNotBlank() && controls.filter != "all"
+    val rows = current.playlistRows(typed = filtered)
+    val settledEmpty = current != null && current.items.isEmpty() && rows.folders.isEmpty() &&
+        current.itemsState == AndroidLibraryItemsState.Present &&
         current.freshness !is AndroidLibraryFreshness.Unavailable && current.freshness != AndroidLibraryFreshness.Loading
     PullToRefreshBox(isRefreshing = current?.freshness == AndroidLibraryFreshness.Loading && current.items.isNotEmpty(),
         onRefresh = session::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize().testTag("library.playlists")) {
-            if (settledEmpty) {
+            if (settledEmpty && !filtered && questions.isEmpty()) {
                 item {
                     ConnectionNotices(session, accountNotices = false)
                     EmptyState(
@@ -198,18 +203,26 @@ internal fun PlaylistsList(
                     Column {
                         ConnectionNotices(session, accountNotices = false)
                         // Filter and sort stay hidden while there is nothing to act on.
-                        if (playlists.isNotEmpty() || controls.filter.isNotBlank()) {
+                        if (playlists.isNotEmpty() || filtered) {
                             OutlinedTextField(
                                 value = controls.filter.takeUnless { it == "all" }.orEmpty(),
                                 onValueChange = controls::filter,
                                 placeholder = { Text(stringResource(SharedR.string.library_filter)) },
                                 leadingIcon = { Icon(DulcetIcons.Search, null) },
+                                trailingIcon = if (filtered) {
+                                    {
+                                        IconButton(onClick = { controls.filterChoice("all") },
+                                            modifier = Modifier.testTag("library.playlists.filter.clear")) {
+                                            Icon(PhoneSearchIcons.Clear, stringResource(R.string.restyle_search_clear))
+                                        }
+                                    }
+                                } else null,
                                 singleLine = true,
                                 shape = CircleShape,
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = DulcetSpacing.pageGutter)
                                     .testTag("library.playlists.filter"),
                             )
-                            LibraryFilterChips(
+                            if (playlists.isNotEmpty()) LibraryFilterChips(
                                 controls.filter, controls::filterChoice, "playlists", showFilters = false,
                                 sorts = titleSortChoices(), selectedSort = controls.sort, onSort = controls::choose,
                             )
@@ -233,9 +246,18 @@ internal fun PlaylistsList(
                                 question.name ?: playlists.firstOrNull { it.rawId == question.localId }?.name,
                                 "library.playlists.question.${question.localId}")
                         }
+                        if (settledEmpty && filtered) {
+                            EmptyState(
+                                icon = DulcetIcons.QueueMusic,
+                                title = stringResource(R.string.search_empty),
+                                body = stringResource(R.string.library_empty_filter_body),
+                                modifier = Modifier.testTag("library.playlists.empty"),
+                                fillsPage = true,
+                            )
+                        }
                     }
                 }
-                playlistRows(account, current.playlistRows(typed = controls.filter.isNotBlank() && controls.filter != "all"), actions, myLibrary, ofServer == true)
+                playlistRows(account, rows, actions, myLibrary, ofServer == true)
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
@@ -329,6 +351,7 @@ internal fun PlaylistScreen(
     val context = LocalContext.current
     val requests = downloadRequests ?: remember(context) { AccountDownloadRequests.of(context) }
     val downloads = rememberDownloadStatuses(requests)
+    val lacksSpace = rememberLacksDownloadSpace(requests)
     val created by session.createdPlaylists.collectAsState()
     LaunchedEffect(created[rawId]) { created[rawId]?.let { actions.followPlaylist(rawId, it) } }
     val surface = rememberSurface(session, "playlist:$rawId") { openPlaylist(rawId) }
@@ -408,7 +431,9 @@ internal fun PlaylistScreen(
                         }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             val wanted = playlistDownload?.wanted == true
-                            if (!wanted) PhoneMenuItem(
+                            val waitingSpace = playlistDownload != null && wanted && lacksSpace && playlistDownload.pendingCount > 0 &&
+                                !(playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount)
+                            if (!wanted || waitingSpace) PhoneMenuItem(
                                 text = { Text(stringResource(SharedR.string.download_album)) },
                                 leadingIcon = { Icon(DulcetIcons.Download, null) },
                                 onClick = { menu = false; requests.setPlaylistDownload(rawId, true) },
@@ -499,7 +524,7 @@ internal fun PlaylistScreen(
                     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         val ownerLine = resources.playlistOwnerLine(playlist)
                         val pendingLine = resources.playlistPendingLine(playlist)
-                        val downloadStatus = resources.playlistDownloadLine(playlistDownload)
+                        val downloadStatus = resources.playlistDownloadLine(playlistDownload, lacksSpace)
                         val playlistWaitingWiFi = playlistDownload != null && playlistDownload.wanted &&
                             playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount
                         LibraryDetailHeader(
@@ -744,6 +769,8 @@ private fun EditableEntry(
     val moveUp = stringResource(R.string.playlist_move_up)
     val moveDown = stringResource(R.string.playlist_move_down)
     val remove = stringResource(R.string.playlist_remove_entry)
+    val latestOnMove by rememberUpdatedState(onMove)
+    val latestDrag by rememberUpdatedState(drag)
     ListItem(
         headlineContent = {
             WrappedTitleText(track.title ?: stringResource(R.string.playlist_unknown_entry),
@@ -760,16 +787,17 @@ private fun EditableEntry(
                 }
                 ReorderHandle(stringResource(R.string.playlist_drag_entry),
                     Modifier.testTag("playlist.entry.$position.drag").pointerInput(position) {
+                        var commit: ((Int) -> Unit)? = null
                         detectDragGesturesAfterLongPress(
-                            onDragStart = { drag.begin(position) },
-                            onDragEnd = { drag.drop(onMove) },
-                            onDragCancel = { drag.clear() },
+                            onDragStart = { commit = latestOnMove; latestDrag.begin(position) },
+                            onDragEnd = { commit?.let(latestDrag::drop); commit = null },
+                            onDragCancel = { commit = null; latestDrag.clear() },
                         ) { change, dragAmount ->
                             change.consume()
-                            val row = drag.rowHeightPx
-                            if (row <= 0f || drag.active < 0) return@detectDragGesturesAfterLongPress
-                            drag.offset = (drag.offset + dragAmount.y)
-                                .coerceIn(-(drag.active * row) - row / 2, ((drag.count - 1 - drag.active) * row) + row / 2)
+                            val row = latestDrag.rowHeightPx
+                            if (row <= 0f || latestDrag.active < 0) return@detectDragGesturesAfterLongPress
+                            latestDrag.offset = (latestDrag.offset + dragAmount.y)
+                                .coerceIn(-(latestDrag.active * row) - row / 2, ((latestDrag.count - 1 - latestDrag.active) * row) + row / 2)
                         }
                     },
                 )

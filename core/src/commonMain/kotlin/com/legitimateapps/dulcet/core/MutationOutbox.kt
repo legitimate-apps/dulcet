@@ -524,6 +524,8 @@ private fun DomainError.failureClass(): FailureClass = when (this) {
     // Credentials refused — reached only as the ping's own failure, since the flush pings first:
     // every change is held for the person to sign in again.
     is DomainError.Auth -> FailureClass.Held
+    // Somebody else's server stands at the address. Nothing was sent; it goes to the person's own when that answers again.
+    DomainError.Protocol.ServerIdentityChanged -> FailureClass.Transport
     is DomainError.Protocol -> FailureClass.ThisChange
     else -> FailureClass.Transport
 }
@@ -534,6 +536,7 @@ private fun DomainError.failureClass(): FailureClass = when (this) {
  */
 private fun DomainError.provesNotApplied(mayHaveArrived: Boolean): Boolean = when (this) {
     DomainError.Transport.Unreachable -> !mayHaveArrived
+    DomainError.Protocol.ServerIdentityChanged -> true
     is DomainError.Security -> true
     is DomainError.Auth -> true
     is DomainError.Server.HttpStatus -> provesNotApplied

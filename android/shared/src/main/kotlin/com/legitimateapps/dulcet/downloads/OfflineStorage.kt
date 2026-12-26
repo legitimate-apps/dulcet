@@ -44,6 +44,8 @@ public data class OfflineStoragePresentation(
     val stats: OfflineLibraryStats,
     val actions: OfflineStorageActions,
     val allowMobileData: Boolean = false,
+    val lacksSpace: Boolean = false,
+    val reachedAccountLimit: Boolean = false,
 )
 
 @Composable
@@ -57,8 +59,10 @@ public fun rememberOfflineStorage(): OfflineStoragePresentation? {
     val current = controller ?: return null
     val settings by current.offlineSettings.collectAsState()
     val stats by current.offlineStats.collectAsState()
+    val lacksSpace by current.lacksSpace.collectAsState()
+    val reachedAccountLimit by current.reachedAccountLimit.collectAsState()
     val actions = remember(current, downloadSettings, scope) {
         OfflineStorageActions(current, downloadSettings) { block -> scope.launch(Dispatchers.IO) { block() } }
     }
-    return OfflineStoragePresentation(settings, stats, actions, allowMobileData)
+    return OfflineStoragePresentation(settings, stats, actions, allowMobileData, lacksSpace, reachedAccountLimit)
 }

@@ -14,6 +14,7 @@ import com.legitimateapps.dulcet.core.*
 internal class SessionSurfacePlayer(
     context: Context,
     private val controller: AndroidPlaybackController,
+    private val onPlayRequested: () -> Unit = {},
 ) : ForwardingSimpleBasePlayer(controller.sessionPlayer) {
     private val appContext = context.applicationContext
     private var lastState = controller.state.value
@@ -98,11 +99,19 @@ internal class SessionSurfacePlayer(
         if (cachedPlaylist.isNotEmpty()) builder.setPlaylist(cachedPlaylist).setCurrentMediaItemIndex(windowCurrentIndex)
         if (opening) {
             builder.setPlaybackState(Player.STATE_BUFFERING).setPlayerError(null)
+                .setContentPositionMs(state.positionMilliseconds.coerceAtLeast(0L))
                 .setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
         } else if (state.hasSession && state.playWhenReady && !base.playWhenReady) {
             builder.setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        } else if (state.hasSession && !state.playWhenReady && state.error == null && base.playbackState == Player.STATE_IDLE) {
+            builder.setPlayerError(null).setContentPositionMs(state.positionMilliseconds.coerceAtLeast(0L))
         }
         return builder.build()
+    }
+
+    override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        if (playWhenReady) onPlayRequested()
+        return super.handleSetPlayWhenReady(playWhenReady)
     }
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
