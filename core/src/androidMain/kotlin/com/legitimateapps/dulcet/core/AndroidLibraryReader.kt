@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.TimeSource
 
 /**
  * The Android composition root of the reader (spec §16.18, the Android paragraph): one
@@ -1487,6 +1488,7 @@ public class AndroidLibrarySearch internal constructor(
 
     public fun updateQuery(text: String) {
         if (listener.get() == null) return
+        val typedAt = TimeSource.Monotonic.markNow()
         lastTyped.set(text)
         owner.onReader(onDropped = ::emitClosed) {
             memory.type(text)
@@ -1496,7 +1498,7 @@ public class AndroidLibrarySearch internal constructor(
                 return@onReader
             }
             try {
-                current.updateQuery(text)
+                current.updateQuery(text, typedAt)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {

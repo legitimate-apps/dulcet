@@ -71,6 +71,7 @@ internal abstract class ReaderHandle(
         retryFirstListRead = false
         internalFailure = false
         deferredForCar = false
+        retry.answered()
     }
 
     /**
@@ -105,7 +106,8 @@ internal abstract class ReaderHandle(
      * is issued and before any loading state is published (CONF-76).
      */
     fun start() {
-        revalidationPending = reader.online && try {
+        failure = retry.busy
+        revalidationPending = reader.online && failure == null && try {
             needsRevalidation()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -116,7 +118,7 @@ internal abstract class ReaderHandle(
         if (revalidationPending) {
             launchRead {
                 try {
-                    performRevalidate(RevalidateCause.Open)
+                    revalidateAutomatically(RevalidateCause.Open)
                 } finally {
                     revalidationPending = false
                 }
@@ -128,7 +130,21 @@ internal abstract class ReaderHandle(
 
     /** Revalidates under this window's lock; the reader's reconnect and epoch refresh call this. */
     suspend fun revalidate(cause: RevalidateCause) {
-        guarded { lock.withLock { performRevalidate(cause) } }
+        guarded { lock.withLock { revalidateAutomatically(cause) } }
+    }
+
+    /** Even a forced reread after a write is automatic. Only refresh() goes straight through. */
+    protected suspend fun revalidateAutomatically(cause: RevalidateCause) {
+        val busy = retry.busy
+        if (busy == null) {
+            performRevalidate(cause)
+            return
+        }
+        if (cause == RevalidateCause.Refresh) readOwed = true
+        if (!revalidationPending && retry.due != null && (failure ?: owedFailure()) === busy) return
+        if (owedFailure() !== busy) failure = busy
+        revalidationPending = false
+        emitSnapshot()
     }
 
     /**
@@ -190,7 +206,7 @@ internal abstract class ReaderHandle(
 
     /** During [readFailedAgain] the screen goes on saying what failed until there is an answer, so its line doesn't come and go. */
     private var readsFailedAgain = false
-    internal val retry = reader.ReadRetry()
+    internal val retry = reader.ReadRetry(query.serverList)
 
     /** Reads this screen again if its last read failed in a way that passes; the reader's timer calls this. */
     suspend fun readFailedAgain() = guarded {
@@ -202,7 +218,7 @@ internal abstract class ReaderHandle(
                         retryFirstListRead = false
                         readOwed = true
                     }
-                    performRevalidate(takeOwed(RevalidateCause.Open))
+                    revalidateAutomatically(RevalidateCause.Open)
                 } finally {
                     readsFailedAgain = false
                 }
@@ -275,7 +291,7 @@ internal abstract class ReaderHandle(
      * before it publishes anything, and it clears the flag whether or not it reads.
      */
     fun prepareForReconnect() {
-        if (closed) return
+        if (closed || retry.busy != null) return
         val coming = try {
             owesMore() || willReadOnReconnect()
         } catch (cancelled: CancellationException) {
@@ -793,7 +809,7 @@ internal class ListWindow(
         revalidationPending = reader.online && needsRevalidation()
         if (revalidationPending) launchRead {
             try {
-                performRevalidate(RevalidateCause.Open)
+                revalidateAutomatically(RevalidateCause.Open)
             } finally {
                 revalidationPending = false
             }
@@ -854,7 +870,7 @@ internal class ListWindow(
             emitSnapshot()
             if (revalidationPending) launchRead {
                 try {
-                    performRevalidate(RevalidateCause.Open)
+                    revalidateAutomatically(RevalidateCause.Open)
                 } finally {
                     revalidationPending = false
                 }
@@ -863,7 +879,7 @@ internal class ListWindow(
         }
         val epoch = reader.sessionEpoch ?: return
         if (!reader.online) return
-        if (needsMoreForSongs(epoch)) launchRead { performRevalidate(RevalidateCause.Open) }
+        if (needsMoreForSongs(epoch)) launchRead { revalidateAutomatically(RevalidateCause.Open) }
     }
 
     /** What the chosen sort or filter needs read that is not here yet. */
@@ -1624,7 +1640,7 @@ internal class ListWindow(
         // extended once that read has made it live.
         if (!liveThisSession) {
             if (!readFirstIfUnread) return ExtendResult.NotMade
-            performRevalidate(RevalidateCause.Open)
+            revalidateAutomatically(RevalidateCause.Open)
             if (closed || !liveThisSession) return ExtendResult.NotMade
             return extend(mode, confirming, readFirstIfUnread = false)
         }
