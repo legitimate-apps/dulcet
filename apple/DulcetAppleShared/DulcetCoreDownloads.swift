@@ -1960,14 +1960,11 @@ final class DulcetCoreDownloadController: NSObject, DulcetDownloadControlling, D
         // On the main actor this guard and all mutations below run without another await.
         guard !Task.isCancelled,
               removalGeneration == reconciliationGeneration else { return false }
+        let timeout = beginDeletion()
+        guard timeout > 0, let client else { return false }
         removedTaskIdentifiers.formUnion(tasks.map(\.taskIdentifier))
         tasks.forEach { $0.cancel() }
-        guard let client else {
-            account = nil
-            removeSecuredDownloadInbox()
-            return true
-        }
-        let outcome = client.removeAccountDataWithin(timeoutMillis: beginDeletion())
+        let outcome = client.removeAccountDataWithin(timeoutMillis: timeout)
         guard outcome.errorKind == nil else { return false }
         removeSecuredDownloadInbox()
         client.close()

@@ -38,11 +38,8 @@ if '    private func removeAccountData(beginDeletion:' in download_source:
 framing = (method(download_source, 'cancelFramingVerifications')
            if '    private func cancelFramingVerifications(' in download_source else '')
 presentation = source('apple/DulcetKit/Sources/DulcetKit/AccountConnectionPresentation.swift')
-extra = ['watchRemovalStep', 'logRemovalFailure'] if 'func watchRemovalStep(' in presentation else []
-if 'func completeCommittedRemoval(' in presentation:
-    extra.append('completeCommittedRemoval')
-if 'func recoverAccount(' in presentation:
-    extra.append('recoverAccount')
+extra = [name for name in ['watchRemovalStep', 'logRemovalFailure', 'completeCommittedRemoval',
+                           'recoverAccount', 'endRemoval'] if f'func {name}(' in presentation]
 methods = '\n'.join(method(presentation, name) for name in
                     ['removeAccount', 'failAccountRemoval', 'cancelAccountRemoval', 'dismissAccountRemovalFailure'] + extra)
 
@@ -192,6 +189,12 @@ struct Snapshot {
 @MainActor final class Presentation {
     var currentSnapshot = Snapshot()
     var accountRemovalStatus: Removal = .idle
+    var pendingConnection: (() -> Void)?
+    var questionedServerID: String?
+    var replacementAllowsSending = false
+    func libraryQuestionAnswered(_ id: String) {}
+    func clearReplacementQuestion() {}
+    func endDroppedKeys() {}
     var generation = 0
     var artworkGeneration = 0
     var ownerArtworkKeys: [String: String] = [:]

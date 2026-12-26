@@ -1008,6 +1008,7 @@ public final class DulcetPresentationStore {
     }
 
     public func removeAccount() {
+        if (source as? any DulcetSavedServerManaging)?.retryFailedReplacement() == true { return }
         signOutOffer = nil
         signOutOfferSequence += 1
         let attempt = signOutOfferSequence
@@ -1037,8 +1038,8 @@ public final class DulcetPresentationStore {
 
     private func removeAccountNow(discarding count: Int64? = 0) {
         guard signOutOwner == signOutAccountID else { return }
-        queueFeeder.stop()
         guard let manager = source as? any DulcetSavedServerManaging else {
+            queueFeeder.stop()
             source.send(.removeAccount)
             return
         }
@@ -1695,6 +1696,7 @@ public final class DulcetPresentationStore {
     }
 
     private func receive(_ snapshot: DulcetSnapshot) {
+        if snapshot.accountRemoval == .removing, storedSnapshot.accountRemoval != .removing { queueFeeder.stop() }
         if signOutOffer != nil, signOutOwner != signOutAccountID { dismissSignOutOffer() }
         if Self.isPlaybackTick(snapshot, after: storedSnapshot) {
             withMutation(keyPath: \.playbackElapsed) { storedSnapshot = snapshot }
