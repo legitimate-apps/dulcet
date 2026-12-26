@@ -231,7 +231,7 @@ private struct DulcetStreamingStepSheet: View {
                 if services.step?.kind == .form, services.step?.isSignIn != true {
                     ToolbarItem(placement: .confirmationAction) {
                         if services.isSending { ProgressView().controlSize(.small) } else {
-                            Button(DulcetStrings.connect, action: send).disabled(!isComplete).accessibilityIdentifier("dulcet.streaming.send")
+                            Button(asksNothing ? DulcetStrings.streamingContinue : DulcetStrings.connect, action: send).disabled(!isComplete).accessibilityIdentifier("dulcet.streaming.send")
                         }
                     }
                 }
@@ -295,15 +295,18 @@ private struct DulcetStreamingStepSheet: View {
 
     private var form: some View {
         Form {
+            if asksNothing, let text = services.step?.text {
+                Section { Text(text) } header: { if let title = services.step?.title { Text(title).textCase(nil) } }
+            }
             Section {
                 // What only a specialist needs stays out unless something is wrong with it.
                 ForEach((services.step?.fields ?? []).filter { !$0.isAdvanced || $0.error != nil }) { field($0) }
             } header: {
-                if let title = services.step?.title { Text(title).textCase(nil) }
+                if !asksNothing, let title = services.step?.title { Text(title).textCase(nil) }
             } footer: {
                 VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
                     if let error = services.step?.error { Text(error).dulcetForeground(.dangerIconOnWindow) }
-                    if let text = services.step?.text { Text(text) }
+                    if !asksNothing, let text = services.step?.text { Text(text) }
                 }
             }
         }
@@ -332,6 +335,9 @@ private struct DulcetStreamingStepSheet: View {
         }
         .accessibilityIdentifier("dulcet.streaming.field.\(field.id)")
     }
+
+    /// A page to read and agree to.
+    private var asksNothing: Bool { services.step?.fields.allSatisfy { $0.kind == .note } == true }
 
     private var isComplete: Bool {
         (services.step?.fields ?? []).allSatisfy { !$0.isRequired || $0.kind == .note || !(typed[$0.id] ?? $0.value ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
