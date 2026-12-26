@@ -1437,13 +1437,16 @@ public class AppleDownloadClient(
     private fun <T> readOnPlanner(completion: (T?) -> Unit, read: (DulcetDatabase, String) -> T): AppleDownloadOperation {
         val serverId = account.providerInstanceId
         val held = if (reconciled && !closed && !initializationFailed) engine?.heldMediaBinding(serverId) else null
-        return AppleDownloadOperationImpl(scope) {
+        var answered = false
+        // Whoever waits for the answer gets one, also when the account is closed first.
+        return AppleDownloadOperationImpl(scope, onCancel = { if (!answered) completion(null) }) {
             withContext(plannerLane) {
                 val result = if (held == null) null else try {
                     openPlanner()?.readBound(serverId, held.epoch) { read(it, serverId) }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) { null }
+                answered = true
                 try { completion(result) } catch (_: Throwable) { }
             }
         }
@@ -1931,11 +1934,13 @@ private fun cloneDownloadFileOnApple(source: Path, destination: Path): Boolean =
 
 private class AppleDownloadOperationImpl(
     scope: CoroutineScope,
+    onCancel: () -> Unit = {},
     block: suspend () -> Unit,
 ) : AppleDownloadOperation {
     private val job: Job = scope.launch(start = CoroutineStart.LAZY) { block() }
 
     init {
+        job.invokeOnCompletion { if (it is CancellationException) onCancel() }
         scope.launch { job.start() }
     }
 
