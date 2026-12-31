@@ -32,10 +32,12 @@ struct DulcetShareSongMenuItem: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dulcetSongShareHost) private var host
     let track: DulcetTrack
+    /// The one word under an icon.
+    var short = false
 
     var body: some View {
         if let host, DulcetSongLink(track) != nil {
-            Button(DulcetStrings.shareSong, systemImage: "square.and.arrow.up") { store.share(track, from: host) }
+            Button(short ? DulcetStrings.shareShort : DulcetStrings.shareSong, systemImage: "square.and.arrow.up") { store.share(track, from: host) }
                 .accessibilityIdentifier("dulcet.track.share")
         }
     }

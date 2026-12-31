@@ -2398,21 +2398,23 @@ struct DulcetTrackMenuItems: View {
         DulcetSongPlacesMenuItems(track: track, offersAlbum: offersAlbum, onNavigate: onNavigate)
     }
 
-    @ViewBuilder private var keepItems: some View {
+    private var libraryItem: some View {
         DulcetMyLibraryButton(
             target: DulcetFavouriteTarget(kind: .track, id: track.id),
             albumRawID: store.libraryAlbumID(for: track)?.rawID,
             menu: true
         )
-        DulcetTrackDownloadMenuItem(state: track.downloadState, onDownload: onDownload, downloadIdentifier: downloadIdentifier)
-#if !os(tvOS)
-        DulcetShareSongMenuItem(track: track)
-        if nowPlaying { DulcetListenTogetherMenuItem(track: track) }
-#endif
     }
 
-    @ViewBuilder private var markItems: some View {
-        DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)
+    private var downloadItem: some View {
+        DulcetTrackDownloadMenuItem(state: track.downloadState, onDownload: onDownload, downloadIdentifier: downloadIdentifier)
+    }
+
+    private func favouriteItem(short: Bool = false) -> some View {
+        DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite, short: short)
+    }
+
+    @ViewBuilder private var ratingItem: some View {
         if nowPlaying {
             DulcetPlayerRatingMenu(track: track)
         } else {
@@ -2420,17 +2422,50 @@ struct DulcetTrackMenuItems: View {
         }
     }
 
+    @ViewBuilder private var listenTogetherItem: some View {
+#if !os(tvOS)
+        if nowPlaying { DulcetListenTogetherMenuItem(track: track) }
+#endif
+    }
+
+#if os(iOS)
     @ViewBuilder private var largeTextMoreItems: some View {
         queueItems
         DulcetCreateStationMenuItem(song: track)
-        Section { keepItems }
-        Section { markItems }
+        Section {
+            libraryItem
+            downloadItem
+            DulcetShareSongMenuItem(track: track)
+            listenTogetherItem
+        }
+        Section {
+            favouriteItem()
+            ratingItem
+        }
     }
 
-    /// The menu is longer than an iPhone shows, and nothing says that it scrolls. So the order is what people
-    /// reach for most: hear it, go to its album or artist, keep it, mark it.
-    @ViewBuilder
-    private var fullMenuItems: some View {
+    /// As in Music: three icons in one row, no Play, since a tap plays, and the page's name under each link. A
+    /// longer menu runs past an iPhone's screen, and nothing says that it scrolls.
+    @ViewBuilder private var fullMenuItems: some View {
+        ControlGroup {
+            downloadItem
+            favouriteItem(short: true)
+            DulcetShareSongMenuItem(track: track, short: true)
+        }
+        Section { queueItems }
+        Section { places }
+        Section {
+            DulcetAddTrackToPlaylistMenuItem(track: track)
+            libraryItem
+            listenTogetherItem
+        }
+        Section {
+            DulcetCreateStationMenuItem(song: track)
+            ratingItem
+        }
+    }
+#else
+    @ViewBuilder private var fullMenuItems: some View {
         Section {
             playButton
             queueItems
@@ -2438,13 +2473,20 @@ struct DulcetTrackMenuItems: View {
         Section { places }
         Section {
             DulcetAddTrackToPlaylistMenuItem(track: track)
-            keepItems
+            libraryItem
+            downloadItem
+#if os(macOS)
+            DulcetShareSongMenuItem(track: track)
+#endif
+            listenTogetherItem
         }
         Section {
-            markItems
+            favouriteItem()
+            ratingItem
             DulcetCreateStationMenuItem(song: track)
         }
     }
+#endif
 }
 
 private struct DulcetAlbumContextMenu: ViewModifier {
@@ -2671,12 +2713,14 @@ struct DulcetSongPlacesMenuItems: View {
 
     var body: some View {
         if offersAlbum, let albumID = store.libraryAlbumID(for: track) {
-            Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {
+            Button {
                 leave()
                 store.showAlbum(albumID)
+            } label: {
+                DulcetPlaceLabel(title: DulcetStrings.goToAlbum, name: track.albumTitle, symbol: "square.stack")
             }
         }
-        DulcetGoToArtistMenuItems(credits: track.credits.filter { $0.role == .artist }, onNavigate: leave)
+        DulcetGoToArtistMenuItems(credits: track.credits.filter { $0.role == .artist }, namesArtist: true, onNavigate: leave)
     }
 
     /// The page opens under the player, so a menu in Up Next closes it too.
@@ -2688,9 +2732,24 @@ struct DulcetSongPlacesMenuItems: View {
     }
 }
 
+/// "Go to Album" over the album's name, as Music's menu has it. At the accessibility sizes the lines are few and big.
+private struct DulcetPlaceLabel: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let title: String
+    let name: String?
+    let symbol: String
+
+    var body: some View {
+        Text(title)
+        if let name, !name.isEmpty, !dynamicTypeSize.isAccessibilitySize { Text(name) }
+        Image(systemName: symbol)
+    }
+}
+
 private struct DulcetGoToArtistMenuItems: View {
     @Environment(DulcetPresentationStore.self) private var store
     let credits: [DulcetCredit]
+    var namesArtist = false
     var onNavigate: () -> Void = {}
 
     var body: some View {
@@ -2698,9 +2757,11 @@ private struct DulcetGoToArtistMenuItems: View {
             store.libraryArtistID(for: credit).map { (name: credit.name, id: $0) }
         }
         if targets.count == 1, let target = targets.first {
-            Button(DulcetStrings.goToArtist, systemImage: "music.mic") {
+            Button {
                 onNavigate()
                 store.showArtist(target.id)
+            } label: {
+                DulcetPlaceLabel(title: DulcetStrings.goToArtist, name: namesArtist ? target.name : nil, symbol: "music.mic")
             }
         } else if targets.count > 1 {
             Menu(DulcetStrings.goToArtist, systemImage: "music.mic") {

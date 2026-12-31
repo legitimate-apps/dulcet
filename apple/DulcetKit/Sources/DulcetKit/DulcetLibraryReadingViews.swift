@@ -595,11 +595,15 @@ struct DulcetFavouriteMenuItem: View {
     @Environment(DulcetPresentationStore.self) private var store
     let target: DulcetFavouriteTarget
     let published: Bool?
+    /// The one word under an icon.
+    var short = false
 
     var body: some View {
         if let session = store.librarySession {
             let on = session.isFavourite(target.id, published: published)
-            Button(on ? DulcetStrings.unfavorite : DulcetStrings.favorite, systemImage: on ? "heart.slash" : "heart") {
+            let title = on ? (short ? DulcetStrings.unfavoriteShort : DulcetStrings.unfavorite)
+                : (short ? DulcetStrings.favoriteShort : DulcetStrings.favorite)
+            Button(title, systemImage: on ? "heart.slash" : "heart") {
                 session.setFavourite(target, favourite: !on)
             }
             .accessibilityIdentifier("dulcet.\(target.kind.rawValue).favorite")
