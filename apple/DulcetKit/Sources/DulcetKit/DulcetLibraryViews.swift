@@ -893,6 +893,7 @@ struct DulcetTrackRow<Trailing: View>: View {
     var showsArtist = true
     /// A compact Top Songs row leaves the duration out so its title and album stay readable.
     private var showsDuration = true
+    private var offersAlbum: Bool?
     /// The album's own artists, for a row without artwork: the row names its artists only when
     /// they differ.
     var albumArtists: [String] = []
@@ -978,6 +979,12 @@ struct DulcetTrackRow<Trailing: View>: View {
     func onUnavailableTap(_ action: @escaping () -> Void) -> Self {
         var row = self
         row.onUnavailable = action
+        return row
+    }
+
+    func offeringAlbum(_ offers: Bool) -> Self {
+        var row = self
+        row.offersAlbum = offers
         return row
     }
 
@@ -1362,7 +1369,7 @@ struct DulcetTrackRow<Trailing: View>: View {
             searchPresentation.menu
         } else {
             DulcetTrackMenuItems(track: track, onPlay: unavailableOffline ? nil : onActivate,
-                queueAddition: queueAddition, offersAlbum: showAlbum, publishedRating: publishedRating,
+                queueAddition: queueAddition, offersAlbum: offersAlbum ?? (showAlbum || showsArtwork), publishedRating: publishedRating,
                 onDownload: onDownload,
                 onNavigate: {}, unavailableOffline: unavailableOffline)
             extraMenuActions
