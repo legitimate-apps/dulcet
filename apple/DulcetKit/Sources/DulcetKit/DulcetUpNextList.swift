@@ -8,7 +8,6 @@ enum DulcetQueueStrings {
     static let remove = text("queue.remove", "Remove")
     static let removeFromQueue = text("queue.removeFromQueue", "Remove from Queue")
     static let reorder = text("queue.reorder", "Reorder")
-    static let playNow = text("queue.playNow", "Play Now")
     static let playNext = text("queue.playNext", "Play Next")
     static let playLater = text("queue.playLater", "Play Last")
     static let moveUp = text("queue.moveUp", "Move Up")
@@ -386,22 +385,26 @@ public struct DulcetUpNextSection: View {
 #if !os(macOS)
     @ViewBuilder
     private func rowActions(_ entry: DulcetQueueEntry, offset: Int) -> some View {
-            Button(DulcetQueueStrings.playNow) { onEdit(model.jumpIntent(to: entry)) }
+        Section {
+            Button(DulcetQueueStrings.remove, systemImage: "minus.circle", role: .destructive) { remove(entry.id) }
+#if os(tvOS)
+            // Elsewhere a row is dragged by its handle.
             if offset > 0,
                let intent = model.moveIntent(
                    fromOffsets: IndexSet(integer: offset),
                    toOffset: offset - 1
                ) {
-                Button(DulcetQueueStrings.moveUp) { onEdit(intent) }
+                Button(DulcetQueueStrings.moveUp, systemImage: "arrow.up") { onEdit(intent) }
             }
             if offset + 1 < model.upcoming.count,
                let intent = model.moveIntent(
                    fromOffsets: IndexSet(integer: offset),
                    toOffset: offset + 2
                ) {
-                Button(DulcetQueueStrings.moveDown) { onEdit(intent) }
+                Button(DulcetQueueStrings.moveDown, systemImage: "arrow.down") { onEdit(intent) }
             }
-            Button(DulcetQueueStrings.remove, role: .destructive) { remove(entry.id) }
+#endif
+        }
     }
 #endif
 
@@ -647,7 +650,9 @@ struct DulcetAutoplaySection: View {
 #if os(macOS)
                 DulcetMacQueueMenu(entries: [entry], removes: true, onEdit: onEdit)
 #else
-                Button(DulcetQueueStrings.remove, role: .destructive) { removeAutoplay(offset: offset) }
+                Section {
+                    Button(DulcetQueueStrings.remove, systemImage: "minus.circle", role: .destructive) { removeAutoplay(offset: offset) }
+                }
 #endif
             },
             editingActions: { EmptyView() },
@@ -1028,6 +1033,8 @@ struct DulcetQueueHistorySection: View {
     @State private var expanded = false
 #if os(macOS)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+#else
+    @Environment(DulcetPresentationStore.self) private var store
 #endif
 
     init(nowPlaying: DulcetNowPlaying?, onEdit: @escaping (DulcetQueueEditIntent) -> Void) {
@@ -1072,6 +1079,14 @@ struct DulcetQueueHistorySection: View {
                         }
                         .buttonStyle(.plain)
                         .dulcetHoverEffect()
+                        .contextMenu {
+                            DulcetTrackMenuItems(
+                                track: entry.track.replacingDownloadState(store.downloadState(for: entry.track)),
+                                onPlay: { onEdit(model.jumpIntent(to: entry)) }, queueAddition: nil, offersAlbum: true,
+                                publishedRating: nil, onDownload: store.downloadAction(for: entry.track), onNavigate: {}
+                            )
+                        }
+                        .dulcetSongShareHost()
                         .accessibilityHint(DulcetQueueStrings.playAgain)
                         .accessibilityIdentifier("dulcet.history.row.\(offset)")
 #endif

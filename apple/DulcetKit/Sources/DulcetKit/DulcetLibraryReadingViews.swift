@@ -595,11 +595,15 @@ struct DulcetFavouriteMenuItem: View {
     @Environment(DulcetPresentationStore.self) private var store
     let target: DulcetFavouriteTarget
     let published: Bool?
+    /// The one word under an icon.
+    var short = false
 
     var body: some View {
         if let session = store.librarySession {
             let on = session.isFavourite(target.id, published: published)
-            Button(on ? DulcetStrings.unfavorite : DulcetStrings.favorite, systemImage: on ? "heart.slash" : "heart") {
+            let title = on ? (short ? DulcetStrings.unfavoriteShort : DulcetStrings.unfavorite)
+                : (short ? DulcetStrings.favoriteShort : DulcetStrings.favorite)
+            Button(title, systemImage: on ? "heart.slash" : "heart") {
                 session.setFavourite(target, favourite: !on)
             }
             .accessibilityIdentifier("dulcet.\(target.kind.rawValue).favorite")
@@ -1659,6 +1663,8 @@ struct DulcetReaderTrackRow: View {
     let index: Int
     var showsIndex = true
     var showsAlbum = true
+    /// Go to Album in the song's menu: everywhere but on the album's own page, whose rows have neither its name nor its cover.
+    var offersAlbum: Bool? = nil
     var showsArtist = true
     var showsArtwork = true
 #if os(iOS)
@@ -1679,6 +1685,7 @@ struct DulcetReaderTrackRow: View {
 #endif
     let onPlay: (DulcetTrack) -> Void
     private var metrics = DulcetSongRowMetrics()
+    private var menuOffersAlbum: Bool { offersAlbum ?? (showsAlbum || showsArtwork) }
 
     var body: some View {
 #if os(macOS)
@@ -1708,9 +1715,10 @@ struct DulcetReaderTrackRow: View {
                 }
 #if os(tvOS)
                 .dulcetTrackContextMenu(track: withDownloadState(track), queueAddition: queueAddition,
-                    offersAlbum: showsAlbum, publishedRating: item.rating)
+                    offersAlbum: menuOffersAlbum, publishedRating: item.rating)
 #else
                 .contextMenu {
+                    Section { DulcetSongPlacesMenuItems(track: track, offersAlbum: menuOffersAlbum) }
                     DulcetTrackDownloadMenuItem(state: store.downloadState(for: track), onDownload: downloadAction(track))
                     if let target = item.favouriteTarget {
                         DulcetMyLibraryButton(target: target, albumRawID: item.albumID?.rawID, menu: true)
@@ -1724,7 +1732,7 @@ struct DulcetReaderTrackRow: View {
                         track: withDownloadState(track),
                         onPlay: { onPlay(track) },
                         queueAddition: queueAddition,
-                        offersAlbum: showsAlbum,
+                        offersAlbum: menuOffersAlbum,
                         publishedRating: item.rating,
                         onDownload: downloadAction(track)
                     )
@@ -1830,6 +1838,7 @@ struct DulcetReaderTrackRow: View {
             // Identify the play control, not the parent shared with its More menu.
             activationIdentifier: item.isUnavailableOffline ? "dulcet.reader.track.unavailable" : "dulcet.reader.track"
         )
+        .offeringAlbum(menuOffersAlbum)
         .showingArtist(showsArtist)
         .showingDuration(showsDuration)
         .libraryQuickAction(showsLibraryQuickAction ? item.favouriteTarget : nil, onlyAdds: libraryQuickActionOnlyAdds)

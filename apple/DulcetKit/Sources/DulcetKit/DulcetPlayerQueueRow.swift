@@ -239,8 +239,9 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
 #if os(macOS)
         menuActions()
 #else
-        songActions
+        // Leaving the queue first, as on the Mac.
         menuActions()
+        songActions
 #endif
     }
 

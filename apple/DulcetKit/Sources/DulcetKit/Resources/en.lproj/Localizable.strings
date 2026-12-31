@@ -105,6 +105,9 @@
 "player.ready" = "Ready to play";
 "action.favorite" = "Add to Favorites";
 "action.unfavorite" = "Remove from Favorites";
+"action.favorite.short" = "Favorite";
+"action.unfavorite.short" = "Unfavorite";
+"action.share.short" = "Share";
 "action.volume" = "Volume";
 "player.queue" = "Queue";
 "player.playingOn" = "Playing on";
