@@ -7764,7 +7764,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             result.press(forDuration: 1.2)
             XCTAssertTrue(app.buttons["Add to Playlist\u{2026}"].waitForExistence(timeout: 5), app.debugDescription)
             XCTAssertTrue(app.buttons["Rating"].waitForExistence(timeout: 5), app.debugDescription)
-            XCTAssertTrue(app.buttons["Add to Favorites"].waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(app.buttons["Favorite"].waitForExistence(timeout: 5), app.debugDescription)
             XCTAssertTrue(app.buttons.matching(NSPredicate(
                 format: "label IN %@", ["Download", "Remove Download", "Retry Download", "Download Again"]
             )).firstMatch.waitForExistence(timeout: 5), "Search must offer the song's download action")
@@ -7841,7 +7841,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
         XCTAssertTrue(add.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.buttons["Rating"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["Create Station"].waitForExistence(timeout: 15), app.debugDescription)
-        XCTAssertTrue(app.buttons["Add to Favorites"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Favorite"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons.matching(NSPredicate(
             format: "label IN %@", ["Download", "Remove Download", "Retry Download", "Download Again"]
         )).firstMatch.waitForExistence(timeout: 5), "Now Playing must offer the song's download action")
@@ -7885,7 +7885,7 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             offered = app.buttons["Add to Playlist\u{2026}"].waitForExistence(timeout: 10)
             rating = app.buttons["Rating"].waitForExistence(timeout: 5)
             station = self.waitForEnabled(app.buttons["Create Station"].firstMatch, timeout: 20)
-            favorite = app.buttons["Add to Favorites"].waitForExistence(timeout: 5)
+            favorite = app.buttons["Favorite"].waitForExistence(timeout: 5)
             download = app.buttons.matching(NSPredicate(
                 format: "label IN %@", ["Download", "Remove Download", "Retry Download", "Download Again"]
             )).firstMatch.waitForExistence(timeout: 5)
