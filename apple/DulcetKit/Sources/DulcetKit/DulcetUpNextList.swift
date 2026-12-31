@@ -1028,6 +1028,8 @@ struct DulcetQueueHistorySection: View {
     @State private var expanded = false
 #if os(macOS)
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+#else
+    @Environment(DulcetPresentationStore.self) private var store
 #endif
 
     init(nowPlaying: DulcetNowPlaying?, onEdit: @escaping (DulcetQueueEditIntent) -> Void) {
@@ -1072,6 +1074,14 @@ struct DulcetQueueHistorySection: View {
                         }
                         .buttonStyle(.plain)
                         .dulcetHoverEffect()
+                        .contextMenu {
+                            DulcetTrackMenuItems(
+                                track: entry.track.replacingDownloadState(store.downloadState(for: entry.track)),
+                                onPlay: { onEdit(model.jumpIntent(to: entry)) }, queueAddition: nil, offersAlbum: true,
+                                publishedRating: nil, onDownload: store.downloadAction(for: entry.track), onNavigate: {}
+                            )
+                        }
+                        .dulcetSongShareHost()
                         .accessibilityHint(DulcetQueueStrings.playAgain)
                         .accessibilityIdentifier("dulcet.history.row.\(offset)")
 #endif

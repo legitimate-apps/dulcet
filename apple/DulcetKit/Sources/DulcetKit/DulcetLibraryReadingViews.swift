@@ -1711,6 +1711,7 @@ struct DulcetReaderTrackRow: View {
                     offersAlbum: showsAlbum, publishedRating: item.rating)
 #else
                 .contextMenu {
+                    Section { DulcetSongPlacesMenuItems(track: track, offersAlbum: showsAlbum) }
                     DulcetTrackDownloadMenuItem(state: store.downloadState(for: track), onDownload: downloadAction(track))
                     if let target = item.favouriteTarget {
                         DulcetMyLibraryButton(target: target, albumRawID: item.albumID?.rawID, menu: true)

@@ -2362,12 +2362,11 @@ struct DulcetTrackMenuItems: View {
     private var libraryItems: some View {
 #if os(iOS)
         if dynamicTypeSize.isAccessibilitySize {
-            if let onPlay, track.availability == .playable {
-                Button(DulcetStrings.play, systemImage: "play", action: onPlay)
-            }
-            DulcetCreateStationMenuItem(song: track)
+            // Four lines fill the screen at these sizes: the rest waits one step further.
+            playButton
+            places
             DulcetAddTrackToPlaylistMenuItem(track: track)
-            Menu { supplementalMenuItems } label: { Label(DulcetStrings.more, systemImage: "ellipsis.circle") }
+            Menu { largeTextMoreItems } label: { Label(DulcetStrings.more, systemImage: "ellipsis.circle") }
         } else {
             fullMenuItems
         }
@@ -2376,43 +2375,37 @@ struct DulcetTrackMenuItems: View {
 #endif
     }
 
-    @ViewBuilder private var supplementalMenuItems: some View {
-        if store.queueEditingEnabled && !nowPlaying {
-            Menu {
-                DulcetQueueInsertionMenuItems(addition: queueAddition ?? .track(track, in: store), unavailableOffline: unavailableOffline)
-            } label: {
-                Label(DulcetStrings.addToQueue, systemImage: "text.badge.plus")
-            }
+    @ViewBuilder private var playButton: some View {
+        if !nowPlaying, let onPlay, track.availability == .playable {
+            Button(DulcetStrings.play, systemImage: "play", action: onPlay)
         }
-        downloadMenuItem
+    }
+
+    @ViewBuilder private var queueItems: some View {
+        if !nowPlaying {
+            DulcetQueueInsertionMenuItems(addition: queueAddition ?? .track(track, in: store), unavailableOffline: unavailableOffline)
+        }
+    }
+
+    private var places: some View {
+        DulcetSongPlacesMenuItems(track: track, offersAlbum: offersAlbum, onNavigate: onNavigate)
+    }
+
+    @ViewBuilder private var keepItems: some View {
         DulcetMyLibraryButton(
             target: DulcetFavouriteTarget(kind: .track, id: track.id),
             albumRawID: store.libraryAlbumID(for: track)?.rawID,
             menu: true
         )
+        DulcetTrackDownloadMenuItem(state: track.downloadState, onDownload: onDownload, downloadIdentifier: downloadIdentifier)
 #if !os(tvOS)
         DulcetShareSongMenuItem(track: track)
+        if nowPlaying { DulcetListenTogetherMenuItem(track: track) }
 #endif
-        Divider()
+    }
+
+    @ViewBuilder private var markItems: some View {
         DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)
-        ratingMenu
-        if offersAlbum, let albumID = store.libraryAlbumID(for: track) {
-            Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {
-                onNavigate()
-                store.showAlbum(albumID)
-            }
-        }
-        DulcetGoToArtistMenuItems(
-            credits: track.credits.filter { $0.role == .artist },
-            onNavigate: onNavigate
-        )
-    }
-
-    private var downloadMenuItem: some View {
-        DulcetTrackDownloadMenuItem(state: track.downloadState, onDownload: onDownload, downloadIdentifier: downloadIdentifier)
-    }
-
-    @ViewBuilder private var ratingMenu: some View {
         if nowPlaying {
             DulcetPlayerRatingMenu(track: track)
         } else {
@@ -2420,50 +2413,29 @@ struct DulcetTrackMenuItems: View {
         }
     }
 
-    /// Grouped as Music's menus are, a divider between each: play and queue, keep and send (download,
-    /// library, playlist, share), mark (favorite, rating), then go elsewhere.
+    @ViewBuilder private var largeTextMoreItems: some View {
+        queueItems
+        DulcetCreateStationMenuItem(song: track)
+        Section { keepItems }
+        Section { markItems }
+    }
+
+    /// The menu is longer than an iPhone shows, and nothing says that it scrolls. So the order is what people
+    /// reach for most: hear it, go to its album or artist, keep it, mark it.
     @ViewBuilder
     private var fullMenuItems: some View {
-        if !nowPlaying {
-            Section {
-                if let onPlay, track.availability == .playable {
-                    Button(DulcetStrings.play, systemImage: "play", action: onPlay)
-                }
-                DulcetQueueInsertionMenuItems(addition: queueAddition ?? .track(track, in: store), unavailableOffline: unavailableOffline)
-            }
-        }
         Section {
-            DulcetCreateStationMenuItem(song: track)
+            playButton
+            queueItems
         }
+        Section { places }
         Section {
-            downloadMenuItem
-            DulcetMyLibraryButton(
-                target: DulcetFavouriteTarget(kind: .track, id: track.id),
-                albumRawID: store.libraryAlbumID(for: track)?.rawID,
-                menu: true
-            )
             DulcetAddTrackToPlaylistMenuItem(track: track)
-#if !os(tvOS)
-            DulcetShareSongMenuItem(track: track)
-            // Further down it would be out of sight: the player's menu is longer than an iPhone shows.
-            if nowPlaying { DulcetListenTogetherMenuItem(track: track) }
-#endif
+            keepItems
         }
         Section {
-            DulcetFavouriteMenuItem(target: .init(kind: .track, id: track.id), published: track.isFavorite)
-            ratingMenu
-        }
-        Section {
-            if offersAlbum, let albumID = store.libraryAlbumID(for: track) {
-                Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {
-                    onNavigate()
-                    store.showAlbum(albumID)
-                }
-            }
-            DulcetGoToArtistMenuItems(
-                credits: track.credits.filter { $0.role == .artist },
-                onNavigate: onNavigate
-            )
+            markItems
+            DulcetCreateStationMenuItem(song: track)
         }
     }
 }
@@ -2677,6 +2649,35 @@ extension DulcetQueueAddition {
             sourceID: album.id,
             sourceDisplayName: album.title
         )
+    }
+}
+
+/// Go to Album and Go to Artist for one song, in every menu a song has.
+struct DulcetSongPlacesMenuItems: View {
+    @Environment(DulcetPresentationStore.self) private var store
+#if os(iOS)
+    @Environment(\.dulcetPlayerTransition) private var playerTransition
+#endif
+    let track: DulcetTrack
+    var offersAlbum = true
+    var onNavigate: () -> Void = {}
+
+    var body: some View {
+        if offersAlbum, let albumID = store.libraryAlbumID(for: track) {
+            Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {
+                leave()
+                store.showAlbum(albumID)
+            }
+        }
+        DulcetGoToArtistMenuItems(credits: track.credits.filter { $0.role == .artist }, onNavigate: leave)
+    }
+
+    /// The page opens under the player, so a menu in Up Next closes it too.
+    private func leave() {
+        onNavigate()
+#if os(iOS)
+        if playerTransition?.isPresented == true { playerTransition?.close() }
+#endif
     }
 }
 

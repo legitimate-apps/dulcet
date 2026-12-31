@@ -113,12 +113,13 @@ private struct DulcetSongMenuItems: View {
                     Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") {}
                 }
                 Section {
-                    Button(DulcetStrings.download, systemImage: "arrow.down.circle") {}
-                    Button(DulcetStrings.playlistAddToEllipsis, systemImage: "text.badge.plus") {}
-                    Button(DulcetStrings.shareSong, systemImage: "square.and.arrow.up") {}
+                    Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {}
+                    Button(DulcetStrings.goToArtist, systemImage: "music.mic") {}
                 }
                 Section {
-                    Button(DulcetStrings.goToAlbum, systemImage: "square.stack") {}
+                    Button(DulcetStrings.playlistAddToEllipsis, systemImage: "text.badge.plus") {}
+                    Button(DulcetStrings.download, systemImage: "arrow.down.circle") {}
+                    Button(DulcetStrings.shareSong, systemImage: "square.and.arrow.up") {}
                 }
             }
             .disabled(true)
