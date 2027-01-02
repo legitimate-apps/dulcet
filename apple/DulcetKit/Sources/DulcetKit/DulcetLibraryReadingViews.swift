@@ -2507,8 +2507,6 @@ struct DulcetReaderListPage<Content: View>: View {
     /// What orders the page on Apple TV, where it stands on the first line.
     var tvControls: AnyView? = nil
     @State private var titleAboveViewport = false
-#if os(iOS)
-#endif
     @ViewBuilder let content: (CGFloat) -> Content
 
     var body: some View {

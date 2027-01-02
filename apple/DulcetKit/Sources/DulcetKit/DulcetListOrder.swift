@@ -156,7 +156,7 @@ struct DulcetListOrderBar: View {
         .buttonStyle(.plain)
         .sensoryFeedback(.selection, trigger: order)
         .accessibilityAddTraits(isChosen ? .isSelected : [])
-        .accessibilityHint(turns ? DulcetStrings.orderTurnsHint : "")
+        .accessibilityHint(Text(verbatim: turns ? DulcetStrings.orderTurnsHint : String()))
         .accessibilityIdentifier("dulcet.library.\(category).order.\(kind.rawValue)")
     }
 }
