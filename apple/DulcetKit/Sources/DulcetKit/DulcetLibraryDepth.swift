@@ -481,7 +481,7 @@ struct DulcetDownloadedCollection: View {
         DulcetReaderScreen(query: section.query) { model in
 #if os(iOS)
             if section == .albums, model.window?.hasContent == true {
-                DulcetListOrderBar(category: "downloaded.albums", offered: model.window?.orders)
+                DulcetListOrderBar(category: "downloaded.albums", offered: model.window?.orders).padding(.bottom, DulcetSpacing.xs)
             }
 #endif
             DulcetReaderListBody(model: model, emptyState: DulcetDownloadedPage.emptyState()) { window in
