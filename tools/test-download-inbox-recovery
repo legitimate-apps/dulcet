@@ -79,6 +79,7 @@ struct Status { var state = "downloading" }
     var finishes: [String] = []
     var failures: [String] = []
     var resumptions: [Data] = []
+    let canDownload = true
     func allowsResume(downloadIdentifier: String) -> Bool { true }
     func matchesInterruptedDownload(downloadIdentifier: String, credentialGeneration: Int64, routeBaseUrl: String) -> Bool {
         ownsDownloadTask(downloadIdentifier: downloadIdentifier) && credentialGeneration == 3 &&
@@ -230,6 +231,7 @@ extension Date { var downloadWallClockMilliseconds: Int64 { 1 } }
     func fillMixes() {}
     func fetchCover(of rawID: String, allowOnCellular: Bool = false) {}
     func notifyDownloadStopped(rawID: String) {}
+    func downloadAccessChanged(_ allowed: Bool, for account: String) {}
     func scheduleRetry(at: Int64?) {}
     func discardWaitingStarts(_ identifiers: Set<String>) {}
     func publish(_ state: DulcetDownloadState, for id: DulcetProviderItemID) {}
