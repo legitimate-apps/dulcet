@@ -88,6 +88,18 @@ public struct DulcetListOrders: Equatable, Sendable {
 #if os(macOS) || os(iOS) || os(tvOS)
 import SwiftUI
 
+extension DulcetListOrder {
+    /// The line under an album's title: on iPhone and iPad the artist alone, as in Music, and the year too where
+    /// the list goes by it. Nil is the tile's own line, which has both.
+    static func albumLine(_ order: String?) -> ((DulcetReaderItem) -> String?)? {
+#if os(iOS)
+        order?.hasPrefix("releaseDate") == true ? nil : \.artistName
+#else
+        nil
+#endif
+    }
+}
+
 #if os(iOS)
 /// The orders of a list, in sight under its title: a tap puts the list in one, a tap on the one it is in turns it round.
 struct DulcetListOrderBar: View {
@@ -203,7 +215,7 @@ struct DulcetListFilterChoices: View {
             store.librarySession?.setLibraryCategory(category, filter: $0)
         })) {
             Label(DulcetStrings.libraryAll, systemImage: "music.note").tag("all")
-            Label(DulcetStrings.libraryFilterFavorites, systemImage: "star").tag("favorites")
+            Label(DulcetStrings.libraryFilterFavorites, systemImage: "heart").tag("favorites")
             if store.downloadsEnabled { Label(DulcetStrings.libraryDownloaded, systemImage: "arrow.down.circle").tag("downloaded") }
         }
         .pickerStyle(.inline)

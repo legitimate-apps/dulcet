@@ -479,6 +479,11 @@ struct DulcetDownloadedCollection: View {
 
     var body: some View {
         DulcetReaderScreen(query: section.query) { model in
+#if os(iOS)
+            if section == .albums, model.window?.hasContent == true {
+                DulcetListOrderBar(category: "downloaded.albums", offered: model.window?.orders)
+            }
+#endif
             DulcetReaderListBody(model: model, emptyState: DulcetDownloadedPage.emptyState()) { window in
                 if section == .artists {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -492,7 +497,7 @@ struct DulcetDownloadedCollection: View {
                     }
                 } else {
                     // An album opened here shows what is downloaded of it, as Music's Downloaded does.
-                    DulcetReaderGrid(model: model, width: width, opens: { item in
+                    DulcetReaderGrid(model: model, width: width, tileSubtitle: DulcetListOrder.albumLine(model.window?.listOrder), opens: { item in
                         item.kind == .album ? .downloadedAlbum(item.id) : item.route
                     })
                 }

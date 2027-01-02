@@ -362,8 +362,7 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
         }
         var order = if (query == LibraryQuery.DownloadedAlbumsRecent) ListOrder("recentlyAdded", emptyList()) else null
         val items = if (category == null) readItems else {
-            val fallback = if (query == LibraryQuery.DownloadedAlbums) cache.libraryDepthState().sort("downloaded") else "title"
-            val (sort, filter) = reader.categoryChoice(category, fallback, "all")
+            val (sort, filter) = reader.categoryChoice(category, "title", "all")
             order = localOrders(category, readItems).choice(sort)
             val ranks = if (ListSort.named(sort) in ListSort.added) readItems.withIndex().associate { it.value.rawId to -it.index.toLong() } else null
             reader.arrangeCategory(readItems, category, order.shown, filter, ranks)

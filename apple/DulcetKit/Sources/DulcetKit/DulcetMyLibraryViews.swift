@@ -351,7 +351,8 @@ struct DulcetMyLibraryCollection: View {
     var body: some View {
         switch section {
         // A song added on its own brings its album into the list.
-        case .recent, .albums: tiles(library.albums)
+        case .recent, .albums:
+            tiles(library.albums, line: DulcetListOrder.albumLine(section == .recent ? nil : store.librarySession?.libraryDepth.sorts["myLibrary.albums"]))
         case .artists:
 #if os(iOS)
             ForEach(library.artists) { artist in
@@ -365,9 +366,9 @@ struct DulcetMyLibraryCollection: View {
         }
     }
 
-    private func tiles(_ items: [DulcetReaderItem]) -> some View {
+    private func tiles(_ items: [DulcetReaderItem], line: ((DulcetReaderItem) -> String?)? = nil) -> some View {
         DulcetArtworkGrid(items: items, width: width) { item, index, size in
-            DulcetReaderTile(item: item, width: size, takesFocusOnArrival: index == 0)
+            DulcetReaderTile(item: item, width: size, subtitle: line?(item), takesFocusOnArrival: index == 0)
         }
     }
 

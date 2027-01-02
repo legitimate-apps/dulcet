@@ -2955,15 +2955,6 @@ struct DulcetReaderAlbumGridView: View {
     /// The Albums section's root keeps Apple TV's navigation bar; a pushed "See All" hides it.
     var keepsTVNavigationBar = true
 
-    /// On iPhone and iPad the artist alone, as in Music, and the year too where it is the order.
-    private func tileSubtitle(_ order: String?) -> ((DulcetReaderItem) -> String?)? {
-#if os(iOS)
-        order?.hasPrefix("releaseDate") == true ? nil : \.artistName
-#else
-        nil
-#endif
-    }
-
     var body: some View {
         DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
             DulcetReaderPage(
@@ -2992,7 +2983,7 @@ struct DulcetReaderAlbumGridView: View {
                 }
 #endif
                 DulcetReaderListBody(model: model) { _ in
-                    DulcetReaderGrid(model: model, width: width, tileSubtitle: tileSubtitle(model.window?.listOrder), showsLibraryQuickActions: true)
+                    DulcetReaderGrid(model: model, width: width, tileSubtitle: DulcetListOrder.albumLine(model.window?.listOrder), showsLibraryQuickActions: true)
                 }
             }
 #if os(macOS)
