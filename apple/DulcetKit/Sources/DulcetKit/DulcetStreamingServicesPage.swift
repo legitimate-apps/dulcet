@@ -23,8 +23,9 @@ struct DulcetStreamingServicesPage: View {
         let text = searchable ? query.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let matches = { (id: String) in text.isEmpty || services.name(of: id).localizedStandardContains(text) }
         let connections = services.connections.filter { matches($0.service) }
-        let offers = services.offered.filter(matches)
-        let more = services.offeredBelow.filter(matches)
+        let isOpen = { (id: String) in matches(id) && !services.connections.contains { $0.isOwn && $0.service == id } }
+        let offers = services.offered.filter(isOpen)
+        let more = services.offeredBelow.filter(isOpen)
         return Form {
             if !connections.isEmpty {
                 Section {
@@ -237,6 +238,7 @@ private struct DulcetStreamingStepSheet: View {
     private struct Page: Identifiable { let id: URL }
     @State private var opened: Page?
     @State private var back = DulcetServiceSignInBack()
+    @FocusState private var focused: String?
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -353,7 +355,11 @@ private struct DulcetStreamingStepSheet: View {
         }
         .formStyle(.grouped)
         .disabled(services.isSending)
+        .onSubmit { if let next = typedFields.drop(while: { $0.id != focused }).dropFirst().first { focused = next.id } else if isComplete { send() } }
+        .task(id: fields) { focused = typedFields.first?.id }
     }
+
+    private var typedFields: [DulcetStreamingStep.Field] { (services.step?.fields ?? []).filter { !$0.isExtra && ($0.kind == .text || $0.kind == .secret) } }
 
     @ViewBuilder
     private func field(_ field: DulcetStreamingStep.Field) -> some View {
@@ -364,11 +370,14 @@ private struct DulcetStreamingStepSheet: View {
             case .switch: Toggle(field.label ?? field.id, isOn: Binding(get: { value.wrappedValue == "true" }, set: { value.wrappedValue = $0 ? "true" : "false" }))
             case .choice:
                 Picker(field.label ?? field.id, selection: value) { ForEach(field.options, id: \.self) { Text($0.title).tag($0.value) } }
-            case .secret: SecureField(field.label ?? field.id, text: value)
+            case .secret:
+                SecureField(field.label ?? field.id, text: value)
+                    .textContentType(.password).focused($focused, equals: field.id).submitLabel(typedFields.last == field ? .go : .next)
             case .text:
                 TextField(field.label ?? field.id, text: value).autocorrectionDisabled()
+                    .textContentType(field.id == "username" ? .username : nil).focused($focused, equals: field.id).submitLabel(typedFields.last == field ? .go : .next)
 #if os(iOS)
-                    .textInputAutocapitalization(.never)
+                    .textInputAutocapitalization(.never).keyboardType(field.id == "username" ? .emailAddress : .default)
 #endif
             }
             if let help = field.help, !help.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

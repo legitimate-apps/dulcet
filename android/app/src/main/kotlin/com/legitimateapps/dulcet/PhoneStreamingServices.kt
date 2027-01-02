@@ -109,8 +109,9 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
     val text = if (searchable) query.trim() else ""
     fun matches(id: String) = name(id).contains(text, ignoreCase = true)
     val connections = state.connections.filter { matches(it.service) }
-    val offers = state.offered.filter(::matches)
-    val more = state.offeredBelow.filter(::matches)
+    fun isOpen(id: String) = matches(id) && state.connections.none { it.isOwn && it.service == id }
+    val offers = state.offered.filter(::isOpen)
+    val more = state.offeredBelow.filter(::isOpen)
     Scaffold(contentWindowInsets = WindowInsets(0), modifier = Modifier.testTag("account.streaming.page"), topBar = {
         Column {
             TopAppBar(title = { Text(stringResource(R.string.streaming_services)) }, navigationIcon = {

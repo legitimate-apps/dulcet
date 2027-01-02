@@ -92,7 +92,7 @@ internal object ServiceWords {
         else -> plain(said)
     }
 
-    fun label(service: String, key: String?, said: String?) = when (key.takeIf { service == "spotify" }) {
+    fun label(service: String, key: String?, said: String?) = if (service == "qobuz" && key == "username") "Email or username" else when (key.takeIf { service == "spotify" }) {
         "playback_auth_method" -> "How do you want to approve playback?"
         "playback_callback_url" -> "Page address"
         "soloist_repair" -> "Pair again with Spotify"
@@ -106,7 +106,8 @@ internal object ServiceWords {
         else -> plain(said)
     }
 
-    fun help(said: String?) = plain(said)
+    /** Nothing where it only says what a field for a name or a password is for. */
+    fun help(said: String?) = plain(said)?.takeUnless(OBVIOUS::matches)
 
     class Problem(val reason: String, val message: String)
 
@@ -166,6 +167,7 @@ internal object ServiceWords {
     }
 
     private const val PAIRING = "Music Assistant Pairing"
+    private val OBVIOUS = Regex("The (user ?name|email|password)\\b.* to authenticate to the remote server\\.?", RegexOption.IGNORE_CASE)
     private val PRODUCT = Regex("Music Assistant")
     private val TOKEN = Regex("\\b(ARL|token|credentials?)\\b", RegexOption.IGNORE_CASE)
     /** A program's own error rather than a sentence for a person: a bare code, an address, a status, a value. */
