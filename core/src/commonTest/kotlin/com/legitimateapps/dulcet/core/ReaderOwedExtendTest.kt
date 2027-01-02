@@ -106,11 +106,11 @@ class ReaderOwedExtendTest {
     }
 
     /**
-     * B2. The owed extend's page lands and the confirming read's write fails, so the extend is owed
-     * again. The next revalidation reads on from the page that landed and never fetches it twice.
+     * B2. The last page and the empty one that confirms the end are kept together. When keeping them
+     * fails, the extend is owed again and the next revalidation makes it, with every row once.
      */
     @Test
-    fun b2_aReOwedExtendWhosePageLandedIsNotFetchedTwice() = cappedSessionTest { env ->
+    fun b2_aLastPageThatCouldNotBeKeptIsOwedAgain() = cappedSessionTest { env ->
         env.server.base.sendTotalCount = false
         val session = env.session()
         session.reader.connect()
@@ -148,7 +148,7 @@ class ReaderOwedExtendTest {
         val after = offsets(env, retry)
         val ids = pubs.last.items.map { it.rawId }
         assertEquals(1, fired, "fixture: the confirming read's write failure never fired")
-        assertEquals(1, (during + after).count { it == "200" }, "the page that landed was fetched again: $during / $after")
+        assertEquals(listOf(1, 1), listOf(during, after).map { reads -> reads.count { it == "200" } }, "$during / $after")
         assertEquals(250, ids.size)
         assertEquals(250, ids.toSet().size)
         assertEquals(LibraryFreshness.Live, pubs.last.freshness)

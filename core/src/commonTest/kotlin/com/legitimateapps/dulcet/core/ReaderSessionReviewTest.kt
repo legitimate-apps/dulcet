@@ -150,7 +150,7 @@ class ReaderSessionReviewTest {
         handle.setViewport(190, 199)
         handle.loadMore()
         advanceUntilIdle()
-        assertEquals(null, pubs.last.total, "fixture: the server sends no total")
+        assertEquals(pubs.last.items.size, pubs.last.total, "the server sends no total: an empty page says where the end is")
         assertTrue(pubs.last.items.size > 200, "fixture: the list is loaded past 200 (${pubs.last.items.size})")
         handle.setViewport(pubs.last.items.size - 5, pubs.last.items.size - 1)
         env.server.base.albums.subList(150, env.server.base.albums.size).clear()

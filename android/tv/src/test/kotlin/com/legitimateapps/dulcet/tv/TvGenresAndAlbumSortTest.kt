@@ -356,6 +356,7 @@ class TvGenresAndAlbumSortTest {
     }
 
     @Test fun theAlbumOrdersAreUpFromTheAlbumsAndChoosingOneKeepsTheRemoteOnIt() {
+        server.albumListSize = 100 // a full page shows at once; a short one waits for the answer that says where the end is
         server.holdAlbumPages = true
         host()
         focus("library.view.albums")
@@ -377,7 +378,7 @@ class TvGenresAndAlbumSortTest {
         val frame = compose.onNodeWithTag("library.albums").fetchSemanticsNode().config[
             com.legitimateapps.dulcet.library.LibraryObservation].surfaces.getValue("albums:AlphabeticalByName").last()
         assertEquals(com.legitimateapps.dulcet.core.AndroidLibraryCoverage.Open, frame.coverage)
-        assertEquals(2, frame.itemCount)
+        assertEquals(100, frame.itemCount)
         assertTrue(exists("library.albums.loadMore"), "The focused paging action is composed")
         repeat(4) {
             if (!landed.startsWith("library.albums.sort") && !landed.startsWith("library.albums.filter.")) {

@@ -726,6 +726,7 @@ class PlaylistEditingFourthReviewTest {
         session.playlists.flush()
         session.favourites.flush()
         assertEquals("Evening", p.name)
+        session.reader.refreshEpoch()
         assertEquals(0L, session.favourites.pendingCount())
     }
 
