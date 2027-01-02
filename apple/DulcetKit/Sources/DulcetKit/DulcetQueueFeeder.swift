@@ -269,7 +269,7 @@ private extension DulcetLibraryQuery {
     var category: String? {
         switch request.kind {
         case "songs": "songs"
-        case "albumList": "albums"
+        case "albums", "albumList": "albums"
         default: nil
         }
     }
@@ -337,6 +337,7 @@ extension DulcetQueueFeeder {
         case let ("songs", "songs.found", text?): .songs(.songsFound(text))
         case let ("songs", "songsByGenre", genre?): .songs(.songsByGenre(genre))
         case let ("albums", "albumList", type?): DulcetAlbumListType(rawValue: type).map { .albums(.albums($0)) }
+        case ("albums", "albums", _): .albums(.allAlbums)
         case let ("albums", "albums.found", text?): .albums(.albumsFound(text))
         default: nil
         }

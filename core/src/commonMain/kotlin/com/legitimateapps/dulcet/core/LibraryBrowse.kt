@@ -1133,6 +1133,7 @@ internal fun parseLookupSong(body: String, rawId: String): CacheTrackRecord? {
         service = song.string("dulcetService")?.takeIf(String::isNotBlank), isrc = song.streamedIsrc(),
         sourceSizeBytes = song.long("size")?.takeIf { it >= 0 },
         artworkKey = lenientId("coverArt"),
+        added = song.string("created"),
         userState = tolerant { song.readerUserState(withPlays = true) } ?: CacheUserState(),
     )
 }
@@ -1159,6 +1160,7 @@ private fun JsonObject.readerAlbum(): CacheAlbumRecord = CacheAlbumRecord(
     songCount = int("songCount")?.takeIf { it >= 0 },
     artworkKey = optionalOpaqueId("coverArt"),
     userState = readerUserState(withPlays = true),
+    added = string("created"),
     releaseTypes = arrayOrEmpty("releaseTypes").mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
     originalReleaseDate = readerItemDate("originalReleaseDate"),
     releaseDate = readerItemDate("releaseDate"),
@@ -1215,6 +1217,7 @@ private fun JsonObject.readerTrack(albumRawId: String?): CacheTrackRecord = Cach
     sourceSizeBytes = long("size")?.takeIf { it >= 0 },
     artworkKey = optionalOpaqueId("coverArt"),
     userState = readerUserState(withPlays = true),
+    added = string("created"),
 )
 
 private fun JsonObject.readerArtist(): CacheArtistRecord = CacheArtistRecord(
@@ -1222,7 +1225,8 @@ private fun JsonObject.readerArtist(): CacheArtistRecord = CacheArtistRecord(
     name = requiredString("name"),
     albumCount = int("albumCount")?.takeIf { it >= 0 },
     artworkKey = optionalOpaqueId("coverArt"),
-    userState = readerUserState(withPlays = false),
+    added = string("dulcetNewest"),
+    userState = readerUserState(withPlays = false).copy(played = string("dulcetPlayed"), playCount = long("dulcetPlays")),
 )
 
 private fun JsonObject.readerPlaylist(): CachePlaylistRecord = CachePlaylistRecord(
@@ -1244,6 +1248,7 @@ private fun JsonObject.readerPlaylist(): CachePlaylistRecord = CachePlaylistReco
     people = int("dulcetPeople")?.takeIf { it > 1 },
     peopleNames = playlistPeopleNames(),
     isNew = readerBoolean("dulcetNew") == true,
+    created = string("created"), changed = string("changed"), played = string("dulcetPlayed"),
 )
 
 /** A JSON boolean; a string or number spelling is not one (null: "not stated"). */

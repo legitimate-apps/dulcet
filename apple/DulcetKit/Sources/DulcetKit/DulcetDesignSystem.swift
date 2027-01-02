@@ -174,6 +174,8 @@ extension DulcetMetrics {
     /// A context menu's lifted preview: a cover's square, and an artist's circle.
     static let contextMenuCoverPreviewSize: CGFloat = 260
     static let contextMenuArtistPreviewSize: CGFloat = 200
+    static let contextMenuSongCoverSize: CGFloat = 84
+    static let contextMenuSongCardWidth: CGFloat = 320
     /// A place at the foot of New and Radio on the Mac: its least width, several across, and its height.
     static let macPlaceMinimumWidth: CGFloat = 180
     static let macPlaceHeight: CGFloat = 48
@@ -355,6 +357,8 @@ extension Color {
     static let dulcetSeparator = Color(nsColor: .separatorColor)
 #elseif os(iOS)
     static let dulcetAccent = Color(uiColor: DulcetContrastColor.accent)
+    /// Behind the one chosen among several chips: quieter than a button's fill, so the covers stay the loudest.
+    static let dulcetAccentTint = Color(uiColor: DulcetContrastColor.accent).opacity(0.14)
     static let dulcetSecondaryText = Color(uiColor: DulcetContrastColor.secondaryText)
     static let dulcetOffline = Color(uiColor: DulcetContrastColor.offline)
     static let dulcetDanger = Color(uiColor: DulcetContrastColor.danger)
@@ -520,6 +524,10 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
     /// is light on the dark accent of light mode and dark on the light accent of dark mode --
     /// the ancestor's primary-text style would otherwise paint it black on blue.
     case labelOnAccentFill = "label/accent-fill"
+#if os(iOS)
+    /// The order a list is in, among the others it offers.
+    case accentTextOnAccentTint = "accent-text/accent-tint"
+#endif
     /// The Request button's mark, before and after the tap.
     case requestIconOnFill = "request-icon/request-fill"
     case requestedIconOnFill = "requested-icon/requested-fill"
@@ -568,6 +576,10 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             .dulcetAccent
         case .labelOnAccentFill:
             .dulcetWindow
+#if os(iOS)
+        case .accentTextOnAccentTint:
+            .dulcetAccent
+#endif
         case .requestIconOnFill:
             .white
         case .requestedIconOnFill:
@@ -619,6 +631,10 @@ enum DulcetRegisteredContrastPair: String, CaseIterable, Hashable, Sendable {
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(.regularMaterial)]
         case .labelOnAccentFill:
             [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetAccent)]
+#if os(iOS)
+        case .accentTextOnAccentTint:
+            [AnyShapeStyle(Color.dulcetWindow), AnyShapeStyle(Color.dulcetAccentTint)]
+#endif
         case .requestIconOnFill:
             [AnyShapeStyle(Color.dulcetRequest)]
         case .requestedIconOnFill:

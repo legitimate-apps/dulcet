@@ -8993,6 +8993,32 @@ argue against the recorded rationale — not as filling in a blank.
 and lets `stream` serve a mix for the incoming song. A worker with `dj:make` claims rows and supplies changes
 and FLAC files over Dulcet API v1. Only the files and their song ids survive a restart.
 
+**2027-01-01 — A touch in Up Next no longer changes the song on iPhone and iPad (§12.10, §18.6).** The whole row was a button that
+played it at once and passed over the songs before it, so a touch while scrolling or reaching for the handle ended the song. It
+now marks the row: for six seconds a play button stands where the handle was, and only that plays the song. This holds for Up
+Next, AutoPlay and Previously Played. A second touch, or another row, takes the mark away. Play in the row's menu and
+VoiceOver's double tap play at once, as does a press on Apple TV's remote; on the Mac a click already only chose the row.
+
+**2027-01-01 — Every list shows the order it is in, and a tap changes it (§3.1, §16.9, §16.14, §16.15, §18, §29.9).** The
+order stood behind an arrows symbol, then Sort By: three taps, and no page named the order it was in. On iPhone and iPad the orders now stand in a
+row under the title of Albums, Artists, Songs, Playlists and Downloaded, in both libraries: A to Z, Recently Added, Recently
+Played, Most Played, Newest Release, Artist, as far as the list has them; playlists have Recently Updated. A tap puts the list
+in that order, a tap on the one it is in turns it round. All, Favorites and Downloaded have a filter symbol of their own in the
+bar. On the Mac the toolbar's pull-down carries the order's name, on Apple TV the pill in the page does, and a list in the car
+has a row for it. Each list keeps its own order on the device and starts from A to Z. Albums follows the order over the whole
+library where the server has `dulcetAlbumSort`; on another server it offers what that server's lists can do.
+Only a list that is here whole, and the view without the server, is sorted on the device. Recently Added goes by when music was
+added to My Library there, and by when it was downloaded in Downloaded. A play counts in every list at once, and My Library asks
+the server for the newest plays made elsewhere at most once a minute while it stands in an order of plays.
+
+**2027-01-01 — Dulcet Server lists every album in either direction (§29.1).** The recent and frequent
+lists left out every album the account had never played. With `dulcetAlbumSort` version 1, `getAlbumList2`
+orders all visible albums by title, artist, date added, release, plays or last play before taking a
+page. `dulcetSongSort` version 2 adds date added and release to `search3`. Both ways, songs of an
+album added together keep their disc and track order. `getArtists` gives the newest album added and
+the account's play history for the artist. `getPlaylists` gives the last play that Home goes by.
+See `docs/dulcet-server/dulcet-album-sort-extension.md` and `docs/dulcet-server/dulcet-song-sort-extension.md`.
+
 **2026-12-25 — Opened from the car with the phone locked, the app signs in; a song waits for the network as long as
 recovery tries (§12.9, §12.10, §16.14).** Only the phone's own window said that the app is in front. Started from the car
 behind a locked phone, the saved sign-in was therefore not used until a tap needed the server, and pages never read before
@@ -18238,7 +18264,8 @@ them.
 - Advertised extensions: `formPost` 1, `songLyrics` 1 and 2, `transcodeOffset` 1, `transcoding` 1
   and `dulcetLibrary` 1. Dulcet also advertises `dulcetAtmos` 1, `dulcetHome` 1 and 2,
   `dulcetMp3Ranges` 1,
-  `dulcetRadio` 1, `dulcetLyricsSearch` 1 and `dulcetSongSort` 1. Routes, Discover and Wishlist depend on configuration.
+  `dulcetRadio` 1, `dulcetLyricsSearch` 1, `dulcetSongSort` 1 and 2 and `dulcetAlbumSort` 1.
+  Routes, Discover and Wishlist depend on configuration.
 - Authentication accepts token plus salt and plain or `enc:` passwords. Passwords are kept with
   AES-GCM under a key in the data folder, because token authentication needs the plaintext.
 - Client-address trust is opt-in: `trusted-proxies` / `DULCET_TRUSTED_PROXIES` is a comma-separated

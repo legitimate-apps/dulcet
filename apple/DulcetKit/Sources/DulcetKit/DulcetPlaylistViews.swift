@@ -102,7 +102,7 @@ struct DulcetPlaylistsView: View {
 
 extension DulcetLibraryPlace {
     /// Each library's page of playlists keeps its own order.
-    var playlistsCategory: String { self == .server ? "server.playlists" : "playlists" }
+    public var playlistsCategory: String { self == .server ? "server.playlists" : "playlists" }
     /// The sidebar's button for a new playlist here.
     var newPlaylistIdentifier: String { self == .server ? "dulcet.sidebar.server.newPlaylist" : "dulcet.sidebar.newPlaylist" }
 }
@@ -145,6 +145,7 @@ private struct DulcetPlaylistsListPage: View {
                              tvControls: tvControls(model)) { width in
 #if os(iOS)
                 if folder == nil, library == .myLibrary, typed.isEmpty { DulcetPlaylistIdeasShelf(width: width) }
+                if model.window?.listsNothing == false { DulcetListOrderBar(category: library.playlistsCategory, offered: model.window?.orders) }
 #endif
                 DulcetReaderListBody(model: model, emptyState: playlistsEmptyState) { window in
                     let rows = DulcetPlaylistsPageItem.all(in: window, folder: folder, found: folder == nil && isSearching ? window.items : nil, store: store)
@@ -175,13 +176,6 @@ private struct DulcetPlaylistsListPage: View {
                 .dulcetToolbarMenuTint()
                 .accessibilityIdentifier("dulcet.playlists.new")
         }
-        .dulcetPageBarItem(.sort, isShown: folder == nil) {
-            Menu {
-                DulcetLibraryCategoryControls(category: library.playlistsCategory, offersArtist: false, menuPresentation: true, offersFilter: false)
-            } label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
-            .dulcetToolbarMenuTint()
-            .accessibilityIdentifier("dulcet.library.\(library.playlistsCategory).sort")
-        }
         .modifier(DulcetFindInPlaylists(typed: $typed, library: library, isShown: folder == nil))
         .dulcetReadsPlaylistIdeas(store, in: library)
 #else
@@ -196,7 +190,7 @@ private struct DulcetPlaylistsListPage: View {
     private func tvControls(_ model: DulcetLibraryWindowModel) -> AnyView? {
 #if os(tvOS)
         guard folder == nil, model.window?.items.isEmpty == false else { return nil }
-        return AnyView(DulcetLibraryCategoryControls(category: library.playlistsCategory, offersArtist: false, offersFilter: false))
+        return AnyView(DulcetLibraryCategoryControls(category: library.playlistsCategory, offered: model.window?.orders, offersFilter: false))
 #else
         nil
 #endif

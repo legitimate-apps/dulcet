@@ -285,8 +285,19 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
         return ids.mapNotNull { byId[it] }
     }
 
-    fun artists(userId: String, where: String = "ar.album_count > 0", args: List<Any?> = emptyList(), order: String = "ar.name_order, ar.id", limit: Int = -1, offset: Int = 0, elementName: String = "artist"): List<Node> = db.read {
+    fun artists(userId: String, where: String = "ar.album_count > 0", args: List<Any?> = emptyList(), order: String = "ar.name_order, ar.id", limit: Int = -1, offset: Int = 0, elementName: String = "artist", history: Boolean = false): List<Node> = db.read {
         val unrestricted = access.isUnrestricted(userId) && access.sourceIds(userId).isNotEmpty()
+        val newest = if (!history) emptyMap() else query(
+            """SELECT aa.artist_id, MAX(al.created) AS newest FROM album_artist aa JOIN album al ON al.id = aa.album_id
+               WHERE ${access.catalogPredicate(userId, "album", "al")} GROUP BY aa.artist_id""",
+        ) { it.string("artist_id") to it.long("newest") }.toMap()
+        // An artist's saved total can include plays from a folder the account has since lost.
+        val visiblePlays = if (!history || unrestricted) null else query(
+            """SELECT t.artist_id, MAX(s.played) AS played, SUM(s.play_count) AS plays
+               FROM annotation s JOIN track t ON t.id = s.item_id
+               WHERE s.user_id = ? AND s.item_type = 'song' AND ${access.catalogPredicate(userId, "track", "t")}
+               GROUP BY t.artist_id""", userId,
+        ) { it.string("artist_id") to (it.longOrNull("played") to it.long("plays")) }.toMap()
         val filter = if (!unrestricted && where == "ar.album_count > 0")
             "EXISTS(SELECT 1 FROM album_artist aa JOIN track vt ON vt.album_id=aa.album_id WHERE aa.artist_id=ar.id AND ${access.catalogPredicate(userId,"track","vt")})"
         else where
@@ -299,7 +310,7 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
         query(
             """SELECT ar.*,
                $countProjection
-               a.starred AS u_starred, a.rating AS u_rating, li.added AS u_added FROM artist ar
+               a.starred AS u_starred, a.rating AS u_rating, a.played, a.play_count, li.added AS u_added FROM artist ar
                LEFT JOIN annotation a ON a.user_id = ? AND a.item_type = 'artist' AND a.item_id = ar.id
                LEFT JOIN library_item li ON li.user_id = ? AND li.item_type = 'artist' AND li.item_id = ar.id
                WHERE ($filter) AND ${access.catalogPredicate(userId,"artist","ar")} ORDER BY $order LIMIT ? OFFSET ?""",
@@ -310,6 +321,13 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
                 this["name"] = row.string("name")
                 this["coverArt"] = artistCoverArt(row.string("id"), row.stringOrNull("mbz_artist_id"))
                 this["albumCount"] = row.int("visible_album_count")
+                if (history) {
+                    val id = row.string("id")
+                    val plays = if (visiblePlays == null) row.longOrNull("played") to row.longOrNull("play_count") else visiblePlays[id]
+                    this["dulcetNewest"] = iso(newest[id]?.takeIf { it > 0 })
+                    this["dulcetPlayed"] = iso(plays?.first?.takeIf { it > 0 })
+                    this["dulcetPlays"] = plays?.second?.takeIf { it > 0 }
+                }
                 row.longOrNull("u_starred")?.let { this["starred"] = iso(it) }
                 row.intOrNull("u_rating")?.takeIf { it > 0 }?.let { this["userRating"] = it }
                 this["musicBrainzId"] = row.stringOrNull("mbz_artist_id") ?: ""

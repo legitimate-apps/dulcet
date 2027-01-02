@@ -29,6 +29,18 @@ class HomeRecommendations(private val ctx: ServerContext) {
     fun shelf(user: String, id: String, limit: Int = 20, now: Long = System.currentTimeMillis()): Shelf? =
         storefront.shelf(user, id, limit, now) ?: shelves(user, limit, now, only = id).firstOrNull()
 
+    internal fun recentPlaylists(user: String, limit: Int = -1): Map<String, Long> = ctx.db.read {
+        val visible = ctx.access.catalogPredicate(user, "track", "t")
+        query("""SELECT p.id, MAX(h.played) AS last_played FROM (
+            SELECT json_extract(payload,'$.context.id') AS playlist_id,started_at AS played FROM api_play
+            WHERE user_id=? AND payload IS NOT NULL AND json_extract(payload,'$.context.type')='playlist'
+            UNION ALL SELECT item_id,played FROM annotation WHERE user_id=? AND item_type='playlist' AND played>0
+            ) h JOIN playlist p ON p.id=h.playlist_id
+            WHERE ${ctx.access.playlists.readable(user,"p")}
+            AND EXISTS (SELECT 1 FROM playlist_track pt JOIN track t ON t.id=pt.track_id WHERE pt.playlist_id=p.id AND $visible)
+            GROUP BY p.id ORDER BY last_played DESC,p.id LIMIT ?""", user,user,limit) { it.string("id") to it.long("last_played") }.toMap()
+    }
+
     fun shelves(user: String, limit: Int = 20, now: Long = System.currentTimeMillis(), only: String? = null): List<Shelf> {
         require(limit in 1..MAX_ITEMS)
         val turn = DailyTurn(LocalDate.ofInstant(Instant.ofEpochMilli(now), ZoneId.systemDefault()))
@@ -107,16 +119,7 @@ class HomeRecommendations(private val ctx: ServerContext) {
             }
             pick("recent", "Recently Played", "Albums you played most recently", "album") { albumIds("played>0", "played DESC") }
             pick("recentPlaylists", "Recently Played Playlists", "Playlists named in your listening history", "playlist") {
-                ctx.db.read {
-                    query("""SELECT p.id FROM (
-                        SELECT json_extract(payload,'$.context.id') AS playlist_id,started_at AS played FROM api_play
-                        WHERE user_id=? AND payload IS NOT NULL AND json_extract(payload,'$.context.type')='playlist'
-                        UNION ALL SELECT item_id,played FROM annotation WHERE user_id=? AND item_type='playlist' AND played>0
-                        ) h JOIN playlist p ON p.id=h.playlist_id
-                        WHERE ${ctx.access.playlists.readable(user,"p")}
-                        AND EXISTS (SELECT 1 FROM playlist_track pt JOIN track t ON t.id=pt.track_id WHERE pt.playlist_id=p.id AND $visible)
-                        GROUP BY p.id ORDER BY MAX(h.played) DESC,p.id LIMIT ?""", user,user,limit) { it.string("id") }
-                }
+                recentPlaylists(user, limit).keys.toList()
             }
             pick("frequent", "Heavy Rotation", "Albums with the most plays", "album") { albumIds("plays>0", "plays DESC, played DESC") }
             pick("newest", "New on Your Server", "Recently added to your server", "album") {

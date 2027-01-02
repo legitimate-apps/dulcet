@@ -37,12 +37,7 @@ enum DulcetMacSongColumn: String, CaseIterable {
         return nil
     }
 
-    /// Sorts the Sort By menu has no line for: a press on a heading asks for them.
-    static func isOnlyInHeadings(_ sort: String) -> Bool {
-        descriptor(for: sort) != nil && !["title", "artist", "mostPlayed"].contains(sort)
-    }
-
-    /// What the Sort By menu calls such a sort: the heading, with its direction as the arrow shows it.
+    /// What the Sort By menu calls a sort it has no line for: the heading, with its direction as the arrow shows it.
     static func name(ofSort sort: String) -> String {
         guard let descriptor = descriptor(for: sort), let column = descriptor.key.flatMap(Self.init) else { return sort }
         return descriptor.ascending ? column.heading : DulcetStrings.songColumnReversed(column.heading)

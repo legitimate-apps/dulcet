@@ -1657,7 +1657,7 @@ private enum ReconnectedPage: CaseIterable {
     @MainActor @ViewBuilder var page: some View {
         switch self {
         case .songs: DulcetLibrarySongsPage(downloaded: false)
-        case .albums: DulcetReaderAlbumGridView(type: .alphabeticalByName, title: "Albums")
+        case .albums: DulcetReaderAlbumGridView(query: .allAlbums, title: "Albums")
         case .shelf: DulcetReaderShelf(row: .recentlyAdded, width: 393)
         }
     }

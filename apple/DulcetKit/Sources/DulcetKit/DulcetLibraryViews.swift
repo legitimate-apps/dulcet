@@ -408,6 +408,14 @@ struct DulcetLibraryHeader: View {
     }
 }
 
+#if os(iOS)
+/// The bottom edge of a page's title on the screen, for ``DulcetTitlePlaceReader``.
+struct DulcetTitleBottomOnScreen: PreferenceKey {
+    static let defaultValue: CGFloat = .infinity
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = min(value, nextValue()) }
+}
+#endif
+
 /// The bottom edge of the detail's title, measured in its own scrolling viewport.
 struct DulcetDetailTitleBottom: PreferenceKey {
     static let defaultValue: CGFloat = .infinity
@@ -452,6 +460,9 @@ extension View {
             GeometryReader { geometry in
                 Color.clear.preference(key: DulcetDetailTitleBottom.self,
                                        value: geometry.frame(in: .named("dulcet.detail.scroll")).maxY)
+#if os(iOS)
+                    .preference(key: DulcetTitleBottomOnScreen.self, value: geometry.frame(in: .global).maxY)
+#endif
             }
         }
     }
@@ -2256,6 +2267,7 @@ extension View {
         offersAlbum: Bool = true,
         publishedRating: Int? = nil,
         onDownload: (() -> Void)? = nil,
+        liftsCard: Bool = false,
         onNavigate: @escaping () -> Void = {}
     ) -> some View {
         modifier(DulcetTrackContextMenu(
@@ -2265,6 +2277,7 @@ extension View {
             offersAlbum: offersAlbum,
             publishedRating: publishedRating,
             onDownload: onDownload,
+            liftsCard: liftsCard,
             onNavigate: onNavigate
         ))
     }
@@ -2285,17 +2298,34 @@ private struct DulcetTrackContextMenu: ViewModifier {
     let offersAlbum: Bool
     let publishedRating: Int?
     let onDownload: (() -> Void)?
+    /// A song that stands outside a list and is no drag source lifts as a card of its own. Lifted bare, its words
+    /// lay over the page's; a list gives its rows a card, and a drag source can't have one of its own (TRAPS 48).
+    let liftsCard: Bool
     let onNavigate: () -> Void
 
     func body(content: Content) -> some View {
-        content.contextMenu {
-            DulcetTrackMenuItems(track: track, onPlay: onPlay, queueAddition: queueAddition,
-                offersAlbum: offersAlbum, publishedRating: publishedRating,
-                onDownload: onDownload, onNavigate: onNavigate)
-        }
+        menu(on: content)
 #if !os(tvOS)
-        .dulcetSongShareHost()
+            .dulcetSongShareHost()
 #endif
+    }
+
+    @ViewBuilder private func menu(on content: Content) -> some View {
+#if os(iOS)
+        if liftsCard {
+            content.contextMenu { items } preview: { DulcetSongMenuCard(store: store, track: track) }
+        } else {
+            content.contextMenu { items }
+        }
+#else
+        content.contextMenu { items }
+#endif
+    }
+
+    private var items: some View {
+        DulcetTrackMenuItems(track: track, onPlay: onPlay, queueAddition: queueAddition,
+            offersAlbum: offersAlbum, publishedRating: publishedRating,
+            onDownload: onDownload, onNavigate: onNavigate)
     }
 }
 
@@ -2595,6 +2625,41 @@ struct DulcetContextMenuPreview: View {
                alignment: role == .artist ? .center : .leading)
         .background(Color.dulcetWindow)
         .environment(store)
+    }
+}
+#endif
+
+#if os(iOS)
+/// What a held song lifts where no list stands behind it, as in Music: its cover, larger than in the row, beside its
+/// title, artist and album. Drawn outside the page, so it is handed the store its cover loads through.
+struct DulcetSongMenuCard: View {
+    let store: DulcetPresentationStore
+    let track: DulcetTrack
+
+    var body: some View {
+        HStack(spacing: DulcetSpacing.sm) {
+            DulcetArtworkView(artwork: track.artwork, size: DulcetMetrics.contextMenuSongCoverSize)
+            VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
+                Text(verbatim: track.title)
+                    .font(.headline)
+                    .dulcetForeground(.primaryTextOnWindow)
+                    .lineLimit(2)
+                if !track.artistNames.isEmpty { line(DulcetStrings.artistNames(track.artistNames)) }
+                if let album = track.albumTitle { line(album) }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(DulcetSpacing.sm)
+        .frame(width: DulcetMetrics.contextMenuSongCardWidth, alignment: .leading)
+        .background(Color.dulcetWindow)
+        .environment(store)
+    }
+
+    private func line(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.subheadline)
+            .dulcetForeground(.secondaryTextOnWindow)
+            .lineLimit(1)
     }
 }
 #endif

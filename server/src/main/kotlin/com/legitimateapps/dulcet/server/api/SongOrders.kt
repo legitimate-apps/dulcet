@@ -28,6 +28,8 @@ internal class SongOrders(
         Artist("artist"), ArtistDescending("artistDescending"),
         Album("album"), AlbumDescending("albumDescending"),
         Genre("genre"), GenreDescending("genreDescending"),
+        RecentlyAdded("recentlyAdded"), RecentlyAddedAscending("recentlyAddedAscending"),
+        ReleaseDate("releaseDate"), ReleaseDateAscending("releaseDateAscending"),
         MostPlayed("mostPlayed", personal = true), LeastPlayed("leastPlayed", personal = true),
         RecentlyPlayed("lastPlayed", personal = true), LeastRecentlyPlayed("lastPlayedAscending", personal = true);
 
@@ -168,6 +170,10 @@ internal class SongOrders(
             Sort.Album -> all("al.name_order, $withinAlbum", albums)
             Sort.AlbumDescending -> all("al.name_order DESC, $withinAlbum", albums)
             Sort.Genre, Sort.GenreDescending -> byGenre(descending = key.sort == Sort.GenreDescending)
+            Sort.RecentlyAdded, Sort.RecentlyAddedAscending ->
+                all("${dateOrder("t.created", key.sort == Sort.RecentlyAddedAscending)}, al.name_order, $withinAlbum", albums)
+            Sort.ReleaseDate, Sort.ReleaseDateAscending ->
+                all("${releaseOrder(key.sort == Sort.ReleaseDateAscending)}, al.name_order, $withinAlbum", albums)
             Sort.MostPlayed -> byHistory("play_count", descending = true)
             Sort.LeastPlayed -> byHistory("play_count", descending = false)
             Sort.RecentlyPlayed -> byHistory("played", descending = true)

@@ -77,6 +77,10 @@ class SongOrdersTest {
             ctx.played(user, "s3", 5, 1_000)
             ctx.played(user, "s1", 2, 3_000)
             ctx.played(other, "s5", 9, 9_000)
+            ctx.db.write {
+                execute("UPDATE track SET created = CASE album WHEN 'Yellow' THEN 2 WHEN '10' THEN 0 ELSE 1 END")
+                execute("UPDATE album SET year = CASE name WHEN 'Yellow' THEN 1990 WHEN '10' THEN 2020 END")
+            }
             val expected = mapOf(
                 Sort.Title to "s2 s4 s5 s1 s3", Sort.TitleDescending to "s3 s1 s5 s4 s2",
                 // 100.9 and 100.2 seconds both read 1:40, so their titles decide.
@@ -85,6 +89,8 @@ class SongOrdersTest {
                 // An album keeps its own order both ways.
                 Sort.Album to "s2 s4 s3 s1 s5", Sort.AlbumDescending to "s5 s4 s3 s1 s2",
                 Sort.Genre to "s2 s5 s4 s1 s3", Sort.GenreDescending to "s4 s1 s5 s2 s3",
+                Sort.RecentlyAdded to "s4 s3 s1 s2 s5", Sort.RecentlyAddedAscending to "s2 s4 s3 s1 s5",
+                Sort.ReleaseDate to "s5 s4 s3 s1 s2", Sort.ReleaseDateAscending to "s4 s3 s1 s5 s2",
                 Sort.MostPlayed to "s3 s1 s2 s4 s5", Sort.LeastPlayed to "s2 s4 s5 s1 s3",
                 Sort.RecentlyPlayed to "s1 s3 s2 s4 s5", Sort.LeastRecentlyPlayed to "s2 s4 s5 s3 s1",
             )
@@ -251,8 +257,10 @@ class SongOrdersTest {
                 search("query" to "", "dulcetSort" to "time"),
             )) assertEquals("failed", refused.getValue("status").jsonPrimitive.content)
             val extensions = client.rest("getOpenSubsonicExtensions", "reader", "reader-password").getValue("openSubsonicExtensions").jsonArray
-            val sort = extensions.map { it.jsonObject }.single { it.getValue("name").jsonPrimitive.content == "dulcetSongSort" }
-            assertContentEquals(listOf(1), sort.getValue("versions").jsonArray.map { it.jsonPrimitive.int })
+            fun versions(name: String) = extensions.map { it.jsonObject }.single { it["name"] == JsonPrimitive(name) }
+                .getValue("versions").jsonArray.map { it.jsonPrimitive.int }
+            assertContentEquals(listOf(1, 2), versions("dulcetSongSort"))
+            assertContentEquals(listOf(1), versions("dulcetAlbumSort"))
         } finally { ctx.close() }
     }
 }

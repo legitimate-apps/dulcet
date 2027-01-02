@@ -7,7 +7,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
+import kotlin.time.Instant
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.time.Duration.Companion.milliseconds
@@ -15,6 +17,9 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+
+// Playback and the reader may have separate connections to the same account.
+internal val playsRecorded = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
 internal fun interface OutboxWallClock {
     fun nowEpochMilliseconds(): Long
@@ -107,13 +112,24 @@ internal class PersistentScrobbleOutbox(
 
     /** The app boundary uses this before returning from an engine-event ingestion call. */
     fun persistSynchronously(event: RecordedPlaybackEvent.SubmittedPlay) {
-        database.scrobbleOutboxQueries.enqueue(
-            server_id = event.itemId.providerInstanceId,
-            raw_id = event.itemId.rawId,
-            session_start_wall_clock = event.sessionStartWallClock.epochMilliseconds,
-            created_at_wall_clock = wallClock.nowEpochMilliseconds(),
-            playlist_raw_id = event.playlistContextId?.rawId,
-        )
+        val server = event.itemId.providerInstanceId
+        val track = event.itemId.rawId
+        val start = event.sessionStartWallClock.epochMilliseconds
+        val playlist = event.playlistContextId?.rawId
+        val now = wallClock.nowEpochMilliseconds()
+        val played = Instant.fromEpochMilliseconds(now).toString()
+        database.transaction {
+            val outbox = database.scrobbleOutboxQueries
+            if (outbox.hasSubmission(server, track, start).executeAsOne() != 0L) return@transaction
+            outbox.enqueue(server, track, start, now, playlist)
+            with(database.seenCacheQueries) {
+                playedTrack(played, server, track)
+                playedAlbum(played, server, track)
+                playedArtists(played, server, track)
+                if (playlist != null) playedPlaylist(played, server, playlist)
+            }
+            afterCommit { playsRecorded.tryEmit(server) }
+        }
     }
 
     fun pending(serverId: ServerId): List<ScrobbleOutboxEntry> =

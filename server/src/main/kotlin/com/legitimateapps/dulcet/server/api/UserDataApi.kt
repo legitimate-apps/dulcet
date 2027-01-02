@@ -119,8 +119,11 @@ fun userDataHandlers(ctx: ServerContext): Map<String, Handler> {
             }
             val readable = ctx.access.playlists.readable(call.user.id, "p")
             val rows = db.read { if (owner != null) playlistRows("p.owner_id = ? AND $readable", owner.id) else playlistRows(readable) }
+            val played = ctx.home.recentPlaylists(call.user.id)
             ok { child("playlists") {
-                rows.forEach { add(playlistNode(it, call.user.id,ctx)) }
+                rows.forEach { row ->
+                    add(playlistNode(row, call.user.id, ctx).apply { this["dulcetPlayed"] = Catalog.iso(played[row.id]) })
+                }
                 emptyList("dulcetFolders")
                 ctx.playlistFolders.list(call.user.id).forEach { add("dulcetFolders") { describe(it) } }
             } }

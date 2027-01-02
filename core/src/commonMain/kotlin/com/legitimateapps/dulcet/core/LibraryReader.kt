@@ -583,28 +583,38 @@ internal class LibraryReader(
     /** Lists read live in this session, by list key: the wall-clock of the latest live read. */
     internal val liveListReads = mutableMapOf<String, Long>()
 
-    /** Whether this account's server lists every song by title. Only Dulcet Server does (§16.9). */
     internal val listsSongsByTitle: Boolean
-        get() = hasPersonalLibrary() ||
+        get() = hasPersonalLibrary() || songSortVersion > 0 ||
             ServerIdentityPolicy.isDulcetServer(cache.depthValue(SERVER_IDENTITY_CATEGORY, SERVER_IDENTITY_KEY).orEmpty())
 
-    /** Whether the server lists songs in the orders of [ServerSongSort]; as last learned, until it is asked. */
-    internal val serverSortsSongs: Boolean
-        get() = !songSortsRefused && listsSongsByTitle && cache.depthValue(SONG_SORT_CATEGORY, SONG_SORT_KEY) == "1"
+    private var learnedSortRevision: Long? = null
+    internal val sortsLearned: Boolean get() = learnedSortRevision == extensionRevision
 
-    /** The server refused an order it offers: for this session, songs are listed by title alone. */
+    internal val songSortVersion: Int
+        get() = if (songSortsRefused) 0 else cache.depthValue(SONG_SORT_CATEGORY, SONG_SORT_KEY)?.toIntOrNull() ?: 0
+
+    internal val serverSortsAlbums: Boolean
+        get() = !albumSortsRefused && cache.depthValue(ALBUM_SORT_CATEGORY, SONG_SORT_KEY) == "1"
+
     internal var songSortsRefused = false
+    internal var albumSortsRefused = false
 
-    internal suspend fun learnServerSongSorts() {
+    internal suspend fun learnServerSorts() {
+        if (sortsLearned) return
         val offered = try {
-            1 in readOpenSubsonicExtensions()["dulcetSongSort"].orEmpty()
+            readOpenSubsonicExtensions()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
-            return // unanswered: what was learned before stands
+            return
         }
-        val known = if (offered) "1" else "0"
-        if (cache.depthValue(SONG_SORT_CATEGORY, SONG_SORT_KEY) != known) cache.depthPut(SONG_SORT_CATEGORY, SONG_SORT_KEY, known)
+        fun remember(category: String, extension: String, latest: Int) {
+            val version = offered[extension].orEmpty().filter { it in 1..latest }.maxOrNull() ?: 0
+            if (cache.depthValue(category, SONG_SORT_KEY) != version.toString()) cache.depthPut(category, SONG_SORT_KEY, version.toString())
+        }
+        remember(SONG_SORT_CATEGORY, "dulcetSongSort", 2)
+        remember(ALBUM_SORT_CATEGORY, "dulcetAlbumSort", 1)
+        learnedSortRevision = extensionRevision
     }
 
     /** The epoch keys under which the Songs list was found longer than the device sorts. */
@@ -1142,6 +1152,21 @@ internal class LibraryReader(
 
     internal var localCollectionsChanged: (() -> Unit)? = null
     internal var localPlayabilityChanged: (() -> Unit)? = null
+
+    init {
+        this.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            playsRecorded.collect { server ->
+                if (server == cache.serverId) playsChanged()
+            }
+        }
+    }
+
+    internal fun playsChanged() {
+        downloads.readingOnce {
+            visibleHandles().forEach { it.republish() }
+            localCollectionsChanged?.invoke()
+        }
+    }
 
     /** The server answered after [serverUnreachable], while the reader stayed online: no reconnect follows. */
     internal var serverAnswersAgain: (() -> Unit)? = null
@@ -1920,6 +1945,7 @@ internal sealed interface LibraryQuery {
             require(seedRawId == null || seedRawId.isNotBlank())
         }
     }
+    data object AllAlbums : LibraryQuery
     data class AlbumList(
         val type: AlbumListType,
         val fromYear: Int? = null,
@@ -2043,23 +2069,46 @@ internal data class LibraryPublication(
     val songsOrder: LibrarySongsOrder? = null,
     /** Lists of the person's playlists only: their folders, null where the server keeps none. */
     val playlistFolders: PlaylistFolderTree? = null,
+    val listOrder: String? = null,
+    val orders: List<String> = emptyList(),
 )
 
 private const val SONG_SORT_CATEGORY = "server.songSort"
 private const val SONG_SORT_KEY = "offered"
 
-/** The orders Dulcet Server lists every song in on request (`dulcetSongSort`). Its title order needs none. */
-internal enum class ServerSongSort(val wireName: String, val byPlays: Boolean = false) {
-    TitleDescending("titleDescending"),
-    Time("time"), TimeDescending("timeDescending"),
+private const val ALBUM_SORT_CATEGORY = "server.albumSort"
+
+internal enum class ListSort(val wireName: String, val byPlays: Boolean = false, val songVersion: Int = 1) {
+    Title("title"), TitleDescending("titleDescending"),
     Artist("artist"), ArtistDescending("artistDescending"),
+    RecentlyAdded("recentlyAdded", songVersion = 2), RecentlyAddedAscending("recentlyAddedAscending", songVersion = 2),
+    ReleaseDate("releaseDate", songVersion = 2), ReleaseDateAscending("releaseDateAscending", songVersion = 2),
+    MostPlayed("mostPlayed", byPlays = true), LeastPlayed("leastPlayed", byPlays = true),
+    LastPlayed("lastPlayed", byPlays = true), LastPlayedAscending("lastPlayedAscending", byPlays = true),
+    Time("time"), TimeDescending("timeDescending"),
     Album("album"), AlbumDescending("albumDescending"),
     Genre("genre"), GenreDescending("genreDescending"),
-    MostPlayed("mostPlayed", byPlays = true), LeastPlayed("leastPlayed", byPlays = true),
-    LastPlayed("lastPlayed", byPlays = true), LastPlayedAscending("lastPlayedAscending", byPlays = true);
+    RecentlyUpdated("recentlyUpdated"), RecentlyUpdatedAscending("recentlyUpdatedAscending");
 
     companion object {
-        fun named(sort: String): ServerSongSort? = entries.firstOrNull { it.wireName.equals(sort, ignoreCase = true) }
+        val titles = listOf(Title, TitleDescending)
+        val added = listOf(RecentlyAdded, RecentlyAddedAscending)
+        val plays = listOf(MostPlayed, LeastPlayed)
+        val played = listOf(LastPlayed, LastPlayedAscending)
+        val updated = listOf(RecentlyUpdated, RecentlyUpdatedAscending)
+        val artists = titles + added + plays + played
+        val albums = artists + listOf(Artist, ArtistDescending, ReleaseDate, ReleaseDateAscending)
+        val songs = entries - updated.toSet()
+        val standardAlbums = listOf(Title, Artist, RecentlyAdded, ReleaseDate, ReleaseDateAscending, MostPlayed, LastPlayed)
+
+        fun named(sort: String): ListSort? = when (sort.lowercase()) {
+            "year", "byyear" -> ReleaseDate
+            "alphabeticalbyartist" -> Artist
+            "frequent" -> MostPlayed
+            "recent" -> LastPlayed
+            "newest" -> RecentlyAdded
+            else -> entries.firstOrNull { it.wireName.equals(sort, ignoreCase = true) }
+        }
     }
 }
 
@@ -2075,7 +2124,7 @@ internal data class LibrarySongsOrder(
     val choosable: Boolean,
     /** Whether every song was read, so there is nothing more to load. */
     val whole: Boolean,
-    /** Whether the orders to choose from are the server's ([ServerSongSort]) and no others. */
+    /** Whether the orders to choose from are the server's ([ListSort]) and no others. */
     val byServer: Boolean = false,
 ) {
     companion object {
@@ -2158,6 +2207,9 @@ internal data class LibraryAnchor(val itemRawId: String?, val index: Int, val ch
 /** One row, as flat values. Per-user state is the cached value with pending changes overlaid. */
 internal sealed interface LibraryItem {
     val rawId: String
+    val added: String? get() = null
+    val played: String? get() = null
+    val playCount: Long? get() = null
 
     data class Album(
         override val rawId: String,
@@ -2171,12 +2223,14 @@ internal sealed interface LibraryItem {
         val artworkKey: String?,
         val starred: Boolean?,
         val userRating: Int?,
-        val playCount: Long?,
+        override val playCount: Long?,
         val detailComplete: Boolean,
         val releaseTypes: List<String> = emptyList(),
         val originalReleaseDate: String? = null,
         val discographyGroup: String = "albums",
         val releaseDate: String? = null,
+        override val added: String? = null,
+        override val played: String? = null,
     ) : LibraryItem
 
     data class Artist(
@@ -2186,6 +2240,9 @@ internal sealed interface LibraryItem {
         val artworkKey: String?,
         val starred: Boolean?,
         val userRating: Int?,
+        override val added: String? = null,
+        override val played: String? = null,
+        override val playCount: Long? = null,
     ) : LibraryItem
 
     data class Track(
@@ -2202,7 +2259,7 @@ internal sealed interface LibraryItem {
         val artworkKey: String?,
         val starred: Boolean?,
         val userRating: Int?,
-        val playCount: Long?,
+        override val playCount: Long?,
         val playability: LibraryPlayability,
         val metadataMissing: Boolean,
         val atmos: Boolean = false,
@@ -2210,7 +2267,7 @@ internal sealed interface LibraryItem {
         val trackPeak: Double? = null,
         val genre: String? = null,
         /** When this account last played it, in ISO 8601, as the server last said. */
-        val played: String? = null,
+        override val played: String? = null,
         /** The streaming service that plays it, and its recording code, for a song the server does not have. */
         val service: String? = null,
         val isrc: String? = null,
@@ -2218,6 +2275,7 @@ internal sealed interface LibraryItem {
         val addedBy: PlaylistAdder? = null,
         /** The artist this song is filed under in Downloaded, which can differ from the performer. */
         val downloadedArtistRawId: String? = null,
+        override val added: String? = null,
     ) : LibraryItem
 
     data class Playlist(
@@ -2267,6 +2325,10 @@ internal sealed interface LibraryItem {
         /** The server keeps its songs to rules, so nobody else changes them. */
         val smart: Boolean = false,
         val mayEditRules: Boolean = false,
+        override val added: String? = null,
+        val changed: String? = null,
+        override val played: String? = null,
+        override val playCount: Long? = null,
     ) : LibraryItem {
         val inServerLibrary: Boolean get() = twoLibraries && isPublic == true
     }

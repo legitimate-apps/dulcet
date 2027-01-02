@@ -276,6 +276,7 @@ internal data class CacheArtistRecord(
     val userState: CacheUserState = CacheUserState(),
     /** A mention carrying only an id and a name: it adds an unseen artist, and changes no other. */
     val nameOnly: Boolean = false,
+    val added: String? = null,
 )
 
 internal data class CacheAlbumRecord(
@@ -292,6 +293,7 @@ internal data class CacheAlbumRecord(
     val originalReleaseDate: String? = null,
     /** This edition's own date. Never a substitute for [originalReleaseDate], which orders a discography. */
     val releaseDate: String? = null,
+    val added: String? = null,
 )
 
 internal data class CacheTrackRecord(
@@ -315,6 +317,7 @@ internal data class CacheTrackRecord(
     /** Set only while a song from a streaming service is looked up; such a song is never cached. */
     val service: String? = null,
     val isrc: String? = null,
+    val added: String? = null,
 )
 
 internal data class CachePlaylistRecord(
@@ -350,6 +353,10 @@ internal data class CachePlaylistRecord(
     val isNew: Boolean = false,
     /** Who put each song in, by the song's id. Null in a response without the songs, which leaves what is known. */
     val addedBy: Map<String, PlaylistAdder>? = null,
+    val created: String? = null,
+    val changed: String? = null,
+    val played: String? = null,
+    val playCount: Long? = null,
 )
 
 /** Entities carried by one response, written with it in one transaction. */
@@ -614,10 +621,15 @@ internal class BoundSeenCache internal constructor(
 
     internal fun depthValue(category: String, rawId: String): String? =
         depthQueries.selectEntry(serverId, category, rawId).executeAsOneOrNull()
-    internal fun localTracks(): List<CachedTrack> = depthQueries.localTracks(serverId).executeAsList()
-        .mapNotNull { track(it) }
-        .sortedWith(compareBy<CachedTrack> { catalogSortKey(it.record?.title.orEmpty(), stripArticles = false) }.thenBy { it.rawId })
-
+    /** Two reads for all of them: with one for each song, a list without its server asked 90,000 times for 45,000 songs. */
+    internal fun localTracks(): List<CachedTrack> {
+        val credits = queries.selectTrackCredits(serverId).executeAsList().groupBy(
+            keySelector = { it.owner_raw_id },
+            valueTransform = { CacheCredit(creditRoleFromCacheWireName(it.role), it.name, it.artist_raw_id) },
+        )
+        return queries.selectSeenTracks(serverId).executeAsList().map { it.toCached(credits[it.raw_id].orEmpty()) }
+            .sortedWith(compareBy<CachedTrack> { catalogSortKey(it.record?.title.orEmpty(), stripArticles = false) }.thenBy { it.rawId })
+    }
 
     /**
      * Told the `dulcetInLibrary` flag of every artist, album and track a live response writes, with
@@ -727,7 +739,7 @@ internal class BoundSeenCache internal constructor(
                 serverId, artist.rawId, artist.name, normalizeSearchText(artist.name),
                 artist.albumCount?.toLong(), artist.artworkKey, state.starred.asFlag(), state.starredAt,
                 state.userRating?.toLong(), stamp.fetchedAtWall, stamp.fetchedEpoch, stamp.issueSeq,
-                now(),
+                now(), artist.added, state.played, state.playCount,
             )
             rowCounts().artists += 1
             return true
@@ -735,6 +747,7 @@ internal class BoundSeenCache internal constructor(
         if (existing >= stamp.issueSeq) return false
         noteSearchName(artist.name)
         queries.updateArtist(
+            added = artist.added, played = state.played, play_count = state.playCount,
             name = artist.name,
             normalized_name = normalizeSearchText(artist.name),
             album_count = artist.albumCount?.toLong(),
@@ -766,13 +779,14 @@ internal class BoundSeenCache internal constructor(
                 artist?.artistRawId, album.year?.toLong(), album.genre, album.durationMilliseconds,
                 album.songCount?.toLong(), album.artworkKey, state.starred.asFlag(), state.starredAt,
                 state.userRating?.toLong(), state.playCount, state.played, stamp.fetchedAtWall,
-                stamp.fetchedEpoch, stamp.issueSeq, now(),
+                stamp.fetchedEpoch, stamp.issueSeq, now(), album.added,
             )
             rowCounts().albums += 1
         } else {
             if (existing.issue_seq >= stamp.issueSeq) return false
             noteSearchName(album.title)
             queries.updateAlbumSummary(
+                added = album.added,
                 title = album.title,
                 normalized_title = normalizeSearchText(album.title),
                 artist_name = artist?.name,
@@ -819,13 +833,14 @@ internal class BoundSeenCache internal constructor(
                 track.sourceContainer?.cacheWireName(), track.artworkKey, state.starred.asFlag(),
                 state.starredAt, state.userRating?.toLong(), state.playCount, state.played,
                 stamp.fetchedAtWall, stamp.fetchedEpoch, stamp.issueSeq, now(), if (track.atmos) 1L else 0L,
-                track.trackGainDb, track.trackPeak, track.genre,
+                track.trackGainDb, track.trackPeak, track.genre, track.added,
             )
             rowCounts().tracks += 1
         } else {
             if (existing >= stamp.issueSeq) return false
             noteSearchName(track.title)
             queries.updateTrack(
+                added = track.added,
                 album_raw_id = track.albumRawId,
                 title = track.title,
                 normalized_title = normalizeSearchText(track.title),
@@ -876,11 +891,13 @@ internal class BoundSeenCache internal constructor(
                 playlist.ownerName, playlist.inLibrary?.toLong(), playlist.shared?.toLong(),
                 playlist.mayRename?.toLong(), playlist.mayPublish?.toLong(), playlist.mayDelete?.toLong(),
                 playlist.people?.toLong(), playlist.addedBy?.toCacheText(), playlist.peopleNames.toCacheText(), playlist.isNew.toLong(),
+                playlist.created, playlist.changed, playlist.played, playlist.playCount,
             )
             return true
         }
         if (existing.issue_seq >= stamp.issueSeq) return false
         queries.updatePlaylist(
+            created = playlist.created, changed = playlist.changed, played = playlist.played, play_count = playlist.playCount,
             name = playlist.name,
             song_count = playlist.songCount?.toLong(),
             duration_milliseconds = playlist.durationMilliseconds,
@@ -1392,6 +1409,8 @@ internal class BoundSeenCache internal constructor(
                 it.toCached(primaryCredit(CreditRole.AlbumArtist, it.artist_name, it.artist_raw_id))
             }
 
+    fun localPlaylists(): List<CachedPlaylist> = queries.selectLocalPlaylists(serverId).executeAsList().map { it.toCached() }
+
     fun localArtists(): List<CachedArtist> =
         queries.selectLocalArtists(serverId).executeAsList()
             .map { it.toCached() }
@@ -1827,7 +1846,8 @@ internal class BoundSeenCache internal constructor(
             name = name,
             albumCount = album_count?.toInt(),
             artworkKey = artwork_key,
-            userState = CacheUserState(starred.asBoolean(), starred_at, user_rating?.toInt()),
+            userState = CacheUserState(starred.asBoolean(), starred_at, user_rating?.toInt(), play_count, played),
+            added = added,
         ),
         CacheRowState(fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone == 1L),
     )
@@ -1846,6 +1866,7 @@ internal class BoundSeenCache internal constructor(
             releaseTypes = releaseMetadata(raw_id).types,
             originalReleaseDate = releaseMetadata(raw_id).originalDate,
             releaseDate = releaseMetadata(raw_id).editionDate,
+            added = added,
         ),
         CacheRowState(fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone == 1L),
         detailComplete = detail_complete == 1L,
@@ -1874,7 +1895,7 @@ internal class BoundSeenCache internal constructor(
             durationMilliseconds = duration_milliseconds,
             sourceContainer = source_container?.let(::audioContainerFromCacheWireName),
             atmos = atmos == 1L,
-            trackGainDb = track_gain_db, trackPeak = track_peak, genre = genre,
+            trackGainDb = track_gain_db, trackPeak = track_peak, genre = genre, added = added,
             artworkKey = artwork_key,
             userState = CacheUserState(starred.asBoolean(), starred_at, user_rating?.toInt(), play_count, played),
         )
@@ -1896,6 +1917,7 @@ internal class BoundSeenCache internal constructor(
             owner_name, in_library?.let { it == 1L }, shared?.let { it == 1L },
             may_rename?.let { it == 1L }, may_publish?.let { it == 1L }, may_delete?.let { it == 1L },
             people?.toInt(), playlistPeople(people_names), isNew = is_new == 1L,
+            created = created, changed = changed, played = played, playCount = play_count,
         ),
         CacheRowState(fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone == 1L),
         detailComplete = detail_complete == 1L,
@@ -2011,9 +2033,9 @@ internal fun backfillSeenCacheNormalization(database: DulcetDatabase) {
     }
 }
 
-private fun SelectListAlbumRows.asTable() = Cache_album(server_id, raw_id, title, normalized_title, artist_name, artist_raw_id, year, genre, duration_milliseconds, song_count, artwork_key, starred, starred_at, user_rating, play_count, played, detail_complete, detail_issue_seq, detail_fetched_epoch, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone)
-private fun SelectListArtistRows.asTable() = Cache_artist(server_id, raw_id, name, normalized_name, album_count, artwork_key, starred, starred_at, user_rating, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone)
-private fun SelectListTrackRows.asTable() = Cache_track(server_id, raw_id, album_raw_id, album_ordinal, title, normalized_title, album_title, normalized_album_title, artist_name, artist_raw_id, disc_number, track_number, duration_milliseconds, source_container, artwork_key, starred, starred_at, user_rating, play_count, played, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, metadata_missing, atmos, track_gain_db, track_peak, genre)
-private fun SelectListPlaylistRows.asTable() = Cache_playlist(server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key, detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, comment, is_public, readonly, owner_name, in_library, shared, may_rename, may_publish, may_delete, people, added_by, people_names, is_new)
+private fun SelectListAlbumRows.asTable() = Cache_album(server_id, raw_id, title, normalized_title, artist_name, artist_raw_id, year, genre, duration_milliseconds, song_count, artwork_key, starred, starred_at, user_rating, play_count, played, detail_complete, detail_issue_seq, detail_fetched_epoch, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, added)
+private fun SelectListArtistRows.asTable() = Cache_artist(server_id, raw_id, name, normalized_name, album_count, artwork_key, starred, starred_at, user_rating, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, added, played, play_count)
+private fun SelectListTrackRows.asTable() = Cache_track(server_id, raw_id, album_raw_id, album_ordinal, title, normalized_title, album_title, normalized_album_title, artist_name, artist_raw_id, disc_number, track_number, duration_milliseconds, source_container, artwork_key, starred, starred_at, user_rating, play_count, played, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, metadata_missing, atmos, track_gain_db, track_peak, genre, added)
+private fun SelectListPlaylistRows.asTable() = Cache_playlist(server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key, detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, comment, is_public, readonly, owner_name, in_library, shared, may_rename, may_publish, may_delete, people, added_by, people_names, is_new, created, changed, played, play_count)
 
 private fun Boolean.toLong(): Long = if (this) 1L else 0L

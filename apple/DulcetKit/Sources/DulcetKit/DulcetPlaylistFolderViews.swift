@@ -194,12 +194,6 @@ struct DulcetPlaylistFolderMenu: View {
         if let named = window?.playlistFolders?.folder(folder.rawID),
            let item = DulcetReaderItem(folder: named, holding: [], on: folder.providerInstanceID) {
             Menu(DulcetStrings.more, systemImage: "ellipsis") {
-#if os(iOS)
-                Menu(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") {
-                    DulcetLibraryCategoryControls(category: DulcetLibraryPlace.myLibrary.playlistsCategory, offersArtist: false,
-                                                  menuPresentation: true, offersFilter: false)
-                }
-#endif
                 DulcetPlaylistFolderMenuItems(item: item, offersNew: false)
             }
             .dulcetToolbarMenuTint()

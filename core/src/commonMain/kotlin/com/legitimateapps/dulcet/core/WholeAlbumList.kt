@@ -18,16 +18,18 @@ import kotlinx.coroutines.launch
  */
 internal class WholeAlbumList(private val reader: LibraryReader) {
     private var job: Job? = null
+    private var pageKey = spec.listKey
     private var owner: ReaderHandle? = null
 
     /** What the server says of its albums now: a figure over the list, or else how many there are. */
     private fun edition(): String? {
         reader.serverTotals?.let { return it.albumSet ?: "count:${it.albums}" }
-        return reader.cache.listState(spec.listKey)?.total?.let { "count:$it" }
+        return reader.cache.listState(pageKey)?.total?.let { "count:$it" }
     }
 
     /** Somebody looks at, or scrolls, the page of [window]: the copy goes on once that stands still. */
-    fun pageMoved(window: ReaderHandle) {
+    fun pageMoved(window: ReaderHandle, listKey: String = pageKey) {
+        pageKey = listKey
         if (!reader.config.keepsWholeAlbumList) return
         owner = window
         stop()
@@ -40,7 +42,7 @@ internal class WholeAlbumList(private val reader: LibraryReader) {
 
     /** Reading ahead is allowed again: the page that is still open goes on. */
     fun goOn() {
-        owner?.let(::pageMoved)
+        owner?.let { pageMoved(it) }
     }
 
     fun pageClosed(window: ReaderHandle) {
