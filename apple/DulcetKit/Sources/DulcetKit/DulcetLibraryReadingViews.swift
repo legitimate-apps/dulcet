@@ -2446,30 +2446,31 @@ struct DulcetLargePageTitle: ViewModifier {
 }
 
 #if os(iOS)
-/// Whether a page's own title has left the screen under the bar. Judged once a layout is through: a list opened
-/// anew for another order reports its title before it has the bar's inset, and an iPad's bar that took the name for
-/// that moment grew by a line and kept it.
+/// Whether a page's own title has left the screen under the bar. Both edges are read on the screen itself: an iPad's
+/// bar grows by a line when it takes the name, and against an inset that grew with it a title at rest counted as gone.
+/// Judged once a layout is through, because a list opened anew for another order reports before it has its inset.
 struct DulcetTitlePlaceReader: ViewModifier {
     @MainActor private final class Place {
         var bottom = CGFloat.infinity
-        var top: CGFloat = 0
+        var barBottom: CGFloat = 0
         var wasRead = false
         var isAsked = false
     }
     @State private var place = Place()
-    let top: CGFloat
+    /// Where the page's safe area begins on the screen.
+    let barBottom: CGFloat
     @Binding var isAbove: Bool
 
     func body(content: Content) -> some View {
         content
-            .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
+            .onPreferenceChange(DulcetTitleBottomOnScreen.self) { bottom in
                 MainActor.assumeIsolated {
                     place.bottom = bottom
                     judge()
                 }
             }
-            .onChange(of: top, initial: true) { _, top in
-                place.top = top
+            .onChange(of: barBottom, initial: true) { _, edge in
+                place.barBottom = edge
                 judge()
             }
     }
@@ -2480,7 +2481,7 @@ struct DulcetTitlePlaceReader: ViewModifier {
         Task { @MainActor in
             place.isAsked = false
             // A quick flick takes the title's row away before it reports its last place.
-            let above = place.bottom.isFinite ? place.bottom < place.top : place.wasRead
+            let above = place.bottom.isFinite ? place.bottom < place.barBottom : place.wasRead
             if place.bottom.isFinite { place.wasRead = true }
             if above != isAbove { isAbove = above }
         }
@@ -2531,7 +2532,7 @@ struct DulcetReaderListPage<Content: View>: View {
                 .modifier(DulcetListMargins())
                 .modifier(DulcetSystemScrollChrome())
                 .coordinateSpace(name: "dulcet.detail.scroll")
-                .modifier(DulcetTitlePlaceReader(top: geometry.safeAreaInsets.top, isAbove: $titleAboveViewport))
+                .modifier(DulcetTitlePlaceReader(barBottom: geometry.frame(in: .global).minY, isAbove: $titleAboveViewport))
                 .modifier(DulcetListAnchoring(model: windowModel, proxy: proxy))
                 .id(order)
                 .dulcetReaderFreshness(freshness)
@@ -2654,7 +2655,7 @@ struct DulcetReaderPage<Content: View>: View {
 #endif
                 .coordinateSpace(name: "dulcet.detail.scroll")
 #if os(iOS)
-                .modifier(DulcetTitlePlaceReader(top: geometry.safeAreaInsets.top, isAbove: $titleAboveViewport))
+                .modifier(DulcetTitlePlaceReader(barBottom: geometry.frame(in: .global).minY, isAbove: $titleAboveViewport))
 #else
                 .onPreferenceChange(DulcetDetailTitleBottom.self) { titleAboveViewport = $0 < 0 }
 #endif
