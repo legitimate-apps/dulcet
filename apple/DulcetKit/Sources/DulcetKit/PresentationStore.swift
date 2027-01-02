@@ -1104,6 +1104,8 @@ public final class DulcetPresentationStore {
     }
 
     public func removeAccount() {
+        // On the way to another server there is no sign-out to ask for: it would take the account in use.
+        if let manager = source as? any DulcetSavedServerManaging, !manager.canSignOut, snapshot.accountRemoval != .failed { return }
         signOutOffer = nil
         signOutOfferSequence += 1
         let attempt = signOutOfferSequence
