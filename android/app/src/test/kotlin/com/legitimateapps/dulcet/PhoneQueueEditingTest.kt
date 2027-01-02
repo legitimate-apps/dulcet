@@ -138,6 +138,25 @@ class PhoneQueueEditingTest {
         assertEquals(upcoming.left, playing.left)
     }
 
+    /** A touch meant for scrolling or for the handle must not end the song. */
+    @Test fun aTouchOnlyMarksAnEntryAndItsPlayButtonPlaysIt() {
+        sheet(fourEntries())
+        compose.onNodeWithTag("player.upnext.2").performClick()
+        assertEquals(emptyList(), actions.calls)
+        compose.onNodeWithTag("player.upnext.2.play").performClick()
+        assertEquals(listOf("jump=e3"), actions.calls)
+        compose.onAllNodesWithTag("player.upnext.2.play").assertCountEquals(0)
+
+        compose.onNodeWithTag("player.upnext.0").performClick()
+        compose.onNodeWithTag("player.upnext.0.play").assertExists()
+        compose.mainClock.advanceTimeBy(8_000)
+        compose.onAllNodesWithTag("player.upnext.0.play").assertCountEquals(0)
+
+        val spoken = compose.onNodeWithTag("player.upnext.3").fetchSemanticsNode().config[SemanticsActions.OnClick]
+        compose.runOnUiThread { spoken.action!!() }
+        assertEquals(listOf("jump=e3", "jump=e4"), actions.calls)
+    }
+
     /** TalkBack cannot drag and a menu is one more step: the same edits are actions on the row. */
     @Test fun upNextEditsAreAccessibilityActionsOnTheRow() {
         sheet(fourEntries())

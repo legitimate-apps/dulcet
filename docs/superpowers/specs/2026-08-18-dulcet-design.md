@@ -9056,6 +9056,9 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2027-01-02 — Up Next on Android phones follows the same rule (§14.1).** A touch marks the row for six seconds and a play
+button takes the handle's place; only that, Play in the row's menu or TalkBack's double tap changes the song.
+
 **2027-01-01 — A touch in Up Next no longer changes the song on iPhone and iPad (§12.10, §18.6).** The whole row was a button that
 played it at once and passed over the songs before it, so a touch while scrolling or reaching for the handle ended the song. It
 now marks the row: for six seconds a play button stands where the handle was, and only that plays the song. This holds for Up
