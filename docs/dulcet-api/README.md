@@ -217,6 +217,7 @@ tokens buy nothing and make revocation harder.
 | `user:write` | Add and change: favourites, ratings, My Library additions, playlists (create, rename, insert, move), the queue and playback. |
 | `user:delete` | Remove what cannot be put back exactly: delete a playlist or its entries, remove from My Library, delete a play. |
 | `plays:write` | Record plays and report now playing. Nothing else. |
+| `dj:make` | Claim [DJ rows](../dulcet-server/dulcet-dj-extension.md#worker), report changes and upload FLAC files. An administrator's worker serves all accounts and sees relative paths. Other workers serve their own account. |
 | `playlist:make` | Fetch playlist jobs for this account and hand back what a model made of them. A job carries what its model needs: what the listener plays and wrote about themselves, and tools to look through what they may hear. No other reading, no other writing. |
 | `wish:fulfil` | Fetch the albums people asked for and say what became of them. Nothing else: no reading the library, no names. Granted only to admins. |
 | `devices` | See what is signed in as this user, end it, and let in a new device. Never granted to an unverified client. |

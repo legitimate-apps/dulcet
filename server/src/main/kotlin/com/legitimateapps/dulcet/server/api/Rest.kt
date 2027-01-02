@@ -281,6 +281,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             call.respondText("Transcode capacity reached", ContentType.Text.Plain, HttpStatusCode.TooManyRequests)
             return
         } catch (error: SubsonicError) {
+            if (method == "stream" && "mix" in merged && error.code == 70) call.response.status(HttpStatusCode.NotFound)
             Envelope.error(error.code, error.message, error.reason, error.retryAfterSeconds, error.replacedBy)
         } catch (error: kotlinx.coroutines.CancellationException) {
             throw error
@@ -358,7 +359,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             "searchDulcetDiscover", "getDulcetDiscoverShelf", "getDulcetDiscoverArtist", "getDulcetDiscoverArtistAlbums", "getDulcetDiscoverAlbum",
             "getDulcetDiscoverAlbumTracks", "getDulcetCompleteAlbum", "searchDulcetDiscoverPlaylists", "getDulcetDiscoverPlaylist", "getDulcetDiscoverCoverArt",
             // These may read the whole library, on another thread and in transactions of their own.
-            "getDulcetPlaylistMaker", "setDulcetPlaylistMaker", "getDulcetPlaylistRecipes", "getDulcetPlaylistRecipe", "getDulcetPlaylistIngredients",
+            "getDulcetDjChanges", "getDulcetPlaylistMaker", "setDulcetPlaylistMaker", "getDulcetPlaylistRecipes", "getDulcetPlaylistRecipe", "getDulcetPlaylistIngredients",
             "saveDulcetPlaylistRecipe", "removeDulcetPlaylistRecipe", "askDulcetPlaylistQuestions", "makeDulcetPlaylist", "cancelDulcetPlaylist", "undoDulcetPlaylist",
             // Music Assistant answers these, and may take a minute.
             "getDulcetStreaming", "getDulcetStreamingFinds", "findDulcetStreamingSongs", "orderDulcetStreaming", "disconnectDulcetStreaming", "connectDulcetStreaming", "getDulcetStreamingStep", "answerDulcetStreamingStep",

@@ -8989,6 +8989,10 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2027-01-01 — DJ changes between neighbouring songs.** The `dulcetDj` v1 extension takes the playing order
+and lets `stream` serve a mix for the incoming song. A worker with `dj:make` claims rows and supplies changes
+and FLAC files over Dulcet API v1. Only the files and their song ids survive a restart.
+
 **2027-01-01 — A touch in Up Next no longer changes the song on iPhone and iPad (§12.10, §18.6).** The whole row was a button that
 played it at once and passed over the songs before it, so a touch while scrolling or reaching for the handle ended the song. It
 now marks the row: for six seconds a play button stands where the handle was, and only that plays the song. This holds for Up
