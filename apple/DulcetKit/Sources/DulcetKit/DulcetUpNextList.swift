@@ -507,11 +507,7 @@ private struct DulcetQueueHeader: View {
             // A station never runs out, so AutoPlay has nothing to do while one plays.
             if let autoplay, !model.isStation {
                 Button { autoplay.set(!autoplay.isOn) } label: {
-                    Image(systemName: "infinity")
-                        .frame(minWidth: 36, minHeight: 36)
-#if !os(tvOS)
-                        .background(autoplay.isOn ? Color.primary.opacity(0.12) : .clear, in: Circle())
-#endif
+                    Image(systemName: "infinity").dulcetQueueSwitch(isOn: autoplay.isOn)
                 }
 #if os(tvOS)
                 // Off rests bare and on holds the plate, in Apple TV's one focus treatment.

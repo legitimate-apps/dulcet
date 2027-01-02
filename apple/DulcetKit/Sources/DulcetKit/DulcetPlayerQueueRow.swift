@@ -79,7 +79,7 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
                         .overlay(alignment: .top) {
                             if let together {
                                 DulcetDJJoint(together: together)
-                                    .offset(y: -DulcetUpNextList.rowVerticalInset - DulcetDJJoint.disc / 2)
+                                    .offset(y: -DulcetUpNextList.rowVerticalInset - DulcetMetrics.queueJointSize / 2)
                                     .transition(.scale(scale: 0.4).combined(with: .opacity))
                             }
                         }

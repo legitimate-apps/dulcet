@@ -13,10 +13,7 @@ struct DulcetDJButton: View {
         } label: {
             Text(verbatim: "DJ")
                 .font(.footnote.weight(.heavy))
-                .frame(minWidth: 36, minHeight: 36)
-#if !os(tvOS)
-                .background(dj.isOn ? Color.primary.opacity(0.12) : .clear, in: Circle())
-#endif
+                .dulcetQueueSwitch(isOn: dj.isOn)
         }
 #if os(tvOS)
         .buttonStyle(DulcetTVActionButtonStyle(shape: .circle, hasRestingPlate: dj.isOn))
@@ -47,11 +44,16 @@ struct DulcetDJDial: View {
             }
         ), in: 0...100) {
             Text(DulcetDJStrings.amount)
+        } minimumValueLabel: {
+            Text(DulcetDJStrings.least).font(.caption2)
+        } maximumValueLabel: {
+            Text(DulcetDJStrings.most).font(.caption2)
         } onEditingChanged: { editing in
             guard !editing, let amount = shown else { return }
             set(DulcetDJ(isOn: true, amount: amount))
             shown = nil
         }
+        .labelsHidden()
         .controlSize(.mini)
         .accessibilityValue(DulcetDJStrings.says(shown ?? dj.amount))
         .accessibilityIdentifier("dulcet.upNext.dj.dial")
@@ -62,12 +64,12 @@ struct DulcetDJDial: View {
 /// Two discs in the gap above a cover: the longer two songs are heard together, the more they are one.
 struct DulcetDJJoint: View {
     let together: TimeInterval
-    static let disc: CGFloat = 7
+    private let disc = DulcetMetrics.queueJointSize
 
     var body: some View {
-        HStack(spacing: -Self.disc * min(0.75, max(0, together / 24))) {
-            Circle().frame(width: Self.disc, height: Self.disc)
-            Circle().frame(width: Self.disc, height: Self.disc)
+        HStack(spacing: -disc * min(0.75, max(0, together / 24))) { // design-token: allow the overlap says how long
+            Circle().frame(width: disc, height: disc)
+            Circle().frame(width: disc, height: disc)
         }
         .foregroundStyle(.primary)
         .opacity(0.6)
@@ -76,9 +78,21 @@ struct DulcetDJJoint: View {
     }
 }
 
+extension View {
+    /// The round switches in Up Next's header.
+    func dulcetQueueSwitch(isOn: Bool) -> some View {
+        frame(minWidth: DulcetMetrics.queueSwitchSize, minHeight: DulcetMetrics.queueSwitchSize)
+#if !os(tvOS)
+            .background(isOn ? Color.primary.opacity(0.12) : .clear, in: Circle())
+#endif
+    }
+}
+
 enum DulcetDJStrings {
     static let name = text("dj.name", "DJ Mode")
     static let amount = text("dj.amount", "How Much DJ")
+    static let least = text("dj.least", "Just Songs")
+    static let most = text("dj.most", "Full DJ")
 
     static func step(_ amount: Int) -> Int { min(4, max(0, (amount + 12) / 25)) }
 
