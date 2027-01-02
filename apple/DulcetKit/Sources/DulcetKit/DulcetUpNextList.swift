@@ -429,13 +429,18 @@ private struct DulcetQueueHeader: View {
     @State private var confirmingClear = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Where the finger has the dial.
     @State private var dialAmount: Int?
+    /// The dial and the songs below it move as one, so the header's height changes in an animation of its own.
+    @State private var showsDial: Bool?
 
     /// Nil where nobody mixes for this server. A station goes its own way.
     private var dj: DulcetDJ? {
         store.snapshot.nowPlaying?.dj == nil || model.isStation ? nil : store.listening?.dj
     }
+
+    private var mixes: Bool { dj != nil && showsDial ?? (dj?.isOn == true) }
 
     var body: some View {
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
@@ -451,13 +456,18 @@ private struct DulcetQueueHeader: View {
                     }
                 }
 #if !os(tvOS)
-                if let dj, dj.isOn {
+                if let dj, mixes {
                     DulcetDJDial(dj: dj, shown: $dialAmount, set: store.setDJ)
-                        .transition(.opacity)
+                        // Gone before the first song arrives in its place, and there only once the songs have left it.
+                        .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.12)), removal: .opacity.animation(.easeOut(duration: 0.1))))
                 }
 #endif
             }
-            .animation(.snappy, value: dj?.isOn)
+            .onChange(of: dj?.isOn == true, initial: true) { _, isOn in
+                if showsDial == nil { showsDial = isOn } else {
+                    withAnimation(reduceMotion ? nil : .snappy) { showsDial = isOn }
+                }
+            }
             .textCase(nil)
             .padding(.vertical, DulcetSpacing.xs)
     }
@@ -473,7 +483,7 @@ private struct DulcetQueueHeader: View {
 #else
                 .font(.headline)
 #endif
-            if let line = dj?.isOn == true ? DulcetDJStrings.says(dialAmount ?? dj?.amount ?? 0)
+            if let line = mixes ? DulcetDJStrings.says(dialAmount ?? dj?.amount ?? 0)
                 : goesOnByItself ? DulcetQueueStrings.autoPlayingSimilar : model.sourceDisplayName.map(DulcetQueueStrings.playingFrom) {
                 Text(line)
                     .font(.caption)

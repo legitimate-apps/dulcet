@@ -234,6 +234,10 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         return entrance
     }
 
+    /// Where in the playing file that change begins. A song that came in through a change itself plays from a file
+    /// whose time isn't the song's.
+    private var exit: TimeInterval? { entrance.map { $0.exitAt - (current?.plan.entrance?.offset ?? 0) } }
+
     func currentPlayerVolumeForTesting() -> Float {
         var volume: Float = 0
         performOnQueueSynchronously { [self] in volume = player.volume }
@@ -1856,7 +1860,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
                 && room.withLock { $0.loadedUntil } - current.lastSampledPosition >= Self.littleInHand)
         }
         // It goes on from this one without a gap, and the output wants that much ahead.
-        if let current, let end = entrance?.exitAt ?? current.duration, current.progressBegan,
+        if let current, let end = exit ?? current.duration, current.progressBegan,
            end - current.lastSampledPosition < Self.outputReach { preloaded.loader.beginInOneLot(of: nil) }
         if !waits, let current, current.progressBegan, current.loader.leavesRoom {
             preloaded.loader.readOn(whole: !current.loader.hasPendingRequests && !DulcetLowDataMode.isOn && !spares.withLock { $0 }(),
@@ -2198,9 +2202,9 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     private func settleEnd() {
         guard usesAVFoundationMediaStack, let current else { return }
         var end = CMTime.invalid
-        if let entrance, preparedCrossfadeIncoming?.isPrerolled == true,
-           (current.seekTarget ?? current.lastSampledPosition) < entrance.exitAt - 0.2 {
-            end = CMTime(seconds: entrance.exitAt, preferredTimescale: 1_000_000)
+        if let exit, preparedCrossfadeIncoming?.isPrerolled == true,
+           (current.seekTarget ?? current.lastSampledPosition) < exit - 0.2 {
+            end = exact(exit)
         }
         if current.item.forwardPlaybackEndTime != end { current.item.forwardPlaybackEndTime = end }
     }
@@ -2208,15 +2212,20 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// The song before has left off. False when it didn't do so where the change begins: the file would then
     /// repeat what was just heard.
     private func beginChange(outgoing: PlayerItemContext) -> Bool {
-        guard let entrance, let incoming = preloaded, !incoming.failureEmitted, !incoming.waitingForRefresh,
-              preparedCrossfadeIncoming?.context === incoming, hasReached(entrance, in: outgoing) else { return false }
+        guard let exit, let incoming = preloaded, !incoming.failureEmitted, !incoming.waitingForRefresh,
+              preparedCrossfadeIncoming?.context === incoming, hasReached(exit, in: outgoing) else { return false }
         promotePreparedIncoming(outgoing: outgoing, incoming: incoming, retainingTail: false)
         return true
     }
 
-    private func hasReached(_ entrance: DulcetPlaybackEntrance, in outgoing: PlayerItemContext) -> Bool {
+    /// To the nearest millionth of a second: a hair less would cost a sample.
+    private func exact(_ seconds: TimeInterval) -> CMTime {
+        CMTime(value: Int64((seconds * 1_000_000).rounded()), timescale: 1_000_000)
+    }
+
+    private func hasReached(_ exit: TimeInterval, in outgoing: PlayerItemContext) -> Bool {
         let position = max(outgoing.lastSampledPosition, finiteSeconds(outgoing.item.currentTime()) ?? 0)
-        return abs(position - entrance.exitAt) < 0.6
+        return abs(position - exit) < 0.6
     }
 
     private func dropMissedChange() {
@@ -2662,7 +2671,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         guard !audioSessionNeedsActivation, !context.buffering, !context.endEmitted,
               let prepared = preparedCrossfadeIncoming, prepared.isPrerolled,
               !prepared.context.failureEmitted, !prepared.context.waitingForRefresh,
-              let end = entrance?.exitAt ?? context.duration, player.timeControlStatus == .playing,
+              let end = exit ?? context.duration, player.timeControlStatus == .playing,
               player.currentItem === context.item, player.rate > 0 else { return }
         let remaining = (end - position) / Double(player.rate)
         guard remaining > 0, remaining < 0.8 else { return }
@@ -2670,8 +2679,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         var target = host + CMTime(seconds: remaining, preferredTimescale: 1_000_000_000)
         if entrance != nil, let timebase = context.item.timebase {
             // Mid-song a sampled position is not good enough: the two files have to meet to the sample.
-            target = CMSyncConvertTime(CMTime(seconds: end, preferredTimescale: 1_000_000),
-                from: timebase, to: CMClockGetHostTimeClock())
+            target = CMSyncConvertTime(exact(end), from: timebase, to: CMClockGetHostTimeClock())
         }
         if let start = prepared.scheduledStart {
             guard abs((target - start).seconds) > 0.05 else { return }
@@ -2854,7 +2862,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
         removeCrossfadeWindowObserver()
         let entrance = entrance
         let crossfadeDuration = entrance == nil ? crossfadeDuration : 0
-        guard let current, let duration = entrance?.exitAt ?? current.duration, duration > 0 else {
+        guard let current, let duration = exit ?? current.duration, duration > 0 else {
             removePeriodicCrossfadeObserver()
             return
         }
@@ -2966,7 +2974,7 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
             }
         case .paused:
             // Nobody paused: the song has come to the place where the change goes on.
-            if let entrance, preparedCrossfadeIncoming?.scheduledStart != nil, hasReached(entrance, in: current) { break }
+            if let exit, preparedCrossfadeIncoming?.scheduledStart != nil, hasReached(exit, in: current) { break }
             // Native pause keeps the outgoing item. Natural advance empties the queue.
             if preparedCrossfadeIncoming?.scheduledStart != nil, player.currentItem === current.item {
                 cancelScheduledStart()

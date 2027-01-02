@@ -84,6 +84,7 @@ extension View {
         frame(minWidth: DulcetMetrics.queueSwitchSize, minHeight: DulcetMetrics.queueSwitchSize)
 #if !os(tvOS)
             .background(isOn ? Color.primary.opacity(0.12) : .clear, in: Circle())
+            .animation(.snappy, value: isOn)
 #endif
     }
 }

@@ -826,7 +826,13 @@ private struct DulcetMacClicksBesideBar: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) {}
 
     private final class Strip: NSView {
+        private var isAsking = false
+
         override func hitTest(_ point: NSPoint) -> NSView? {
+            // While the bar moves, SwiftUI can take the place just above the strip for one on it and ask here again.
+            guard !isAsking else { return nil }
+            isAsking = true
+            defer { isAsking = false }
             guard let window, let root = window.contentView?.superview, let superview else { return nil }
             let click = superview.convert(point, to: nil)
             let strip = convert(bounds, to: nil)
