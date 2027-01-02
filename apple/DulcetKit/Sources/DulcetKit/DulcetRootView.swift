@@ -1147,6 +1147,8 @@ private struct DulcetCompactShell: View {
     /// Set when a regular-width submission ends presentation, until the field is presented again.
     @State private var retainsSubmittedSearch = false
     @FocusState private var searchFieldFocused: Bool
+    /// A tab takes no view of its own, so what its menu shares opens from the tabs as a whole.
+    @Namespace private var sidebarShareHost
     @State private var sidebarPlaylists = DulcetLibraryWindowModel(query: .playlistsIn(.myLibrary))
     @State private var sidebarServerPlaylists = DulcetLibraryWindowModel(query: .playlistsIn(.server))
     @State private var sidebarPinned = DulcetLibraryWindowModel(query: .pinned)
@@ -1262,6 +1264,7 @@ private struct DulcetCompactShell: View {
                 }
             } label: { tabLabel(.search) }
         }
+        .dulcetSongShareHost(named: sidebarShareHost, area: CGRect(x: 300, y: 200, width: 1, height: 1), store: store)
 #if DEBUG
         .onChange(of: store.searchQuery) { _, query in
             if !query.isEmpty { DulcetSearchAnimationCensus.recordIfRequested() }
@@ -1440,9 +1443,10 @@ private struct DulcetCompactShell: View {
             DulcetQueueDragRegistry.drop(items, onto: playlist, store: store)
         }
         .contextMenu {
-            if let item = entry.item { DulcetMacSidebarItemMenu(item: item).environment(store) }
+            if let item = entry.item {
+                DulcetMacSidebarItemMenu(item: item).environment(store).environment(\.dulcetSongShareHost, sidebarShareHost)
+            }
         }
-        .dulcetSongShareHost()
     }
 
     private func sidebarSelection(in sidebar: DulcetMacSidebarContent) -> Binding<DulcetMacSidebarEntry.ID> {

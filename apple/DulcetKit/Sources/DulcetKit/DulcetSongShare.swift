@@ -121,6 +121,15 @@ extension View {
         modifier(DulcetSongShareHost(area: area, pointsAtMouse: pointsAtMouse))
     }
 
+    /// For menus that stand where no view can, such as the sidebar's tabs: they get `name` in their environment.
+    func dulcetSongShareHost(named name: Namespace.ID, area: CGRect, store: DulcetPresentationStore) -> some View {
+        background {
+            if let share = store.songShare, share.host == name {
+                DulcetSongShareAnchor(share: share, area: area, pointsAtMouse: false) { store.songShare = nil }.id(share.id)
+            }
+        }
+    }
+
 #if os(macOS)
     /// Around the main window: Share Song in the menu bar's Song menu opens here.
     public func dulcetMenuBarShareHost(store: DulcetPresentationStore) -> some View {
