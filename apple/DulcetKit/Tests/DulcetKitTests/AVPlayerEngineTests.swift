@@ -3496,10 +3496,13 @@ struct AVPlayerEngineTests {
         engine.setEventListener { events.append($0) }
         let wave = makePCMWave(duration: 9)
         let first = plan(resource: InMemoryPlaybackResource(data: wave))
-        var second = plan(resource: InMemoryPlaybackResource(data: wave), session: "second", attempt: "second")
-        second.entrance = .init(after: first.playbackSessionID, exitAt: 2, offset: 1, takesOver: 0.3)
-        var third = plan(resource: InMemoryPlaybackResource(data: wave), session: "third", attempt: "third")
-        third.entrance = .init(after: second.playbackSessionID, exitAt: 4, offset: 0, takesOver: 0.3)
+        func song(_ name: String, comesIn entrance: DulcetPlaybackEntrance) -> DulcetPlaybackPlan {
+            var song = plan(resource: InMemoryPlaybackResource(data: wave), session: name, attempt: name)
+            song.entrance = entrance
+            return song
+        }
+        let second = song("second", comesIn: .init(after: first.playbackSessionID, exitAt: 2, offset: 1, takesOver: 0.3))
+        let third = song("third", comesIn: .init(after: second.playbackSessionID, exitAt: 4, offset: 0, takesOver: 0.3))
         _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
         _ = await execute(engine, .preloadNext(commandID: .init("second"), plan: second))
         try await waitUntil("preroll", engine: engine) { engine.preparedCrossfadeStateForTesting()?.isReady == true }
