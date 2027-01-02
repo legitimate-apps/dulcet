@@ -159,6 +159,24 @@ class RadioStationsTest {
         assertTrue(monkeys.of("pop") < 0.4, "one pop rock song is rock before it is pop")
     }
 
+    @Test fun `a genre is pictured by one of its artists or by a cover, and nobody is on the page twice`() = world {
+        val alice = ctx.users.create("alice", "password", false)
+        rock(30, songs = 12)
+        ready()
+        fun rock(): RadioStations.Tile {
+            val page = ctx.radio.page(alice.id, december)
+            val shown = page.filter { it.id != "yours" }.flatMap { it.stations }.mapNotNull { it.coverArt }
+            assertEquals(shown.distinct(), shown)
+            return page.single { it.id == "genres" }.stations.single { it.id == "genre:rock" }
+        }
+        assertNull(rock().artistId)
+        assertTrue(rock().coverArt!!.startsWith("al-"), "no photo of anybody")
+        ctx.catalog.artistImageVersion = { id, _ -> "p$id" }
+        assertTrue(rock().coverArt!!.startsWith("ar-${rock().artistId}_p"))
+        ctx.catalog.artistImageVersion = { _, _ -> "same" }
+        assertNull(rock().artistId, "the one photo is on an artist's station already")
+    }
+
     @Test fun `a hidden folder is in no station or tile for an account without it`() = world {
         val alice = ctx.users.create("alice", "password", false)
         val bob = ctx.users.create("bob", "password", false)

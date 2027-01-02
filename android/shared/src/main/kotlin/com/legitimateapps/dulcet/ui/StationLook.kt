@@ -1,5 +1,6 @@
 package com.legitimateapps.dulcet.ui
 
+import android.graphics.Bitmap
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,10 +27,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -42,7 +49,10 @@ import androidx.compose.ui.unit.sp
 import com.legitimateapps.dulcet.core.AndroidRadioSection
 import com.legitimateapps.dulcet.core.AndroidRadioStation
 import com.legitimateapps.dulcet.library.StreamingServicesSession
+import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.shared.R
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.roundToInt
 
@@ -63,7 +73,39 @@ public object StationLook {
         return Brush.linearGradient(listOf(Color.hsv(hue * 360, .62f, .86f), Color.hsv((hue + .06f) % 1f * 360, .78f, .52f)))
     }
 
-    /** From 0 to 1. A name keeps its color on every device, so this draws the same number as the Apple apps. */
+    /** Whether [station] shows one of its artists, or a cover, in its own color. Older servers name none. */
+    public fun hasPicture(station: AndroidRadioStation): Boolean = station.kind in tinted && !station.artworkKey.isNullOrBlank()
+
+    /** Behind the name on such a picture. */
+    public fun pictureShade(station: AndroidRadioStation): Brush =
+        Brush.verticalGradient(.5f to Color.Transparent, 1f to Color.hsv((hue(station.kind, station.title) + .04f) % 1f * 360, .88f, .24f).copy(alpha = .8f))
+
+    /**
+     * [photo] in the station's color: deep in its shadows, pale in its light. Drawn point by point, since blending by
+     * luminosity needs Android 10.
+     */
+    internal fun tint(photo: ImageBitmap, station: AndroidRadioStation): ImageBitmap {
+        val source = photo.asAndroidBitmap().let { if (it.config == Bitmap.Config.HARDWARE) it.copy(Bitmap.Config.ARGB_8888, false) else it }
+        val pixels = IntArray(source.width * source.height)
+        source.getPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
+        val hue = hue(station.kind, station.title)
+        val deep = Color.hsv((hue + .04f) % 1f * 360, .90f, .20f)
+        val middle = Color.hsv(hue * 360, .66f, .80f)
+        val light = Color.hsv(hue * 360, .16f, 1f)
+        val tones = IntArray(256) { tone ->
+            (if (tone < MIDDLE) lerp(deep, middle, tone / MIDDLE) else lerp(middle, light, (tone - MIDDLE) / (255 - MIDDLE))).toArgb()
+        }
+        for (index in pixels.indices) {
+            val pixel = pixels[index]
+            pixels[index] = tones[((pixel shr 16 and 255) * 299 + (pixel shr 8 and 255) * 587 + (pixel and 255) * 114) / 1000]
+        }
+        return Bitmap.createBitmap(pixels, source.width, source.height, Bitmap.Config.ARGB_8888).asImageBitmap()
+    }
+
+    private val tinted = setOf("genre", "decade")
+    private const val MIDDLE = 135f
+
+    /** From 0 to 1, from teal over blue, violet and red to orange: yellow and green make a face look ill. A name keeps its color on every device, so this draws the same number as the Apple apps. */
     public fun hue(kind: String, title: String): Float = when (kind) {
         "you" -> .97f
         "discovery" -> .61f
@@ -72,9 +114,28 @@ public object StationLook {
         else -> {
             var hash = 2166136261u
             for (byte in title.lowercase().encodeToByteArray()) hash = (hash xor byte.toUByte().toUInt()) * 16777619u
-            (hash % 360u).toInt() / 360f
+            (.47f + .6f * (hash % 360u).toInt() / 360f) % 1f
         }
     }
+}
+
+/** The genres at the foot of the page: the [first] ones, which the library has most of, and with [all] the others below them, A to Z. */
+public fun listedGenres(stations: List<AndroidRadioStation>, first: Int, all: Boolean): List<AndroidRadioStation> = when {
+    // A last row or two is not worth a button.
+    stations.size <= first + 4 -> stations
+    all -> stations.take(first) + stations.drop(first).sortedBy { it.title.lowercase() }
+    else -> stations.take(first)
+}
+
+/** What a station's square shows: an artist's photo, or for a genre or decade its picture in its own color; else null. */
+@Composable
+public fun rememberStationPicture(account: SearchAccount, station: AndroidRadioStation, pixels: Int): ImageBitmap? {
+    val tinted = StationLook.hasPicture(station)
+    val photo = rememberArtwork(account, station.artworkKey.takeIf { tinted || station.kind == "artist" }, pixels)
+    if (!tinted) return photo
+    return produceState<ImageBitmap?>(null, photo, station.key) {
+        value = photo?.let { withContext(Dispatchers.Default) { StationLook.tint(it, station) } }
+    }.value
 }
 
 /** Not a server's station: Discovery's place on the page while there is none. */
