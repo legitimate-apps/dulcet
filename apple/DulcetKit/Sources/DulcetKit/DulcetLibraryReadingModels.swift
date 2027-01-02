@@ -528,6 +528,9 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     public let songsOrder: DulcetSongsOrder?
     /// Lists of the person's playlists only: what they sort them into, nil where the server keeps no folders.
     public let playlistFolders: DulcetPlaylistFolderTree?
+    /// The order the rows are in, in the core's word, and those this list can be put in. Nil and none for a list with one order.
+    public let listOrder: String?
+    public let orders: [String]
 
     public init(
         sequence: Int,
@@ -543,10 +546,14 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         anchorIndex: Int?,
         anchorIsChosen: Bool = false,
         songsOrder: DulcetSongsOrder? = nil,
-        playlistFolders: DulcetPlaylistFolderTree? = nil
+        playlistFolders: DulcetPlaylistFolderTree? = nil,
+        listOrder: String? = nil,
+        orders: [String] = []
     ) {
         self.songsOrder = songsOrder
         self.playlistFolders = playlistFolders
+        self.listOrder = listOrder
+        self.orders = orders
         self.sequence = sequence
         self.freshness = freshness
         self.coverage = DulcetReaderCoverage(coreName: coverage)
@@ -573,13 +580,13 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         return DulcetLibraryWindow(sequence: sequence, freshness: freshness, coverage: coverage, total: total,
             leadingOffset: leadingOffset, header: header, items: items, itemsState: .present, order: order,
             anchorID: anchorID, anchorIndex: anchorIndex, anchorIsChosen: anchorIsChosen, songsOrder: songsOrder,
-            playlistFolders: playlistFolders)
+            playlistFolders: playlistFolders, listOrder: listOrder, orders: orders)
     }
 
     private init(sequence: Int, freshness: DulcetReaderFreshness, coverage: DulcetReaderCoverage?, total: Int?,
                  leadingOffset: Int, header: DulcetReaderItem?, items: [DulcetReaderItem], itemsState: DulcetReaderItemsState,
                  order: DulcetReaderItemsOrder, anchorID: String?, anchorIndex: Int?, anchorIsChosen: Bool, songsOrder: DulcetSongsOrder?,
-                 playlistFolders: DulcetPlaylistFolderTree?) {
+                 playlistFolders: DulcetPlaylistFolderTree?, listOrder: String?, orders: [String]) {
         self.sequence = sequence
         self.freshness = freshness
         self.coverage = coverage
@@ -594,6 +601,8 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
         self.anchorIsChosen = anchorIsChosen
         self.songsOrder = songsOrder
         self.playlistFolders = playlistFolders
+        self.listOrder = listOrder
+        self.orders = orders
     }
 
     /// Whether the list may still grow at its end, so a screen near its end asks for the next page:
@@ -695,6 +704,8 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
     case listenNow(DulcetListenNowShelf)
     case listenNowStation(DulcetProviderItemID)
     case albums(DulcetAlbumListType)
+    /// Every album, in the order chosen for Albums.
+    case allAlbums
     case artists
     case songs
     /// The songs and the albums the server finds for what is typed on their pages.
@@ -743,6 +754,7 @@ public enum DulcetLibraryQuery: Sendable, Hashable {
         case let .listenNow(shelf): ("listenNow", nil, shelf.rawValue, nil)
         case let .listenNowStation(seed): ("listenNow", seed.rawID, DulcetListenNowShelf.artistStation.rawValue, nil)
         case let .albums(type): ("albumList", nil, type.rawValue, nil)
+        case .allAlbums: ("albums", nil, nil, nil)
         case .artists: ("artists", nil, nil, nil)
         case .songs: ("songs", nil, nil, nil)
         case let .songsFound(text): ("songs.found", nil, nil, text)

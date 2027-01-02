@@ -136,6 +136,9 @@ extension DulcetCoreLibraryReader: DulcetMyLibraryReading {
                 artists: Int(publication.serverArtistCount), albums: Int(publication.serverAlbumCount),
                 songs: Int(publication.serverSongCount), genres: Int(publication.serverGenreCount),
                 playlists: Int(publication.serverPlaylistCount)))
+        library.albumOrders = publication.albumOrders
+        library.artistOrders = publication.artistOrders
+        library.songOrders = publication.songOrders
         for album in publication.albums {
             library.albumsAddedAt[album.rawId] = date(album.addedAtEpochMillis)
         }

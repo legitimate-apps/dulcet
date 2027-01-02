@@ -103,7 +103,7 @@ class AndroidSoundCheckTest {
                     disc_number = 1, track_number = 1, duration_milliseconds = 20_000, source_container = "wav",
                     artwork_key = null, starred = null, starred_at = null, user_rating = null, play_count = null,
                     played = null, fetched_at_wall = 1, fetched_epoch = null, issue_seq = 1, last_access_wall = 1,
-                    atmos = 0, track_gain_db = -8.0, track_peak = null, genre = null,
+                    atmos = 0, track_gain_db = -8.0, track_peak = null, genre = null, added = null,
                 )
                 val c = f.controller
                 c.setAutoplay(false)

@@ -351,7 +351,8 @@ struct DulcetMyLibraryCollection: View {
     var body: some View {
         switch section {
         // A song added on its own brings its album into the list.
-        case .recent, .albums: tiles(library.albums)
+        case .recent, .albums:
+            tiles(library.albums, line: DulcetListOrder.albumLine(section == .recent ? nil : store.librarySession?.libraryDepth.sorts["myLibrary.albums"]))
         case .artists:
 #if os(iOS)
             ForEach(library.artists) { artist in
@@ -365,9 +366,9 @@ struct DulcetMyLibraryCollection: View {
         }
     }
 
-    private func tiles(_ items: [DulcetReaderItem]) -> some View {
+    private func tiles(_ items: [DulcetReaderItem], line: ((DulcetReaderItem) -> String?)? = nil) -> some View {
         DulcetArtworkGrid(items: items, width: width) { item, index, size in
-            DulcetReaderTile(item: item, width: size, takesFocusOnArrival: index == 0)
+            DulcetReaderTile(item: item, width: size, subtitle: line?(item), takesFocusOnArrival: index == 0)
         }
     }
 
@@ -402,6 +403,16 @@ struct DulcetMyLibrarySectionPage: View {
     let section: DulcetMyLibrarySection
 
     private var title: String { section.title }
+
+    private var offeredOrders: [String]? {
+        guard let library = store.librarySession?.myLibrary else { return nil }
+        return switch section {
+        case .albums: library.albumOrders
+        case .artists: library.artistOrders
+        case .songs: library.songOrders
+        default: nil
+        }
+    }
 
     var body: some View {
         if !store.libraryIsPicked {
@@ -484,7 +495,10 @@ struct DulcetMyLibrarySectionPage: View {
                                         store.playReaderTracks(songs, shuffle: true, sourceKind: .library, sourceID: nil,
                                                                sourceName: DulcetLibraryPlace.myLibrary.title)
                                     }
-                                    .padding(.bottom, DulcetSpacing.md)
+                                    .padding(.bottom, DulcetSpacing.xs)
+                                }
+                                if section != .recent, !isEmpty {
+                                    DulcetListOrderBar(category: "myLibrary.\(section.rawValue)", offered: offeredOrders).padding(.bottom, DulcetSpacing.xs)
                                 }
                                 collection(library, width: max(0, geometry.size.width - inset * 2), height: geometry.size.height)
                             }
@@ -536,11 +550,11 @@ struct DulcetMyLibrarySectionPage: View {
         .accessibilityIdentifier("dulcet.myLibrary.sectionPage.\(section.rawValue)")
 #if !os(tvOS)
         .dulcetPageBarItem(.sort, isShown: section != .recent && section != .playlists && !isEmpty) {
-            Menu {
-                DulcetLibraryCategoryControls(category: "myLibrary.\(section.rawValue)", offersArtist: section != .artists, menuPresentation: true)
-            } label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
-            .dulcetToolbarMenuTint()
-            .accessibilityIdentifier("dulcet.myLibrary.\(section.rawValue).options")
+#if os(macOS)
+            DulcetMacListOrderMenu(category: "myLibrary.\(section.rawValue)", offered: offeredOrders)
+#else
+            DulcetListFilterMenu(category: "myLibrary.\(section.rawValue)")
+#endif
         }
 #endif
 #if os(macOS)
@@ -564,7 +578,7 @@ struct DulcetMyLibrarySectionPage: View {
         guard section != .recent, !isEmpty else { return nil }
         return AnyView(HStack(spacing: DulcetSpacing.sm) {
             if section == .songs { DulcetMyLibraryShuffle(songs: store.librarySession?.myLibrary.songs ?? []) }
-            DulcetLibraryCategoryControls(category: "myLibrary.\(section.rawValue)", offersArtist: section != .artists)
+            DulcetLibraryCategoryControls(category: "myLibrary.\(section.rawValue)", offered: offeredOrders)
         })
     }
 #endif
@@ -835,9 +849,9 @@ struct DulcetServerSectionPage: View {
         switch section {
         case .recent:
 #if os(macOS)
-            DulcetMacAlbumsPage(type: .newest, title: DulcetStrings.newOnServer, category: nil)
+            DulcetMacAlbumsPage(query: .albums(.newest), title: DulcetStrings.newOnServer, category: nil)
 #else
-            DulcetReaderAlbumGridView(type: .newest, title: DulcetStrings.newOnServer)
+            DulcetReaderAlbumGridView(query: .albums(.newest), title: DulcetStrings.newOnServer)
 #endif
         case .artists: DulcetReaderSectionView(section: .artists)
         case .albums: DulcetReaderSectionView(section: .albums)

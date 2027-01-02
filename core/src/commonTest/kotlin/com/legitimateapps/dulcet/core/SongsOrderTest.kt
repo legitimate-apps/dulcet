@@ -95,6 +95,31 @@ class SongsOrderTest {
         assertEquals(sent, env.server.log.size, "a list held whole needs no request to be searched or extended")
     }
 
+    /** A dead spot deep in a long list: back on the server the same song is still where the person was. */
+    @Test fun aPlaceKeptWithoutTheServerIsTheServersPlace() = readerTest { env ->
+        val long = ('A'..'Z').flatMap { letter -> (1..4).map { Song("$letter$it", "$letter song $it") } }
+        env.serveSongs({ long }, total = true)
+        val reader = env.reader(config = LibraryReaderConfig(pageSize = 6, wholeSongsLimit = 4, wholeSongsPageSize = 3), dulcetServer = true)
+        val (window, pubs) = open(env, reader)
+        window.jumpToLetter("T")
+        advanceUntilIdle()
+        assertEquals("T1", pubs.last.anchor?.itemRawId)
+
+        reader.setOnline(false)
+        advanceUntilIdle()
+        val here = pubs.last.items.indexOfFirst { it.rawId == "T2" }
+        assertTrue(here in 0 until long.indexOfFirst { it.id == "T2" }, "fewer rows before it here than on the server: $here")
+        window.setViewport(here, here + 1)
+
+        val sent = env.server.log.size
+        reader.connect()
+        advanceUntilIdle()
+        assertTrue(pubs.last.items.any { it.rawId == "T2" }, pubs.titles().toString())
+        val read = env.server.log.drop(sent).filter { it.endpoint == "search3" && it.parameters["songCount"] != "1" }
+            .map { it.parameters.getValue("songOffset").toInt() }
+        assertTrue(read.all { it == 0 || it > 60 }, "read around row 77 and nowhere else: $read")
+    }
+
     /** Too many songs to hold: what is typed on Songs is found by the server, page after page to the last. */
     @Test fun whatIsTypedIsFoundInEverySongOfALongList() = readerTest { env ->
         env.serveSongs({ added })
@@ -343,7 +368,7 @@ class SongsOrderTest {
         assertNull(env.uncaught.firstOrNull())
     }
 
-    /** Its kept rows start deeper down: online they wait for the top, offline they are all there is. */
+    /** Online a deep window waits for the top. Offline every song seen here takes part. */
     @Test fun anOrderLeftFurtherDownStartsAtItsTopAndOfflineShowsWhatItKept() = readerTest { env ->
         env.serveSorted()
         val reader = env.reader(config = long, dulcetServer = true)
@@ -373,7 +398,9 @@ class SongsOrderTest {
         choose(reader, "artist")
         advanceUntilIdle()
         assertEquals("artist", pubs.last.songsOrder?.shown)
-        assertEquals(4 to listOf("s7", "s5", "s2"), pubs.last.leadingOffset to pubs.ids())
+        val seen = reader.cache.localTracks().map { it.rawId }.toSet()
+        assertEquals(0, pubs.last.leadingOffset)
+        assertEquals(listOf("s4", "s1", "s3", "s6", "s7", "s5", "s2").filter { it in seen }, pubs.ids())
     }
 
     @Test fun theOrderLastChosenIsTheOneALongListOpensIn() = readerTest { env ->

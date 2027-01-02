@@ -42,6 +42,11 @@ descending `byYear`. Year ordering is the server's order; an original release da
 not turn that endpoint into a guaranteed day-by-day global sort. Servers can omit years,
 release dates, play counts or favorites. The client cannot infer those missing values.
 
+On a Dulcet Server with `dulcetAlbumSort` 1 and `dulcetSongSort` 2 every album and every song
+can be read in every order, both ways round: title, artist, recently added, recently played,
+most played and release date, which goes by the year and within it by the day where a song's
+date of that year gives one. A list offers only the orders its server can read in full.
+
 Songs use offset-paged `search3` with an empty query. Some servers do not enumerate songs
 for that query. An error, or an empty answer when cached tracks are known, can expose
 seen tracks as a cached local view with incomplete coverage. It is not a whole-library

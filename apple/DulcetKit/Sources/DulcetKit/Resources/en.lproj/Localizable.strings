@@ -1065,3 +1065,14 @@
 "devices.letIn" = "Let in on %@";
 "devices.lastUsed" = "Last used %@";
 "devices.remove.question" = "Remove %@?";
+"order.addedFirst" = "First Added";
+"order.notPlayedLately" = "Not Played Lately";
+"order.leastPlayed" = "Least Played";
+"order.recentlyUpdated" = "Recently Updated";
+"order.notUpdatedLately" = "Not Updated Lately";
+"order.newest" = "Newest Release";
+"order.oldest" = "Oldest Release";
+"order.aToZ" = "A to Z";
+"order.zToA" = "Z to A";
+"order.artistZToA" = "Artist, Z to A";
+"order.turnsHint" = "Turns the order around";

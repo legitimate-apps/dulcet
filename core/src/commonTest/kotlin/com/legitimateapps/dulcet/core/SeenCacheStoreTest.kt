@@ -149,7 +149,7 @@ class SeenCacheStoreTest {
         // Rows seeded by the additive migration carry no binding (spec §16.17).
         store.database.seenCacheQueries.insertAlbum(
             SERVER, "album:seeded", "Seeded", null, null, null, null, null, null, null, null,
-            null, null, null, null, null, null, null, 0, 1,
+            null, null, null, null, null, null, null, 0, 1, null,
         )
         val bound = store.bind(BINDING)
         assertFalse(bound.purgedOnBind)

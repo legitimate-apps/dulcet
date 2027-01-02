@@ -46,7 +46,7 @@ class AtmosMigrationTest {
                     for ((table, rows) in before) {
                         assertTrue(rows.size >= 2)
                         val added = mapOf("atmos" to "0", "track_gain_db" to null, "track_peak" to null) +
-                            if (table == "cache_track") mapOf("genre" to null) else emptyMap()
+                            if (table == "cache_track") mapOf("genre" to null, "added" to null) else emptyMap()
                         assertEquals(rows.map { it + added }, after.getValue(table), table)
                     }
                 }

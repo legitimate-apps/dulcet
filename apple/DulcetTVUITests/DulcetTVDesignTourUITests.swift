@@ -594,7 +594,7 @@ final class DulcetTVDesignTourUITests: XCTestCase {
             // Selects, no Cell match, nothing on screen), so match the label on any element.
             let choice = app.descendants(matching: .any).matching(NSPredicate(
                 format: "label IN %@ AND NOT (identifier BEGINSWITH 'dulcet.')",
-                ["Title", "Artist", "Release Date", "Recently Added", "Most Played"]
+                ["A to Z", "Artist", "Newest Release", "Recently Added", "Most Played"]
             )).firstMatch
             if choice.waitForExistence(timeout: 10) { return self.settle(1) }
             // The first Select can land while the page is still taking focus; the control still

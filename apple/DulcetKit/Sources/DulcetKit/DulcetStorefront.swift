@@ -730,7 +730,7 @@ private struct DulcetShelfSongMenu: ViewModifier {
         if let track = item.playableTrack {
             content.dulcetTrackContextMenu(track: track.replacingDownloadState(store.downloadState(for: track)),
                 onPlay: item.isUnavailableOffline ? nil : { play(track) }, publishedRating: item.rating,
-                onDownload: store.downloadAction(for: track))
+                onDownload: store.downloadAction(for: track), liftsCard: true)
         } else {
             content
         }
