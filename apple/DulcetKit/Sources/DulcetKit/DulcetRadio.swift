@@ -54,12 +54,15 @@ public struct DulcetRadioStation: Sendable, Hashable, Identifiable {
         kind == "artist" ? picture(on: server) : nil
     }
 
-    /// What a genre or decade shows in its own colour: one of its artists, or a cover. Older servers name none.
+    /// What a station that is not an artist's shows in its own colour: one of its artists, or a cover. Older servers name none.
     func backing(on server: String) -> DulcetArtwork? {
         hasBacking ? picture(on: server) : nil
     }
 
-    var hasBacking: Bool { ["genre", "decade"].contains(kind) && artworkKey != nil }
+    var hasBacking: Bool { kind != "artist" && artworkKey != nil }
+
+    /// A mark beside the name: whose station or what kind it is, or where there is no picture.
+    var showsSymbol: Bool { ["you", "discovery", "unheard", "rest"].contains(kind) || !hasBacking }
 
     private func picture(on server: String) -> DulcetArtwork? {
         guard let artworkKey else { return nil }
@@ -624,7 +627,7 @@ private struct DulcetRadioTile: View {
 }
 
 /// The drawn art of a station that is not an artist's: its own colour, deepening to one corner, with one of its
-/// artists in that colour, or the radio mark small at the top. Each name keeps its colour on every device.
+/// artists in that colour, and its mark small at the top. Each name keeps its colour on every device.
 struct DulcetRadioArt: View {
     @Environment(DulcetPresentationStore.self) private var store
     let station: DulcetRadioStation
@@ -651,7 +654,7 @@ struct DulcetRadioArt: View {
             }
             .compositingGroup()
             .overlay(alignment: .topTrailing) {
-                if !station.hasBacking {
+                if station.showsSymbol {
                     Image(systemName: station.symbolName)
                         .font(.body.weight(.semibold))
                         .dulcetForeground(.secondaryTextOnArtworkTint)

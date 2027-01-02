@@ -247,7 +247,8 @@ private fun TvStationTile(account: SearchAccount, station: AndroidRadioStation, 
                     if (photo != null) {
                         Image(photo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         Box(Modifier.fillMaxSize().background(if (tinted) StationLook.pictureShade(station) else StationLook.photoShade))
-                    } else if (!tinted) {
+                    }
+                    if (StationLook.showsGlyph(station)) {
                         Icon(StationLook.glyph(station.kind), null, Modifier.align(Alignment.TopEnd).padding(TvSpacing.m), tint = Color.White.copy(alpha = .9f))
                     }
                     BoxWithConstraints(Modifier.align(Alignment.BottomStart).padding(TvSpacing.m).clearAndSetSemantics {}) {

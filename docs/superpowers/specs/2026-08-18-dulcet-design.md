@@ -19230,7 +19230,7 @@ Genres, A to Z),
 and Stations by Decade where `getRandomSongs` with `fromYear`/`toYear` returns 25 songs of that decade. A failure to ask
 is reported, never taken for a server without the extension. The page last read is cached and shown at once; offline the
 page says stations need the server. A station's art is the artist's photo, or for every other kind its name set large on a
-colour drawn from the name. The name under a tile is what Up Next says: "Gorillaz Station", "1990s Station", and the
+colour drawn from the name, with the picture the server names for it in that colour. The name under a tile is what Up Next says: "Gorillaz Station", "1990s Station", and the
 names of `you`, `unheard` and `rest` as they are.
 
 A station is a queue (`QueueStation`, stored on `queue_state`): its source (`server` for `dulcetRadio`'s own ids, else

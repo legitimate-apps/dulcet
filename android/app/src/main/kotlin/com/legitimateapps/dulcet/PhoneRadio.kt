@@ -232,7 +232,8 @@ private fun StationTile(account: SearchAccount, station: AndroidRadioStation, ac
             if (photo != null) {
                 Image(photo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 Box(Modifier.fillMaxSize().background(if (tinted) StationLook.pictureShade(station) else StationLook.photoShade))
-            } else if (!tinted) {
+            }
+            if (StationLook.showsGlyph(station)) {
                 Icon(StationLook.glyph(station.kind), null, Modifier.align(Alignment.TopEnd).padding(DulcetSpacing.m), tint = Color.White.copy(alpha = .9f))
             }
             StationName(station.title, Modifier.align(Alignment.BottomStart).padding(DulcetSpacing.m))
