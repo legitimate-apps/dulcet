@@ -331,7 +331,17 @@ private struct DulcetStreamingStepSheet: View {
                         services.answer(found.map { .init(key: $0.key, value: $0.value, isSwitch: false) })
                     }
                     .ignoresSafeArea(edges: .bottom)
-                    .background { ProgressView() } // Seen once the page is done.
+                    // Seen until the page is there, and again once it is done.
+                    .background { if !back.hasFailed { ProgressView() } }
+                    .overlay {
+                        if back.hasFailed {
+                            ContentUnavailableView {
+                                Label(DulcetStrings.serverUnreachableTitle(services.name(of: step.service)), systemImage: "wifi.exclamationmark")
+                            } actions: {
+                                Button(DulcetStrings.tryAgain) { back.tryAgain() }.buttonStyle(.bordered).buttonBorderShape(.capsule)
+                            }
+                        }
+                    }
                 }
             }
         }
