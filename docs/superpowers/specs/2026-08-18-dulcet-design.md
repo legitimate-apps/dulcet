@@ -9080,6 +9080,17 @@ exact. OBSERVED on an iPhone 11 Pro Max, iOS 27: 29 to 70 ms before, 0.00 to 0.0
 and lets `stream` serve a mix for the incoming song. A worker with `dj:make` claims rows and supplies changes
 and FLAC files over Dulcet API v1. Only the files and their song ids survive a restart.
 
+**2027-01-02 — A leading quote or other mark no longer decides where a title stands (§16.11, §29).**
+Before a sort key or index letter is made, leading punctuation, format, control and space characters
+(Unicode categories P*, Cf, Cc and Z*) are left out whenever a letter or digit follows them, after
+any ignored article has been taken off; names made only of such marks, or followed by a currency sign,
+maths sign or emoji, stay where they are, and the shown title never changes. On first start after the
+update, Dulcet Server rebuilds the stored sort keys once (schema v17), moves the scan clock so paged
+`/rest` lists rebase, and expires earlier Dulcet API list cursors with `410 cursor-expired`. Apps sort
+downloads, My Library and device-ordered lists the same way; for server-ordered lists, the letter
+index applies the rule only against Dulcet Server and headings only open a letter for a mark-prefixed
+title when the section around it confirms that order.
+
 **2027-01-02 — Up Next on Android phones follows the same rule (§14.1).** A touch marks the row for six seconds and a play
 button takes the handle's place; only that, Play in the row's menu or TalkBack's double tap changes the song.
 

@@ -14,7 +14,7 @@ class CatalogOrderTest {
         )
         val rows = (names + names.reversed()).mapIndexed { index, name -> name to "id-${(index * 37) % 101}" }
         fun key(name: String, strip: Boolean): String {
-            val effective = if (strip) stripCatalogArticle(name) else name.trim()
+            val effective = stripLeadingCatalogMarks(if (strip) stripCatalogArticle(name) else name.trim())
             return (if (startsWithCatalogLetter(effective)) "0" else "1") + normalizeSearchText(effective).replace(Regex("\\s+"), " ").trim()
         }
         for (strip in listOf(true, false)) {
@@ -22,6 +22,27 @@ class CatalogOrderTest {
                 rows.sortedWith(compareBy<Pair<String, String>> { key(it.first, strip) }.thenBy { it.second }),
                 rows.sortedByCatalogKey(strip, { it.first }, { it.second }),
             )
+        }
+    }
+
+    @Test
+    fun leadingMarksAreLeftOutOnlyBeforeLettersAndDigits() {
+        val cases = listOf(
+            Triple("“Heroes”", false, "0heroes”"),
+            Triple("’Til I Can Make It on My Own", false, "0til i can make it on my own"),
+            Triple("¿Cómo así?", false, "0como asi?"),
+            Triple("(Sittin’ On) The Dock of the Bay", false, "0sittin’ on) the dock of the bay"),
+            Triple("…Baby One More Time", false, "0baby one more time"),
+            Triple("\u2060Heroes", false, "0heroes"),
+            Triple("#1 Hit", false, "11 hit"),
+            Triple("\$ome \$exy", false, "1\$ome \$exy"),
+            Triple("★★★", false, "1★★★"),
+            Triple("&", false, "1&"),
+            Triple("The “Heroes”", true, "0heroes”"),
+            Triple("“The Heroes”", true, "0the heroes”"),
+        )
+        for ((name, stripArticles, expected) in cases) {
+            assertEquals(expected, catalogSortKey(name, stripArticles), name)
         }
     }
 }

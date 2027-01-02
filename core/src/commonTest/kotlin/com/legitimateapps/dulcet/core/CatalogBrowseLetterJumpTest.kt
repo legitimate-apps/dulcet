@@ -329,8 +329,8 @@ class CatalogBrowseLetterJumpTest {
             "s-cjk" to "東京事変",
         )
         val expectedSongIds = listOf(
-            "s-alpha", "s-eagles", "s-accent", "s-ezra", "s-zebra", "s-cyr", "s-cjk",
-            "s-bang", "s-hash", "s-paren", "s-num",
+            "s-alpha", "s-eagles", "s-accent", "s-ezra", "s-paren", "s-zebra", "s-cyr", "s-cjk",
+            "s-bang", "s-hash", "s-num",
         )
         val mixedAlbums = listOf(
             "al-bang" to "!!!!!!!",
@@ -628,5 +628,66 @@ class CatalogBrowseLetterJumpTest {
         assertEquals("al-A-0", pubs.all.drop(before).last { it.publication.anchor != null }.publication.anchor?.itemRawId)
         reader.setForeground(false)
         handle.close()
+    }
+
+    @Test
+    fun serverLetterJumpStripsLeadingMarksOnlyWhenServerSortsAlbums() = readerTest { env ->
+        val dulcetSongs = listOf(
+            "s-a" to "“Alpha”", "s-b" to "Bravo", "s-e" to "Echo",
+            "s-h" to "“Heroes”", "s-m" to "Midnight", "s-1" to "#1 Hit",
+        )
+        val otherAlbums = listOf(
+            "o-s" to "(Sittin’ On)", "o-h" to "'Heroes'", "o-a" to "Alpha",
+            "o-b" to "Bravo", "o-m" to "Midnight", "o-z" to "Zebra", "o-q" to "“Quote”",
+        )
+        var dulcet = true
+        env.server.responseOverride = { req ->
+            when (req.endpoint) {
+                "getOpenSubsonicExtensions" -> LibraryEndpointResponse(
+                    200,
+                    """{"subsonic-response":{"status":"ok","openSubsonicExtensions":${if (dulcet) """[{"name":"dulcetAlbumSort","versions":[1]}]""" else "[]"}}}""",
+                    "<redacted>",
+                )
+                "search3" -> {
+                    val slice = dulcetSongs.drop(req.parameters["songOffset"]?.toInt() ?: 0).take(req.parameters["songCount"]?.toInt() ?: 100)
+                    val body = slice.joinToString(",") { (id, title) ->
+                        """{"id":"$id","title":"$title","album":"A","albumId":"al-1","artist":"Ar","artistId":"ar-1","duration":60,"suffix":"flac"}"""
+                    }
+                    LibraryEndpointResponse(200, """{"subsonic-response":{"status":"ok","searchResult3":{"song":[$body]}}}""", "<redacted>", totalCount = dulcetSongs.size)
+                }
+                else -> null
+            }
+        }
+        val paged = noLookAhead.copy(pageSize = 2, wholeSongsLimit = 2)
+        val dulcetReader = env.reader(paged, dulcetServer = true)
+        dulcetReader.connect()
+        val dulcetPubs = Publications(env.server)
+        val dulcetHandle = dulcetReader.open(LibraryQuery.Songs(), dulcetPubs)
+        advanceUntilIdle()
+        assertTrue(dulcetReader.serverSortsAlbums)
+        dulcetHandle.jumpToLetter("H")
+        advanceUntilIdle()
+        assertEquals("s-h", dulcetPubs.last.anchor?.itemRawId)
+        dulcetHandle.jumpToLetter("#")
+        advanceUntilIdle()
+        assertEquals("s-1", dulcetPubs.last.anchor?.itemRawId)
+        dulcetHandle.close()
+
+        dulcet = false
+        env.server.albums.clear()
+        otherAlbums.forEach { (id, title) -> env.server.albums += FakeReaderServer.Album(id, title, mutableListOf()) }
+        val otherReader = env.reader(paged, dulcetServer = false)
+        otherReader.connect()
+        val otherPubs = Publications(env.server)
+        val otherHandle = otherReader.open(LibraryQuery.AllAlbums, otherPubs)
+        advanceUntilIdle()
+        assertFalse(otherReader.serverSortsAlbums)
+        otherHandle.jumpToLetter("A")
+        advanceUntilIdle()
+        assertEquals("o-a", otherPubs.last.anchor?.itemRawId)
+        otherHandle.jumpToLetter("#")
+        advanceUntilIdle()
+        assertEquals("o-s", otherPubs.last.anchor?.itemRawId)
+        otherHandle.close()
     }
 }
