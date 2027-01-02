@@ -235,7 +235,7 @@
     "apple/DulcetKit/Sources/DulcetKit/DulcetUpNextList.swift": {
       "artwork-size": 1,
       "corner-radius": 1,
-      "frame": 3,
+      "frame": 1,
       "local-metric": 1,
       "padding": 1,
       "stack-spacing": 3

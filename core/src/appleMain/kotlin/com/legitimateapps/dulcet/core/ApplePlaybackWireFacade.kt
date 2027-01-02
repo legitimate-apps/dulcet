@@ -158,6 +158,22 @@ public class ApplePlaybackWireClient(
         completion(wireClient.sourceSong(rawId)?.let(::AppleSourceSong))
     }
 
+    /**
+     * What the mixer behind the server has for the songs that come; null where there is none, or no answer. [mix] is the
+     * change the first of them came in with, while it plays from that file.
+     */
+    public fun startDjRow(
+        rawIds: List<String>,
+        keep: Int,
+        show: Int,
+        fromMilliseconds: Long,
+        gain: Double,
+        mix: String?,
+        completion: (DjRow?) -> Unit,
+    ): ApplePlaybackWireOperation = ApplePlaybackWireOperationImpl(scope) {
+        completion(wireClient.djRow(rawIds, keep, show, fromMilliseconds.milliseconds, gain, mix))
+    }
+
     public fun startResolve(
         request: PlaybackResolveRequest,
         completion: (ApplePlaybackResolutionOutcomeDto) -> Unit,

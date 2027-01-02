@@ -35,6 +35,8 @@ enum DulcetHaptic: String {
     case support
     /// The playlist whose request is on screen is finished.
     case playlistMade
+    /// DJ mode on or off, and its dial on another word.
+    case dial
 
     @MainActor
     func play() {
@@ -51,7 +53,7 @@ enum DulcetHaptic: String {
             UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.6)
         case .remove:
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        case .favorite:
+        case .favorite, .dial:
             UISelectionFeedbackGenerator().selectionChanged()
         case .support, .playlistMade:
             UINotificationFeedbackGenerator().notificationOccurred(.success)

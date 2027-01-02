@@ -50,10 +50,52 @@ public struct DulcetListeningPreference: Sendable, Hashable {
     public var autoplayEnabled: Bool
     /// The overlap between two tracks of different albums, in whole seconds; 0 is off.
     public var crossfadeSeconds: Int
+    public var dj: DulcetDJ
 
-    public init(autoplayEnabled: Bool, crossfadeSeconds: Int) {
+    public init(autoplayEnabled: Bool, crossfadeSeconds: Int, dj: DulcetDJ = DulcetDJ()) {
         self.autoplayEnabled = autoplayEnabled
         self.crossfadeSeconds = min(max(crossfadeSeconds, 0), Self.maximumCrossfadeSeconds)
+        self.dj = dj
+    }
+}
+
+/// DJ mode as the listener sets it: songs run into each other, and one dial says how much is done to them for it.
+public struct DulcetDJ: Sendable, Hashable {
+    public static let range = 0...100
+    public static let usualAmount = 50
+
+    public var isOn: Bool
+    /// From whole songs, one after another (0), to their best parts with changes that are meant to be heard (100).
+    public var amount: Int
+
+    public init(isOn: Bool = false, amount: Int = usualAmount) {
+        self.isOn = isOn
+        self.amount = min(max(amount, Self.range.lowerBound), Self.range.upperBound)
+    }
+
+    /// How much of a song plays, 0...100.
+    public var keep: Int { Self.between(amount, [(0, 100), (25, 100), (50, 60), (75, 15), (100, 0)]) }
+    /// How much of a change is heard, 0...100.
+    public var show: Int { Self.between(amount, [(0, 0), (25, 45), (75, 55), (100, 100)]) }
+
+    private static func between(_ amount: Int, _ points: [(at: Int, value: Int)]) -> Int {
+        for (from, to) in zip(points, points.dropFirst()) where amount <= to.at {
+            return from.value + (to.value - from.value) * (amount - from.at) / (to.at - from.at)
+        }
+        return points.last?.value ?? 0
+    }
+}
+
+/// What DJ mode has ready for the queue that plays. None at all where nobody mixes for this server.
+public struct DulcetDJRow: Sendable, Hashable {
+    /// The rows the music runs into without a stop, and for how many seconds the two songs are together.
+    public var mixed: [DulcetQueueEntryID: TimeInterval]
+    /// Some of them are still being made.
+    public var isMaking: Bool
+
+    public init(mixed: [DulcetQueueEntryID: TimeInterval] = [:], isMaking: Bool = false) {
+        self.mixed = mixed
+        self.isMaking = isMaking
     }
 }
 

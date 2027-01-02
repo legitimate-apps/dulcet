@@ -5987,6 +5987,56 @@
       }
     },
     {
+      "id": "playback.dj",
+      "title": "DJ mode: Up Next mixes its songs into each other, with one dial from whole songs to best parts",
+      "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#128-gapless-and-preload",
+      "gates": [
+        "account:authenticated"
+      ],
+      "conformance": [],
+      "platforms": {
+        "macos": {
+          "status": "partial",
+          "reason": "OBSERVED 2027-01-02 in the running Mac app against a disposable Dulcet Server and worker: with DJ mode on in Up Next, changes came by themselves, and the change's file began within one sample of its place in the playing song, measured in the app's own sound. The discs, the dial and the rows' clicks were looked at in the running app. An hour of everyday listening hasn't happened yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playback-dj-hour-macos",
+            "reason": "An hour of mixed songs in everyday use, with pause, seek, Next and a changed order during a change, and albums in order left as they are."
+          }
+        },
+        "ios": {
+          "status": "partial",
+          "reason": "OBSERVED 2027-01-02 on an iPhone 11 Pro Max, iOS 27, against a disposable Dulcet Server and worker: three changes, each after a jump in the playing song, began 0.00 to 0.02 ms from their exact place, measured in the phone's own screen recording; earlier that night three changes in a row came by themselves, the third behind the locked screen. An hour of everyday listening hasn't happened yet.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playback-dj-hour-ios",
+            "reason": "An hour of mixed songs in everyday use on an iPhone, with the screen locked, other apps in front, pause, seek, Next and a changed order during a change, and albums in order left as they are."
+          }
+        },
+        "ipados": {
+          "status": "partial",
+          "reason": "Shares the iPhone's engine, controller and Up Next. Nothing was run on an iPad yet; iPhone evidence does not stand for iPad.",
+          "promotion_condition": {
+            "status": "blocked",
+            "blocked_on": "playback-dj-runtime-ipados",
+            "reason": "Mixed songs on an iPad, with the dial and the discs looked at in both Up Next layouts."
+          }
+        },
+        "tvos": {
+          "status": "planned",
+          "reason": "The Apple TV app has no DJ control yet; its songs change as before."
+        },
+        "android": {
+          "status": "planned",
+          "reason": "The Android app does not ask for changes yet; its songs change as before."
+        },
+        "androidtv": {
+          "status": "planned",
+          "reason": "The Android TV app does not ask for changes yet; its songs change as before."
+        }
+      }
+    },
+    {
       "id": "playback.autoplay",
       "title": "AutoPlay: similar music from the person's own server when the queue runs out",
       "spec": "docs/superpowers/specs/2026-08-18-dulcet-design.md#148-autoplay",

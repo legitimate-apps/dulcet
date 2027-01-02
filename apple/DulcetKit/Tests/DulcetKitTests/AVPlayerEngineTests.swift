@@ -3485,6 +3485,40 @@ struct AVPlayerEngineTests {
         try await waitUntil("the next song was not heard", engine: engine) { events.progressBeganAttemptIDs.contains(next.attemptID) }
     }
 
+    /// DJ mode. A song that came in through a change plays from a file whose time isn't the song's, and it still has
+    /// to leave where the next change begins: here 3 s into that file, which is 4 s into the song.
+    @Test
+    func aSongThatCameInThroughAChangeLeavesWhereTheNextOneBegins() async throws {
+        let events = PlaybackEventRecorder(), player = AVQueuePlayer()
+        player.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.setEventListener { events.append($0) }
+        let wave = makePCMWave(duration: 9)
+        let first = plan(resource: InMemoryPlaybackResource(data: wave))
+        func song(_ name: String, comesIn entrance: DulcetPlaybackEntrance) -> DulcetPlaybackPlan {
+            var song = plan(resource: InMemoryPlaybackResource(data: wave), session: name, attempt: name)
+            song.entrance = entrance
+            return song
+        }
+        let second = song("second", comesIn: .init(after: first.playbackSessionID, exitAt: 2, offset: 1, takesOver: 0.3))
+        let third = song("third", comesIn: .init(after: second.playbackSessionID, exitAt: 4, offset: 0, takesOver: 0.3))
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .preloadNext(commandID: .init("second"), plan: second))
+        try await waitUntil("preroll", engine: engine) { engine.preparedCrossfadeStateForTesting()?.isReady == true }
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("the second song did not take over", engine: engine) {
+            events.containsAdvance(old: first.attemptID, new: second.attemptID)
+        }
+        let tookOver = ContinuousClock.now
+        _ = await execute(engine, .preloadNext(commandID: .init("third"), plan: third))
+        try await waitUntil("the third song did not take over", engine: engine) {
+            events.containsAdvance(old: second.attemptID, new: third.attemptID)
+        }
+        let between = tookOver.duration(to: .now)
+        #expect(between > .milliseconds(2_400) && between < .milliseconds(3_600), "\(between)")
+    }
+
     /// A refusal changes nothing: the owner opens the entry afresh.
     @Test(arguments: ["not open", "another song", "paused"])
     func aSongThatCannotTakeOverIsRefused(why: String) async throws {
