@@ -629,7 +629,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     /// Rows for Play, Shuffle, the order, letters, Previous and More share the car's limit.
     private var capacity: Int { max(1, min(100, CPListTemplate.maximumItemCount - 6)) }
 
-    private struct Shown: Equatable { var items: [DulcetReaderItem], header: DulcetReaderItem?, first: Int, more: Bool, order: String? }
+    private struct Shown: Equatable { var items: [DulcetReaderItem], header: DulcetReaderItem?, first: Int, more: Bool, order: String?, awaitsOrder: Bool }
 
     init(title: String, query: DulcetLibraryQuery, local: KeyPath<DulcetMyLibrarySnapshot, [DulcetReaderItem]>?, folder: String?,
          cover: DulcetArtwork?, isTab: Bool, owner: DulcetCarPlaySceneDelegate) {
@@ -775,7 +775,9 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         offered = window?.orders ?? Self.orders(category, in: session.myLibrary)
         let chosen = category.flatMap { DulcetListOrders(category: $0, offered: offered).chosen(session.libraryDepth.sorts[$0])?.name }
         named = model.query == .genres || (chosen != nil && (own == nil ? window?.listOrder ?? "title" : chosen) == "title")
-        let next = Shown(items: page, header: window?.header, first: first, more: more, order: chosen)
+        // The rows are still in the order before the one just chosen.
+        let awaitsOrder = own == nil && session.isOnline && window?.awaits(order: chosen) == true
+        let next = Shown(items: page, header: window?.header, first: first, more: more, order: chosen, awaitsOrder: awaitsOrder)
         guard next != shown else { return }
         shown = next
         show(next, of: items, whole: whole, playing: store.snapshot.nowPlaying?.current.id)
@@ -795,7 +797,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
             let item = CPListItem(text: row.displayTitle, detailText: detail,
                                   image: isFolder ? UIImage(systemName: "folder") : hasPicture ? DulcetCarPlayCovers.placeholder : nil)
             if hasPicture { pictures.append((item, row.artwork, row.kind == .artist)) }
-            item.isEnabled = !row.isUnavailableOffline
+            item.isEnabled = !row.isUnavailableOffline && !page.awaitsOrder
             if row.kind == .track {
                 item.playingIndicatorLocation = .trailing
                 item.isPlaying = row.id == playing

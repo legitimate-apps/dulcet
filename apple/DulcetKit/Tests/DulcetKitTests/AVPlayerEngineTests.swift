@@ -7501,7 +7501,8 @@ private final class CancelFirstFLACRead: DulcetPlaybackResourceLoading, @uncheck
     try await waitUntil("recovered", engine: engine, timeout: 6) {
         let items = engine.decoderItemsForTesting()
         return items.count == 2 && items[0] !== old[0] && items[1] !== old[1] &&
-            items[0].currentTime().seconds >= (playing ? 24.05 : 23.99) &&
+            // A jump lands on the start of its packet, at most 93 ms before the place.
+            items[0].currentTime().seconds >= (playing ? 24.05 : 23.9) &&
             engine.preparedCrossfadeStateForTesting()?.isReady == true
     }
     let replacements = engine.decoderItemsForTesting()
