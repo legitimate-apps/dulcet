@@ -148,8 +148,8 @@ struct DulcetListOrderBar: View {
             .fixedSize()
             .padding(.horizontal, DulcetSpacing.sm)
             .padding(.vertical, DulcetSpacing.xs)
-            .dulcetForeground(isChosen ? .labelOnAccentFill : .primaryTextOnControl)
-            .background(isChosen ? Color.accentColor : Color.dulcetControl, in: Capsule())
+            .dulcetForeground(isChosen ? .accentTextOnAccentTint : .primaryTextOnControl)
+            .background(isChosen ? Color.dulcetAccentTint : Color.dulcetControl, in: Capsule())
             .frame(minHeight: DulcetMetrics.minimumTouchTarget)
             .contentShape(Rectangle())
         }
