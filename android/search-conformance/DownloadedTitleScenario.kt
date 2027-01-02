@@ -80,7 +80,7 @@ class DownloadedTitleScenario(
         AndroidAccountCredentialStore(context).delete()
         server.close()
         root.deleteRecursively()
-        shadowOf(Looper.getMainLooper()).idle()
+        drainPlaybackStorage()
         context.deleteDatabase("dulcet.db")
     }
 

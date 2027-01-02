@@ -22,6 +22,7 @@ import com.legitimateapps.dulcet.core.AudioContainer
 import com.legitimateapps.dulcet.downloads.AndroidDownloads
 import com.legitimateapps.dulcet.library.SavedAccountConnection
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
+import com.legitimateapps.dulcet.search.conformance.drainPlaybackStorage
 import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlinx.coroutines.*
 import org.robolectric.RuntimeEnvironment
@@ -148,6 +149,7 @@ class PlaybackBindingContinuityTest {
                 screen.destroy()
                 runBlocking { AndroidDownloads.releaseForSignOut(app, id) }
                 SwitchableAccountStore.current = null
+                drainPlaybackStorage()
                 app.deleteDatabase("dulcet.db")
             }
         }
@@ -300,6 +302,7 @@ class PlaybackBindingContinuityTest {
                 SwitchableAccountStore.unreadable = false
                 file.delete()
                 root.deleteRecursively()
+                drainPlaybackStorage()
                 context.deleteDatabase("dulcet.db")
             }
         }

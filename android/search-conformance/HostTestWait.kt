@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.playback.PlaybackService
+import kotlinx.coroutines.launch
 import java.lang.management.ManagementFactory
 import java.time.Duration
 import org.robolectric.Shadows.shadowOf
@@ -97,11 +98,26 @@ fun PlaybackService.deliverStarts() {
 // Android numbers the starts of a service.
 private var startId = 0
 
+/** Finishes queued playback storage writes before a test deletes its database. */
+fun drainPlaybackStorage(timeoutMillis: Long = 10_000) {
+    val done = kotlinx.coroutines.CompletableDeferred<Boolean>()
+    val waiter = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        try { done.complete(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.drain()) }
+        catch (failure: Throwable) { done.completeExceptionally(failure) }
+    }
+    try {
+        waitOnMain("playback storage to drain", timeoutMillis = timeoutMillis, pollMillis = 5) { done.isCompleted }
+    } finally {
+        waiter.cancel()
+    }
+}
+
 /** Closes the process library reader and waits in real time while pumping the main looper. */
 fun closeLibraryReader(timeoutMillis: Long = 60_000) {
     var closed = false
     AndroidLibraryReader.closeCurrent { closed = true }
     waitOnMain("library reader to close", timeoutMillis = timeoutMillis, pollMillis = 5) { closed }
+    drainPlaybackStorage()
 }
 
 /** Observe the local bind without starting another account read on its behalf. */

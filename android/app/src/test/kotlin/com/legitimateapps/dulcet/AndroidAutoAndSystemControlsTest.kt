@@ -85,6 +85,22 @@ class AndroidAutoAndSystemControlsTest {
     @Test fun playDuringRestoreStartsTheSavedSongOnce() = duringRestore(pause = false)
     @Test fun pauseDuringRestoreCancelsPlay() = duringRestore(pause = true)
 
+    @Test fun browsingBeforeTheQueueOpensWaitsForTheSavedAccount() {
+        AndroidAccountCredentialStore(context).save("Car", server.url, "u", "p", true)
+        val service = Robolectric.buildService(PlaybackService::class.java).create().also { serviceController = it }.get()
+        val info = androidx.media3.session.MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+            context.packageName, 12345, 12345, 1, 1, true, android.os.Bundle.EMPTY, false)
+        val session = assertNotNull(service.onGetSession(info))
+        assertNull(service.playback)
+        val future = MediaBrowser.Builder(context, session.token).buildAsync()
+        await("connect before queue opens") { future.isDone }
+        val client = future.get().also { browser = it }
+        val recent = client.getChildren(SystemMediaLibrary.RECENT, 0, 20, null)
+        await("recent albums while restoring") { recent.isDone }
+        assertEquals(androidx.media3.session.LibraryResult.RESULT_SUCCESS, recent.get().resultCode)
+        assertEquals(listOf("Album 000"), assertNotNull(recent.get().value).map { it.mediaMetadata.title.toString() })
+    }
+
     private fun duringRestore(pause: Boolean) {
         val account = AndroidAccountCredentialStore(context).save("Car", server.url, "u", "p", true)
         com.legitimateapps.dulcet.search.conformance.leaveEarlierRun(context, account.id, server.url, listOf("good-2"), emptyList())

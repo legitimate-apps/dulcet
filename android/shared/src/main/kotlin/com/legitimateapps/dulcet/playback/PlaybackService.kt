@@ -55,6 +55,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -202,6 +203,7 @@ class PlaybackService : MediaLibraryService() {
     private data class ButtonState(val hasSession: Boolean, val canFavourite: Boolean, val favourite: Boolean, val canShuffleRepeat: Boolean, val shuffle: Boolean, val repeatMode: AndroidRepeatMode)
 
     private var loading: Deferred<AndroidPlaybackController?>? = null
+    private var retiringLoad: Job? = null
     private var accountReady: CompletableDeferred<Unit>? = null
     private var libraryAccount: Pair<StoredAccount, String?>? = null
 
@@ -210,8 +212,9 @@ class PlaybackService : MediaLibraryService() {
 
     private suspend fun awaitAccount() {
         if (savedAccount() != null || releaseBindings.get() != 0) return
-        preparePlayback()
+        val load = preparePlayback()
         accountReady?.await()
+        if (savedAccount() == null && load.isActive) load.await()
     }
 
     private fun matches(id: String, record: String?): Boolean =
@@ -305,9 +308,14 @@ class PlaybackService : MediaLibraryService() {
                 StreamingQualitySettings.get(applicationContext)
                 SoundCheckSettings.get(applicationContext)
                 getSharedPreferences("dulcet.widget", Context.MODE_PRIVATE).all
-                prepared = AndroidPlaybackStorage.read(applicationContext, endpoint)
+                val opened = AndroidPlaybackStorage.read(applicationContext, endpoint)
+                if (!isActive || releaseBindings.get() != 0) {
+                    opened.close()
+                    return@withContext
+                }
+                prepared = opened
             }
-            if (!matches(account.id, record)) return null
+            if (prepared == null || !matches(account.id, record)) return null
             rememberAccount(account, record, endpoint)
             return installPlayback(account, endpoint, checkNotNull(prepared)).also { prepared = null }
         } finally {
@@ -522,9 +530,18 @@ class PlaybackService : MediaLibraryService() {
     /** Ends playback for sign-out (spec §14.7) and always clears the widget, even without a live controller. */
     fun releasePlayback() {
         buttonSequence++
-        loading?.cancel()
+        loading?.let {
+            retiringLoad = it
+            it.cancel()
+        }
         loading = null
         retirePlayback()
+    }
+
+    internal suspend fun awaitReleased() {
+        val load = retiringLoad ?: return
+        load.join()
+        if (retiringLoad === load) retiringLoad = null
     }
 
     private fun retirePlayback(replacementId: String? = null) {
@@ -860,6 +877,7 @@ class PlaybackService : MediaLibraryService() {
             PlaybackWidgetState.markStopped(this)
         }
         notice = Removed
+        retiringLoad = null
         serviceScope.cancel()
         if (networkCallbackRegistered) {
             networkCallbackRegistered = false

@@ -368,7 +368,7 @@ public class AndroidPlaybackController internal constructor(
     }
     private val deliveries = Channel<DeliveryWork>(Channel.UNLIMITED)
     private val retryDelivery = ScrobbleOutboxRetryLoop(scope, {
-        if (storage == null) worker.onForeground() else withContext(Dispatchers.IO) { worker.onForeground() }
+        withDatabase(if (storage == null) null else Dispatchers.IO) { worker.onForeground() }
     })
     private var resolution: Job? = null
     private var startJob: Job? = null
@@ -414,6 +414,42 @@ public class AndroidPlaybackController internal constructor(
     private var droppedAdditions: AndroidDroppedAdditions? = null
     private var droppedAdditionsSequence = 0L
     @Volatile private var closed = false
+    private val databaseLock = Any()
+    private var databaseUsers = 0
+    private var databaseIdle: CompletableDeferred<Unit>? = null
+
+    private inline fun <T> usingDatabase(onClosed: () -> T, block: () -> T): T {
+        val acquired = synchronized(databaseLock) {
+            if (closed) false else { databaseUsers += 1; true }
+        }
+        if (!acquired) return onClosed()
+        return try {
+            block()
+        } finally {
+            synchronized(databaseLock) {
+                databaseUsers -= 1
+                if (databaseUsers == 0) databaseIdle.also { databaseIdle = null } else null
+            }?.complete(Unit)
+        }
+    }
+
+    private suspend fun <T> withDatabase(dispatcher: CoroutineDispatcher? = Dispatchers.IO, block: suspend () -> T): T {
+        suspend fun run(): T {
+            val acquired = synchronized(databaseLock) {
+                if (closed) false else { databaseUsers += 1; true }
+            }
+            if (!acquired) throw CancellationException()
+            return try {
+                block()
+            } finally {
+                synchronized(databaseLock) {
+                    databaseUsers -= 1
+                    if (databaseUsers == 0) databaseIdle.also { databaseIdle = null } else null
+                }?.complete(Unit)
+            }
+        }
+        return if (dispatcher == null) run() else withContext(dispatcher) { run() }
+    }
     public val isClosed: Boolean get() = closed
     // Presentation metadata by opaque identity. It never decides what plays: the core queue does.
     private val metadata = mutableMapOf<ProviderItemId, AndroidTrack>()
@@ -612,8 +648,10 @@ public class AndroidPlaybackController internal constructor(
         return AndroidHttpPlaybackResource(resourceAccount, plan, requests,
             fixtureRequestOrigin = boundaries?.fixtureRequestOrigin?.invoke(plan),
             prefetch = { preloadAttempt == plan.attemptId }) {
-            if (!closed && !AndroidServerIdentity.isRejected(resourceAccount.providerInstanceId) &&
-                AndroidMediaBindingIdentity.sameAccount(store, resourceAccount, account)) requests else null
+            usingDatabase({ null }) {
+                if (!AndroidServerIdentity.isRejected(resourceAccount.providerInstanceId) &&
+                    AndroidMediaBindingIdentity.sameAccount(store, resourceAccount, account)) requests else null
+            }
         }
     }
 
@@ -774,7 +812,7 @@ public class AndroidPlaybackController internal constructor(
             for (work in deliveries) when (work) {
                 is DeliveryWork.Barrier -> {
                     fun count() = outbox.pending(ServerId(account.providerInstanceId)).size
-                    work.pending.complete(if (storage == null) count() else withContext(AndroidPlaybackStorage.dispatcher) { count() })
+                    work.pending.complete(if (storage == null) count() else withDatabase(AndroidPlaybackStorage.dispatcher) { count() })
                 }
                 is DeliveryWork.Event -> when (val event = work.event) {
                     // Saved and not connected (§13.1): a downloaded song playing is not announced,
@@ -1891,7 +1929,7 @@ public class AndroidPlaybackController internal constructor(
     private suspend fun addAutoplayFromDevice(request: PlaybackAutoplayRequest) {
         val id = request.seed.providerInstanceId
         val songs = try {
-            withContext(Dispatchers.IO) {
+            withDatabase(Dispatchers.IO) {
                 val source = CachedDeviceAutoplaySource(store.database)
                 songsLike(source.seed(id, request.seed.rawId),
                     source.songs(id).filterNot { it.rawId in request.excludedRawIds },
@@ -2170,9 +2208,8 @@ public class AndroidPlaybackController internal constructor(
         localTrack(itemId.rawId)?.let(::remember)
         if (closed || !soundCheckEnabled || metadata[itemId]?.trackGainDb != null) return
         val cached = try {
-            withContext(Dispatchers.IO) {
-                if (closed) null
-                else store.database.seenCacheQueries.selectTrack(itemId.providerInstanceId, itemId.rawId).executeAsOneOrNull()
+            withDatabase(Dispatchers.IO) {
+                store.database.seenCacheQueries.selectTrack(itemId.providerInstanceId, itemId.rawId).executeAsOneOrNull()
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -2997,7 +3034,7 @@ public class AndroidPlaybackController internal constructor(
         if (!current()) return false
         if (previous == expected) return installAccount(expected)
         if (!withContext(AndroidPlaybackStorage.accountDispatcher) {
-                !closed && AndroidMediaBindingIdentity.sameAccount(store, previous, expected)
+                usingDatabase({ false }) { AndroidMediaBindingIdentity.sameAccount(store, previous, expected) }
             }) return false
         return !closed && current() && (account == expected || account == previous && installAccount(expected))
     }
@@ -3048,7 +3085,10 @@ public class AndroidPlaybackController internal constructor(
         if (closed) return
         checkMain()
         command(PlaybackCommand.Release(id()))
-        closed = true
+        val idle = synchronized(databaseLock) {
+            closed = true
+            if (databaseUsers > 0) CompletableDeferred<Unit>().also { databaseIdle = it } else null
+        }
         instances -= this
         localPlans?.setProtectedRawIds(emptySet())
         // The notice names a track of this account's queue, which goes with the controller: a
@@ -3070,11 +3110,11 @@ public class AndroidPlaybackController internal constructor(
         retiredNetworkClients.forEach { it() }
         retiredNetworkClients.clear()
         sender.close(); scrobbleRequests.close(); requests.close(); wire.close()
-        val owner = scope.coroutineContext.job
-        if (storage == null && owner.isCompleted) store.close()
+        val waitFor = idle?.takeUnless { it.isCompleted }
+        if (storage == null && waitFor == null) store.close()
         else {
             storage?.commit()
-            AndroidPlaybackStorage.closeAfter(owner, store)
+            AndroidPlaybackStorage.closeAfter(waitFor, store)
         }
     }
 

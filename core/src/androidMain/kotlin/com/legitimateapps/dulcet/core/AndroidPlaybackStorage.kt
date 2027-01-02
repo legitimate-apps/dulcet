@@ -151,12 +151,19 @@ public class AndroidPlaybackStorage private constructor(
 
         private val closing = mutableSetOf<Job>()
 
-        internal fun closeAfter(owner: Job, store: DulcetDatabaseStore) {
+        internal fun closeAfter(waitFor: Job?, store: DulcetDatabaseStore) {
+            if (waitFor == null) {
+                submit { store.close() }
+                return
+            }
             writes.launch {
                 val shutdown = checkNotNull(coroutineContext[Job])
                 closing.add(shutdown)
-                owner.join()
-                closing.remove(shutdown)
+                try {
+                    waitFor.join()
+                } finally {
+                    closing.remove(shutdown)
+                }
                 pending.addLast(Write(null) { store.close() })
                 flush()
             }

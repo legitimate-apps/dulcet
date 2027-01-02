@@ -61,7 +61,7 @@ class SavedLaunchPlaybackTest {
         val owner = Robolectric.buildService(PlaybackService::class.java).create().also { service = it }.get()
         owner.onBind(Intent(PlaybackService.LOCAL_BIND))
         // Behind the account read on storage, before its reply on the paused main looper.
-        runBlocking(AndroidPlaybackStorage.dispatcher) {
+        runBlocking(AndroidPlaybackStorage.accountDispatcher) {
             checkNotNull(store.saveAuthenticatedContinuation(saved, saved.copy(password = "new")))
         }
         val player = owner.awaitController()

@@ -120,6 +120,25 @@ class PlaybackReleaseTest {
             assertNotNull(service.ensurePlayback(), "Afterwards the service still builds one when asked")
         } finally { creating.lifecycle?.destroy() }
     }
+
+    @Test fun signOutWhileTheQueueIsOpeningReleasesWithoutLeavingAController() {
+        val application = RuntimeEnvironment.getApplication()
+        val lifecycle = Robolectric.buildService(PlaybackService::class.java).create()
+        val service = lifecycle.get()
+        try {
+            val intent = Intent(application, PlaybackService::class.java).setAction(PlaybackService.LOCAL_BIND)
+            val binder = service.onBind(intent)
+            shadowOf(application).setComponentNameAndServiceForBindServiceForIntent(intent,
+                ComponentName(application, PlaybackService::class.java), binder)
+            var released: Boolean? = null
+            CoroutineScope(Dispatchers.Main.immediate).launch { released = ServicePlaybackRelease(application).release() }
+            com.legitimateapps.dulcet.search.conformance.waitOnMain("playback released during open") { released != null }
+            assertEquals(true, released)
+            assertNull(service.playback)
+            assertTrue(service.sessions.isEmpty())
+            assertNotNull(service.ensurePlayback(), "A later bind still builds a controller")
+        } finally { lifecycle.destroy() }
+    }
 }
 
 /** An account can be saved without a sign-out (the connect form shown for an unreadable record, and on TV). */
