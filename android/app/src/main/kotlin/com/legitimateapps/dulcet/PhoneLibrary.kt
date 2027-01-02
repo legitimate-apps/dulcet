@@ -709,7 +709,7 @@ internal fun AlbumScreen(
         openAlbum(rawId, downloadedOnly = onlyDownloaded)
     }
     val context = LocalContext.current
-    val requests = downloadRequests ?: remember(context) { AccountDownloadRequests.of(context) }
+    val requests = downloadRequests ?: AccountDownloadRequests.current()
     val downloads = rememberDownloadStatuses(requests)
     val publication by surface.state.collectAsState()
     val observation by session.observation.collectAsState()

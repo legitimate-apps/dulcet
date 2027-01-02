@@ -28,7 +28,7 @@ class AndroidTvProductionSearchAppConformanceTest {
     @Test fun conf41ProductionQueryMergesAndRoutesOpaqueId() {
         val app = RuntimeEnvironment.getApplication()
         // The app opens on the library; search is the bar's other root, opened as a remote does.
-        compose.onNodeWithTag("search.open").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+        compose.awaitEntry("search.open").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
         compose.onNodeWithTag("search.open").assertIsFocused()
         compose.onNodeWithTag("search.open").performKeyInput { pressKey(Key.DirectionCenter) }
         compose.waitUntil(timeoutMillis = 5_000) { compose.onAllNodesWithTag("search.query").fetchSemanticsNodes().isNotEmpty() }

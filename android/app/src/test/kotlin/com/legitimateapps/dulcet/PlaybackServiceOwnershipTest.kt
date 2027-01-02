@@ -2,6 +2,8 @@ package com.legitimateapps.dulcet
 
 import android.content.Intent
 import com.legitimateapps.dulcet.playback.PlaybackService
+import com.legitimateapps.dulcet.search.conformance.awaitController
+import com.legitimateapps.dulcet.search.conformance.ensurePlayback
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -21,7 +23,7 @@ class PlaybackServiceOwnershipTest {
         try {
             val binder = service.onBind(Intent(PlaybackService.LOCAL_BIND)) as PlaybackService.LocalBinder
             assertSame(service, binder.service)
-            val playback = assertNotNull(service.playback)
+            val playback = service.awaitController()
             assertEquals(1, service.sessions.size, "Local binding must register service ownership")
             val sessionPlayer = service.sessions.single().player
             val wrapped = when (sessionPlayer) {

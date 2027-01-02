@@ -274,6 +274,10 @@ internal class AndroidPlaybackDataSourceFactory(
         }
 
         private fun installSegmentLocked(segment: OpenedSegment): SegmentReader? {
+            if (aborted || closed) {
+                IO_POOL.submit { runCatching { segment.response.close() } }
+                throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
+            }
             val old = reader
             response = segment.response
             prefix = segment.prefix; prefixOffset = 0; exactRemaining = segment.exactRemaining
@@ -313,7 +317,7 @@ internal class AndroidPlaybackDataSourceFactory(
             while (true) {
                 if (aborted || closed) throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
                 if (remaining == 0L) return@closed C.RESULT_END_OF_INPUT
-                val current = checkNotNull(response)
+                val current = response ?: throw AndroidPlaybackIOException(DomainError.Transport.Cancelled)
                 current.authorizeRead()
                 if (boundedOriginalRecovery && exactRemaining == 0L) {
                     val cursor = checkNotNull(spec).position + deliveredThisOpen
@@ -448,7 +452,6 @@ internal class AndroidPlaybackDataSourceFactory(
                 try {
                     val segment = openAndValidate(cursor, nextRequestLength(remaining))
                     stateLock.withLock {
-                        if (aborted || closed) { runCatching { segment.response.close() }; throw AndroidPlaybackIOException(DomainError.Transport.Cancelled) }
                         installSegmentLocked(segment); outageStartedAtMillis = null
                     }
                     return
@@ -524,13 +527,16 @@ internal class AndroidPlaybackDataSourceFactory(
                 staleBeside = clearBesideLocked()
                 oldReader = reader; if (closing) reader = null
                 primaryToClose = if (oldReader == null) response else null
-                if (closing) response = null
+                if (closing || primaryToClose != null) response = null
                 wakeSignal.signalAll()
             }
             staleBeside.dispose()
             resource.abortOpening()
             oldReader?.stop()
-            primaryToClose?.let { runCatching { it.close() } }
+            primaryToClose?.let { primary ->
+                if (closing) runCatching { primary.close() }
+                else IO_POOL.submit { runCatching { primary.close() } }
+            }
         }
 
         fun abort() = releaseHandles(closing = false)

@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet
 import com.legitimateapps.dulcet.core.*
 import com.legitimateapps.dulcet.search.conformance.HostCredentialCipher
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -91,7 +92,7 @@ class SavedServerAccountsTest {
         val pending = async { connectAndSaveAccount(AccountConnectionRequest(original.serverUrl, "alice", original.password, false),
             { accepted }, store, replacement = replacement,
             checkLibrary = { _, _, _ -> com.legitimateapps.dulcet.core.DomainError.Protocol.ServerIdentityChanged }) }
-        yield()
+        replacement.offer.first { it != null }
         assertEquals(8, replacement.offer.value?.downloadCount, "Accepted database lineage must survive stale credentials")
         assertEquals(original, store.load(), "Identity lookup must not rewrite the credential or selection")
         replacement.answer(false)
@@ -145,14 +146,15 @@ class SavedServerAccountsTest {
         suspend fun attempt() = connectAndSaveAccount(request, { connected("alice", newType, "1") }, store,
             replacement = replacement)
         val cancelled = async { attempt() }
-        yield()
+        replacement.offer.first { it != null }
         assertEquals(7, replacement.offer.value?.downloadCount)
         assertEquals(original, store.load())
         replacement.answer(false)
         assertIs<AccountConnectOutcome.Superseded>(cancelled.await())
         assertEquals(original, store.load())
         assertEquals(emptyList(), log)
-        val accepted = async { attempt() }; yield()
+        val accepted = async { attempt() }
+        replacement.offer.first { it != null }
         replacement.answer(true)
         assertIs<AccountConnectOutcome.Connected>(accepted.await())
         assertEquals(listOf("retire", "remove:${original.id}"), log)

@@ -309,11 +309,13 @@ public class AccountSignOut(
             onSignedOut()
             return
         }
-        val stored = try { credentials.load()?.takeIf { it.id == id } } catch (_: CredentialStoreException) { null }
-        val chosen = Target(id, stored)
-        target = chosen
         mutableState.value = SignOutState.Checking
         job = scope.launch {
+            val stored = credentials.onStorage {
+                try { credentials.load()?.takeIf { it.id == id } } catch (_: CredentialStoreException) { null }
+            }
+            if (savedAccountId() != id) return@launch reset(SignOutState.Idle)
+            target = Target(id, stored)
             val pending = stored?.let { account -> readPendingChanges { accountData.pendingChanges(account) } }
             offered = pending
             mutableState.value = when {
@@ -439,11 +441,11 @@ public class AccountSignOut(
 
     private suspend fun remove(chosen: Target) {
         mutableState.value = SignOutState.Removing
-        if (!journal.begin(chosen.id)) return reset(SignOutState.Failed)
-        if (!deleteCredential(chosen.id)) {
-            journal.end(chosen.id)
-            return reset(SignOutState.Failed)
+        val deleted = credentials.onStorage {
+            if (!journal.begin(chosen.id)) return@onStorage false
+            deleteCredential(chosen.id).also { if (!it) journal.end(chosen.id) }
         }
+        if (!deleted) return reset(SignOutState.Failed)
         coroutineScope {
             // A server that doesn't answer keeps nobody waiting longer than the deleting takes, or five seconds.
             chosen.account?.let { launch { leave(it) } }
@@ -465,9 +467,7 @@ public class AccountSignOut(
      *
      * Keyed by [serverId]: an account saved since the sign-out was asked for — a connect that
      * finished meanwhile — is a different id and is left saved. [AccountCredentialStore.delete]
-     * takes no id, so the check and the delete must see the same saved account: both run on the
-     * main thread, as every production save does ([connectAndSaveAccount]'s callers), with no suspension
-     * between them.
+     * takes no id, so the check and delete run together on the same dispatcher as saves.
      */
     private fun deleteCredential(serverId: String): Boolean {
         val active = try { credentials.activeAccountId() } catch (_: CredentialStoreException) { return false }
@@ -487,7 +487,7 @@ public class AccountSignOut(
     private suspend fun removeData(serverId: String) {
         try {
             accountData.removeAccountData(serverId)
-            journal.end(serverId)
+            credentials.onStorage { journal.end(serverId) }
         } catch (failure: CancellationException) {
             throw failure
         } catch (_: Exception) {

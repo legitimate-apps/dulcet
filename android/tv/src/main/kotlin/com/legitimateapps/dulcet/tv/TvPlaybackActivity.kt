@@ -35,7 +35,11 @@ import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.IconButtonDefaults
 import com.legitimateapps.dulcet.core.AndroidRepeatMode
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,6 +62,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -104,11 +109,10 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
-import com.legitimateapps.dulcet.playback.PlayRequest
+import com.legitimateapps.dulcet.core.AndroidPlaybackStorage
 import com.legitimateapps.dulcet.playback.PlaybackIntents
 import com.legitimateapps.dulcet.ui.DroppedAdditionsNotice
 import com.legitimateapps.dulcet.ui.WatchSongRequests
-import com.legitimateapps.dulcet.playback.rememberPlaybackBinding
 import com.legitimateapps.dulcet.playback.rememberPlaybackController
 import com.legitimateapps.dulcet.search.ProductionSearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchAccount
@@ -123,26 +127,18 @@ import com.legitimateapps.dulcet.ui.ArtworkEntity
  * this activity while it has focus.
  */
 class TvPlaybackActivity : ComponentActivity() {
-    private val pending = MutableStateFlow<PlayRequest?>(null)
-    private var account by mutableStateOf<SearchAccount?>(null)
-    private var controller: AndroidPlaybackController? = null
+    private var accountRead: Job? = null
+    private var loaded by mutableStateOf<Result<SearchAccount?>?>(null)
+    private val mediaKeys = TvMediaKeys()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) accept(intent)
-        reloadAccount()
         setContent {
             TvTheme {
-                val active = account
+                val active = (loaded ?: return@TvTheme).getOrNull()
                 val playback = key(active?.providerInstanceId) { rememberPlaybackController() }
-                controller = playback
-                val request by pending.collectAsStateWithLifecycle()
-                val plays = rememberPlaybackBinding(playback)
-                LaunchedEffect(request) {
-                    val next = request ?: return@LaunchedEffect
-                    pending.value = null
-                    plays.play(next.provider, next.title) { it.playSong(next.provider, next.rawId, next.title) }
-                }
+                SideEffect { mediaKeys.bind(active?.providerInstanceId, playback) }
                 val state by key(playback) { remember { playback?.state ?: MutableStateFlow(AndroidPlaybackState()) }
                     .collectAsStateWithLifecycle() }
                 // Whether anything plays is known once playback answers; until then the page says nothing.
@@ -169,34 +165,89 @@ class TvPlaybackActivity : ComponentActivity() {
     }
 
     private fun reloadAccount() {
-        account = runCatching { ProductionSearchHostDependencies.loadAccount(this) }.getOrNull()
-    }
-
-    private fun accept(intent: Intent?) {
-        if (intent == null) return
-        pending.value = PlaybackIntents.playRequest(intent)?.takeUnless {
-            intent.getBooleanExtra(PlaybackIntents.ALREADY_REQUESTED, false)
+        accountRead?.cancel()
+        loaded = null
+        mediaKeys.clear()
+        accountRead = lifecycleScope.launch {
+            loaded = withContext(AndroidPlaybackStorage.accountDispatcher) {
+                runCatching { ProductionSearchHostDependencies.loadAccount(this@TvPlaybackActivity) }
+            }
         }
     }
 
+    private fun accept(intent: Intent?) {
+        if (intent == null || intent.getBooleanExtra(PlaybackIntents.ALREADY_REQUESTED, false)) return
+        PlaybackIntents.playRequest(intent)?.start(this)
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
-        controller?.mediaKey(event) == true || super.onKeyDown(keyCode, event)
+        mediaKeys.press(event) || super.onKeyDown(keyCode, event)
+
+    override fun onStop() {
+        mediaKeys.clear()
+        super.onStop()
+    }
 }
 
-internal fun AndroidPlaybackController.mediaKey(event: KeyEvent): Boolean {
-    if (event.repeatCount > 0 && event.keyCode in immediatePlaybackKeys) return true
-    when (event.keyCode) {
-        KeyEvent.KEYCODE_MEDIA_PLAY -> if (!state.value.playWhenReady && !PlaybackService.opening(providerInstanceId)) playFromApp()
-        KeyEvent.KEYCODE_MEDIA_PAUSE -> pause()
-        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> toggleFromApp()
-        KeyEvent.KEYCODE_MEDIA_STOP -> stop()
-        KeyEvent.KEYCODE_MEDIA_NEXT -> next()
-        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> skipToPrevious()
-        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> seekStep(SEEK_STEP_MILLISECONDS)
-        KeyEvent.KEYCODE_MEDIA_REWIND -> seekStep(-SEEK_STEP_MILLISECONDS)
-        else -> return false
+/** A remote can reach the activity before its local service binding answers. */
+internal class TvMediaKeys {
+    private var player: AndroidPlaybackController? = null
+    private val waiting = mutableListOf<AndroidPlaybackController.() -> Unit>()
+    private var choice = 0L
+    private var account: String? = null
+    private var signedOut = false
+
+    fun clear() {
+        account = null
+        signedOut = false
+        player = null
+        waiting.clear()
     }
-    return true
+
+    fun bind(accountId: String?, controller: AndroidPlaybackController?) {
+        if (accountId == null || controller != null && controller.providerInstanceId != accountId) {
+            clear()
+            signedOut = true
+            return
+        }
+        if (account != null && account != accountId) waiting.clear()
+        account = accountId
+        player = controller?.takeUnless { it.isClosed }
+        val ready = player ?: return
+        if (choice == AndroidPlaybackController.playbackChoice) waiting.forEach { it(ready) }
+        waiting.clear()
+    }
+
+    fun press(event: KeyEvent): Boolean {
+        if (signedOut) return false
+        if (event.repeatCount > 0 && event.keyCode in immediatePlaybackKeys) return true
+        val action: AndroidPlaybackController.() -> Unit = when (event.keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                { if (!state.value.playWhenReady && !PlaybackService.opening(providerInstanceId)) playFromApp() }
+            }
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> AndroidPlaybackController::pause
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> AndroidPlaybackController::toggleFromApp
+            KeyEvent.KEYCODE_MEDIA_STOP -> AndroidPlaybackController::stop
+            KeyEvent.KEYCODE_MEDIA_NEXT -> AndroidPlaybackController::next
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> AndroidPlaybackController::skipToPrevious
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { { seekStep(SEEK_STEP_MILLISECONDS) } }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> { { seekStep(-SEEK_STEP_MILLISECONDS) } }
+            else -> return false
+        }
+        val ready = player?.takeUnless { it.isClosed }
+        if (ready == null && (event.keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE || event.keyCode == KeyEvent.KEYCODE_MEDIA_STOP)) {
+            waiting.clear()
+            return PlaybackService.interruptPlayback(account, stop = event.keyCode == KeyEvent.KEYCODE_MEDIA_STOP)
+        }
+        if (ready != null) {
+            action(ready)
+        } else if (event.repeatCount == 0) {
+            if (choice != AndroidPlaybackController.playbackChoice) waiting.clear()
+            choice = AndroidPlaybackController.playbackChoice
+            waiting += action
+        }
+        return true
+    }
 }
 
 @Composable

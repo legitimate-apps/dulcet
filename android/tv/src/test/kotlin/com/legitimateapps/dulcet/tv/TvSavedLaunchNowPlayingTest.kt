@@ -2,6 +2,7 @@ package com.legitimateapps.dulcet.tv
 
 import android.content.Intent
 import android.os.Looper
+import android.view.KeyEvent
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -23,12 +24,12 @@ import com.legitimateapps.dulcet.playback.PlaybackService
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.search.conformance.HostCredentialCipher
 import com.legitimateapps.dulcet.search.conformance.LoopbackLibraryServer
+import com.legitimateapps.dulcet.search.conformance.awaitController
 import com.legitimateapps.dulcet.search.conformance.leaveEarlierRun
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.junit.After
 import org.junit.Rule
@@ -63,6 +64,33 @@ class TvSavedLaunchNowPlayingTest {
         }
         server.close()
         context.deleteDatabase("dulcet.db")
+    }
+
+    @Test fun pauseThenBackCancelsTheSongBeforeThePlayerArrives() {
+        var played = false
+        val choice = com.legitimateapps.dulcet.playback.PlaybackBinding(context).prepare("saved", "Opening") { { played = true } }
+        val intent = checkNotNull(shadowOf(context).nextStartedService)
+        val keys = TvMediaKeys()
+        assertTrue(keys.press(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE)))
+        keys.clear()
+        assertTrue(choice.isCancelled)
+        service = Robolectric.buildService(PlaybackService::class.java).create()
+        service!!.get().onStartCommand(intent, 0, 1)
+        assertFalse(played)
+        assertFalse(PlaybackService.opening("saved"))
+    }
+
+    @Test fun nextPressedWhileOpeningMovesOneSongWhenThePlayerArrives() {
+        val saved = AndroidAccountCredentialStore(context).save("Fixture", server.url, "u", "p", true)
+        leaveEarlierRun(context, saved.id, server.url, listOf("jazz-song-1", "jazz-song-2", "ambient-song-1"), emptyList())
+        val keys = TvMediaKeys()
+        assertTrue(keys.press(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_NEXT)))
+        val player = launch(SearchAccount(saved.id, server.url, "u", "p", true))
+        await("the saved songs") { player.state.value.queue.size == 3 }
+        keys.bind(saved.id, player)
+        keys.bind(saved.id, player)
+        await("the second song") { player.state.value.currentIndex == 1 }
+        assertFalse(player.state.value.playWhenReady)
     }
 
     @Test fun aColdNowPlayingOnASavedAccountSendsNothingUntilReconnectThenDeliversThePlay() {
@@ -164,7 +192,7 @@ class TvSavedLaunchNowPlayingTest {
     private fun launch(account: SearchAccount): AndroidPlaybackController {
         val controller = Robolectric.buildService(PlaybackService::class.java).create().also { service = it }
         controller.get().onBind(Intent(PlaybackService.LOCAL_BIND))
-        val playback = assertNotNull(controller.get().playback, "the service builds the saved account's controller")
+        val playback = controller.get().awaitController()
         // As TvPlaybackActivity hosts the player.
         compose.setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {

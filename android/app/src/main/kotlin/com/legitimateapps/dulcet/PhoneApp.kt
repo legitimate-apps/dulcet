@@ -20,8 +20,8 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import com.legitimateapps.dulcet.downloads.AccountDownloadRequests
 import com.legitimateapps.dulcet.downloads.LocalCanDownload
-import com.legitimateapps.dulcet.downloads.rememberCanDownload
 import androidx.compose.runtime.LaunchedEffect
 import com.legitimateapps.dulcet.join.JoinLink
 import com.legitimateapps.dulcet.join.serverInstance
@@ -96,16 +96,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 /** Play and show-player requests delivered to the activity by intent. Consumed once each. */
 internal class PhonePlaybackRequests {
-    val pending = MutableStateFlow<PlayRequest?>(null)
     val show = MutableStateFlow(0)
 
-    fun accept(intent: Intent?) {
+    fun accept(intent: Intent?): PlayRequest? {
         // The launcher activity is exported; the playback alias is not. An explicit intent from
         // another application can name the activity but never the alias, so only the alias counts.
-        if (intent?.component?.className != PLAYBACK_ENTRY_ALIAS) return
+        if (intent?.component?.className != PLAYBACK_ENTRY_ALIAS) return null
         val request = PlaybackIntents.playRequest(intent)
-        if (request != null) pending.value = request.takeUnless { intent.getBooleanExtra(PlaybackIntents.ALREADY_REQUESTED, false) }
-        if (request != null || intent?.action == PlaybackIntents.ACTION_SHOW_NOW_PLAYING) show.value += 1
+        if (request != null || intent.action == PlaybackIntents.ACTION_SHOW_NOW_PLAYING) show.value += 1
+        return request?.takeUnless { intent.getBooleanExtra(PlaybackIntents.ALREADY_REQUESTED, false) }
     }
 }
 
@@ -156,7 +155,8 @@ internal fun PhoneApp(
             } catch (_: Throwable) { }
         }
     }
-    com.legitimateapps.dulcet.downloads.DownloadSpaceRecheck(account.providerInstanceId)
+    val accountDownloads = AccountDownloadRequests.rememberFor(account.providerInstanceId)
+    com.legitimateapps.dulcet.downloads.DownloadSpaceRecheck(account.providerInstanceId, accountDownloads)
     val library = remember(account, streamingOwner) { LibrarySession(context, account, foreground, restoredAccount, streamingOwner) }
     // My Library (spec §29.4): with `dulcetLibrary` advertised, Library is the account's own library
     // over the server's; without it, Library is the server's one list.
@@ -178,12 +178,6 @@ internal fun PhoneApp(
     val seenArrivals = remember(account) { mutableSetOf<String>() }
     LaunchedEffect(arrivals, split) {
         if (split && seenArrivals.addAll(arrivals)) myLibrarySession.refresh()
-    }
-    val pending by requests.pending.collectAsState()
-    LaunchedEffect(pending) {
-        val request = pending ?: return@LaunchedEffect
-        requests.pending.value = null
-        plays.play(request.provider, request.title) { it.playSong(request.provider, request.rawId, request.title) }
     }
     val showRequests by requests.show.collectAsState()
     LaunchedEffect(showRequests) { if (showRequests > 0) playerOpen = true }
@@ -400,7 +394,8 @@ internal fun PhoneApp(
         // The library's own state — which view, how far scrolled — is kept while a page is pushed
         // over it, so Back from a playlist returns to the playlists, not to the home rows.
         val saved = rememberSaveableStateHolder()
-        CompositionLocalProvider(LocalCanDownload provides rememberCanDownload(account.providerInstanceId),
+        CompositionLocalProvider(LocalCanDownload provides accountDownloads.canDownload,
+            AccountDownloadRequests.Local provides accountDownloads,
             LocalOpenAccount provides { routes += "account" }, LocalPlaylistEditing provides { playlistEditing = it },
             LocalCreateStation provides createStation,
             LocalShareCount provides rememberShareCount(library),

@@ -33,6 +33,7 @@ import com.legitimateapps.dulcet.callbacks
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.DulcetIcons
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,7 +53,12 @@ internal class TvAccountModel(application: Application) : AndroidViewModel(appli
     private val playback = ServicePlaybackRelease(application)
     fun savedAccounts() = runCatching { credentials.savedAccounts() }.getOrDefault(emptyList())
     fun switchServer(id: String) { viewModelScope.launch {
-        if (com.legitimateapps.dulcet.selectSavedServer(id, credentials, playback)) finished.value += 1
+        if (!com.legitimateapps.dulcet.selectSavedServer(id, credentials, playback)) {
+            notice.value = getApplication<Application>().getString(
+                if (com.legitimateapps.dulcet.core.AndroidPlaybackStorage.lacksSpace.value) SharedR.string.download_not_enough_space
+                else SharedR.string.library_change_not_recorded)
+        }
+        finished.value += 1
     } }
     val signOut = AccountSignOut(
         scope = viewModelScope,
@@ -70,8 +76,10 @@ internal class TvAccountModel(application: Application) : AndroidViewModel(appli
     /** This television lets others in. It outlives the page: whoever typed the right code gets in when that is left. */
     val helping = HelpingHere(application, viewModelScope) { notice.value = it }
 
-    init {
+    val ready = viewModelScope.async(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.accountDispatcher) {
         signOut.resumeInterrupted()
+        application.getSharedPreferences("dulcet.ui", 0).all
+        Unit
     }
 }
 
@@ -260,7 +268,8 @@ internal fun TvSignOutDialogs(state: SignOutState, signOut: SignOutCallbacks) {
         SignOutState.Failed -> TvMessageDialog(
             "signout.failed",
             stringResource(SharedR.string.account_signout_failed_title),
-            stringResource(SharedR.string.account_signout_failed_body),
+            stringResource(if (com.legitimateapps.dulcet.core.AndroidPlaybackStorage.lacksSpace.value)
+                SharedR.string.download_not_enough_space else SharedR.string.account_signout_failed_body),
             signOut.dismissFailure,
             width = TvDialogWidth.List,
         ) {

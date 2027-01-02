@@ -83,6 +83,33 @@ class DownloadExecutorTest {
         context.deleteDatabase("dulcet.db")
     }
 
+    @Test fun closingDuringReconciliationReleasesAWaitingWorker(): Unit = runBlocking {
+        val tasks = object : com.legitimateapps.dulcet.core.AndroidDownloadTasks {
+            override suspend fun outstanding(): List<String> = kotlinx.coroutines.awaitCancellation()
+            override fun start(downloadId: String) {}
+            override fun cancel(downloadId: String) {}
+            override fun wakeAt(wallClockMilliseconds: Long) {}
+        }
+        val controller = AndroidDownloadController(context, com.legitimateapps.dulcet.core.PlaybackEndpointAccount(
+            account.id, server.url, "user", "password", true), tasks)
+        val worker = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { controller.runTask("waiting") }
+        controller.close()
+        assertTrue(controller.awaitTasksStopped(2_000))
+        assertEquals(com.legitimateapps.dulcet.core.AndroidDownloadRunOutcome.NotRunnable, worker.await())
+    }
+
+    @Test fun delayedRemovalCannotReachTheSameSongOnAnotherAccount(): Unit = runBlocking {
+        val first = account.id
+        val song = AndroidDownloadItem(RAW_ID, AudioContainer.Wav, 1_000)
+        assertNotNull(AndroidDownloads.controller(context, first)).download(listOf(song))
+        account = AndroidAccountCredentialStore(context).saveAdditional(account.copy(username = "second"))
+        val second = assertNotNull(AndroidDownloads.controller(context, account.id))
+        second.download(listOf(song))
+        AndroidDownloads.controller(context, first)?.remove(listOf(RAW_ID))
+        assertTrue(RAW_ID in second.statuses.value)
+        AndroidAccountCredentialStore(context).remove(first)
+    }
+
     @Test fun aRequestedDownloadRunsAsAWorkManagerTaskAndIsPromoted(): Unit = runBlocking {
         val controller = assertNotNull(AndroidDownloads.controller(context))
         assertTrue(controller.awaitReconciled())

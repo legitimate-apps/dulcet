@@ -1,5 +1,7 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.search.conformance.ensurePlayback
+
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
@@ -75,7 +77,7 @@ class PlaybackReleaseTest {
             // The binding answers on the main looper, as it does in the app; idle it rather than block it.
             var released: Boolean? = null
             CoroutineScope(Dispatchers.Main.immediate).launch { released = ServicePlaybackRelease(application).release() }
-            shadowOf(Looper.getMainLooper()).idle()
+            com.legitimateapps.dulcet.search.conformance.waitOnMain("playback released") { released != null }
             assertEquals(true, released)
 
             assertNull(service.playback)
@@ -110,7 +112,7 @@ class PlaybackReleaseTest {
         try {
             var released: Boolean? = null
             CoroutineScope(Dispatchers.Main.immediate).launch { released = releasePlaybackForSignOut(creating) }
-            shadowOf(Looper.getMainLooper()).idle()
+            com.legitimateapps.dulcet.search.conformance.waitOnMain("playback released") { released != null }
             assertEquals(true, released)
             val service = assertNotNull(creating.lifecycle, "control: the release bind created the service").get()
             assertEquals(false, creating.controllerAtCreation, "A service created to be released must build no controller")

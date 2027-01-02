@@ -1,5 +1,7 @@
 package com.legitimateapps.dulcet
 
+import com.legitimateapps.dulcet.search.conformance.ensurePlayback
+
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationManager
@@ -83,6 +85,7 @@ class PlaybackBindingContinuityTest {
                 val owner = service.create().get()
                 assertNull(owner.playback)
                 owner.onBind(android.content.Intent(PlaybackService.LOCAL_BIND))
+                settle("the bound controller") { owner.playback != null }
                 assertTrue(notifications.activeNotifications.single().notification.extras.containsKey(Notification.EXTRA_MEDIA_SESSION))
                 owner.onStartCommand(request, 0, 1)
                 val first = notifications.activeNotifications.single()
@@ -166,6 +169,7 @@ class PlaybackBindingContinuityTest {
                     it.playSong(id, "jazz-song-1", "Blue Hour")
                 }
                 service.onStartCommand(assertNotNull(shadowOf(app).nextStartedService), 0, 1)
+                settle("the started controller") { service.playback != null }
                 val player = assertNotNull(service.playback)
                 settle("queue accepted") { player.state.value.playWhenReady && !PlaybackService.opening(id) }
                 shadowOf(Looper.getMainLooper()).idleFor(5, java.util.concurrent.TimeUnit.SECONDS)
