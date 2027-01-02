@@ -913,7 +913,11 @@ struct DulcetAccountConnectionView: View {
         } else {
             VStack(spacing: 0) {
                 nativeAccountForm
-                if !store.snapshot.accountConnection.isConnected, !store.isDemoGuest { macPrimaryActionBar }
+                if !store.snapshot.accountConnection.isConnected, !store.isDemoGuest {
+                    // The form scrolls behind the line, not into the button.
+                    Divider()
+                    macPrimaryActionBar.padding(.top, DulcetSpacing.sm)
+                }
                 if isSignedOut { DulcetDemoButton(store: store, note: DulcetStrings.demoNote).padding(.bottom, DulcetSpacing.md) }
             }
         }

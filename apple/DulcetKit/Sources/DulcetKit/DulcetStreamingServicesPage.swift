@@ -296,7 +296,7 @@ private struct DulcetStreamingStepSheet: View {
             sum + 36 + (field.help == nil ? 0 : 32) + (field.error == nil ? 0 : 20) + (field.link == nil ? 0 : 24)
         }
         let words = [step.text, step.error].compactMap(\.self).reduce(CGFloat(0)) { $0 + 18 * CGFloat(1 + $1.count / 55) }
-        return min(420, 184 + rows + words + (step.fields.contains(where: \.isExtra) ? 56 : 0))
+        return min(420, 134 + rows + words + (step.fields.contains(where: \.isExtra) ? 56 : 0))
     }
 
 #endif

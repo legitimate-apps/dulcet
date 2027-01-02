@@ -680,7 +680,13 @@ private struct DulcetRadioList: View {
 
     var body: some View {
         let columns = DulcetRadioMetrics.listColumns(width, largeText: textSize.isAccessibilitySize)
-        let columnWidth = (width - CGFloat(columns - 1) * DulcetSpacing.sm) / CGFloat(columns)
+#if os(tvOS)
+        // The bar behind the focused row is wider than the row, and stays clear of the next picture.
+        let gap = DulcetSpacing.xl
+#else
+        let gap = DulcetSpacing.sm
+#endif
+        let columnWidth = (width - CGFloat(columns - 1) * gap) / CGFloat(columns)
         let first = columns * DulcetRadioMetrics.listRows
         // A last row or two is not worth a button.
         let cuts = !showsAll && section.stations.count > first + 2 * columns
@@ -692,7 +698,7 @@ private struct DulcetRadioList: View {
                 .font(.title2.bold())
                 .dulcetForeground(.primaryTextOnWindow)
                 .accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: DulcetSpacing.sm), count: columns), spacing: DulcetSpacing.sm) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: columns), spacing: DulcetSpacing.sm) {
                 ForEach(Array(stations.enumerated()), id: \.element.id) { index, station in
                     Button { starter.tap(station, store: store) } label: { row(station, width: columnWidth) }
 #if os(tvOS)
