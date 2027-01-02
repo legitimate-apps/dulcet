@@ -269,6 +269,9 @@ internal class AuthenticatedEndpointClient(
         val common = authenticatedParameters(parameters)
         val scope = requestRouteScope()
         val routeBase = scope.baseUrl
+        val useForm = formPost || (jsonBody == null && options.range == null && endpoint !in MEDIA_ENDPOINTS &&
+            endpoint != "getCoverArt" && endpoint != "getAvatar" && storedApiKey(credentials.password) != null &&
+            KnownServers.shared.acceptsForms(routeBase))
         var currentUrl = "${routeBase}/rest/$endpoint.view"
         var redirects = 0
         while (true) {
@@ -279,7 +282,7 @@ internal class AuthenticatedEndpointClient(
             // can throw while saving a cut body before the caller ever sees its refusal status.
             var validatedRefusal: AuthenticatedEndpointHttpSnapshot? = null
             val snapshot = try {
-                val statement = if (formPost) client.preparePost(target.url) {
+                val statement = if (useForm) client.preparePost(target.url) {
                     attributes.put(ROUTE_SCOPE_ATTRIBUTE, scope)
                     scope.askedOn?.let { attributes.put(ASKED_ON_ATTRIBUTE, it) }
                     target.hostHeader?.let { header(HttpHeaders.Host, it) }

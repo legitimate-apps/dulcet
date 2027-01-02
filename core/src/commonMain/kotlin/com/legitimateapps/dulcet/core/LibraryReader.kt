@@ -182,6 +182,11 @@ internal class LibraryReader(
     internal var extensionRevision=0L;private set
     private var extensionAnswer:Map<String,Set<Int>>?=null
     private val extensionLock=Mutex()
+
+    init {
+        (transport as? KtorLibraryEndpointTransport)?.noteFormPost(rememberedFormPost(), remembered = true)
+    }
+
     /** Shared detection for My Library and Discover; failed or retired replies are never answers. */
     internal suspend fun readOpenSubsonicExtensions():Map<String,Set<Int>> = extensionLock.withLock {
         extensionAnswer?.let {return@withLock it}
@@ -203,6 +208,7 @@ internal class LibraryReader(
         }
         if(revision!=extensionRevision)throw ReaderSendRefused()
         extensionAnswer=result
+        (transport as? KtorLibraryEndpointTransport)?.noteFormPost(1 in result["formPost"].orEmpty())
         runCatching { cache.putDepthValue(CAPABILITY_CATEGORY, FORM_POST_CAPABILITY, if (1 in result["formPost"].orEmpty()) "1" else "0") }
         result
     }
@@ -934,8 +940,10 @@ internal class LibraryReader(
     }
 
     // Writes go first on reconnect. Acknowledgements share the catalog read that follows them.
-    internal var afterReconnectEpoch: MutableList<suspend () -> Unit>? = null
+    internal var awaitingReconnectEpoch = false
         private set
+
+    internal var checkAcknowledgements: (suspend (CatalogEpoch?) -> Unit)? = null
 
     private suspend fun performReconnect(onlyCar: Boolean = false): ReaderConnectionOutcome {
         invalidateExtensions()
@@ -957,17 +965,15 @@ internal class LibraryReader(
             val baseline = completedSequence
                 ?: CompletedSequence((sessionEpoch ?: cache.storedEpoch()?.let(CatalogEpoch::fromStored))?.key)
             completedSequence = baseline
-            val acknowledgements = mutableListOf<suspend () -> Unit>()
-            afterReconnectEpoch = acknowledgements
+            awaitingReconnectEpoch = true
             val reading = try {
                 flushOutboxes()
                 readEpochReporting(reconnectEpochReader)
             } finally {
-                if (afterReconnectEpoch === acknowledgements) afterReconnectEpoch = null
+                awaitingReconnectEpoch = false
             }
             when (reading) {
                 is ReaderConnectionOutcome.Read -> {
-                    for (acknowledge in acknowledgements) acknowledge()
                     val hadDeferredPhonePages = phonePagesDeferred
                     val open = visibleHandles()
                     // Shuffle has no page: it plays what this list brings, for the car as well.
@@ -1301,9 +1307,22 @@ internal class LibraryReader(
     private var scanStatus: ScanStatusReading? = null
     private var scanWatch: Job? = null
 
-    private fun noteStatus(status: ScanStatusReading) {
+    private fun readStatus(response: LibraryEndpointResponse): ScanStatusReading {
+        val status = try {
+            response.scanStatus()
+        } catch (failure: LibraryRequestFailure) {
+            if (failure.error is DomainError.Auth || failure.error is DomainError.Server.Busy ||
+                scanStatus != null || cache.storedEpoch()?.lastScan != null ||
+                cache.depthValue(CAPABILITY_CATEGORY, "getScanStatus") == "1"
+            ) throw failure
+            val identity = cache.depthValue(SERVER_IDENTITY_CATEGORY, SERVER_IDENTITY_KEY).orEmpty()
+            if (!response.omitsScanStatus(ServerIdentityPolicy.type(identity))) throw failure
+            return ScanStatusReading(null, false)
+        }
+        if (scanStatus == null) runCatching { cache.putDepthValue(CAPABILITY_CATEGORY, "getScanStatus", "1") }
         scanStatus = status
         watchScan()
+        return status
     }
 
     /** The server is adding music, or has none yet: what is on the screen can grow while its stamp stands still. */
@@ -1960,12 +1979,12 @@ internal class LibraryReader(
 
     private val bounded = LibraryEndpointTransport { endpoint, parameters -> send(endpoint, parameters).response }
 
-    internal val epochReader = CatalogEpochReader(bounded, ::noteStatus)
+    internal val epochReader = CatalogEpochReader(bounded, ::readStatus)
 
     /** The reconnect's own epoch reader: the one read an offline reader sends besides the outbox's. */
     private val reconnectEpochReader = CatalogEpochReader(
         LibraryEndpointTransport { endpoint, parameters -> send(endpoint, parameters, whileOffline = true).response },
-        ::noteStatus,
+        ::readStatus,
     )
 
     /** Reads the full epoch, stores it, and returns it; null when it could not be read. */
@@ -1977,16 +1996,26 @@ internal class LibraryReader(
      * and then the reading is not adopted ([adoptEpoch]).
      */
     internal suspend fun readEpochReporting(epochs: CatalogEpochReader = epochReader): ReaderConnectionOutcome {
-        val epoch = try {
-            epochs.readFull()
+        val result = try {
+            ReaderConnectionOutcome.Read(epochs.readFull())
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Throwable) {
-            return ReaderConnectionOutcome.Failed(failure.asReaderError())
+            ReaderConnectionOutcome.Failed(failure.asReaderError())
         }
         currentCoroutineContext().ensureActive()
-        adoptEpoch(epoch)
-        return ReaderConnectionOutcome.Read(epoch)
+        val epoch = (result as? ReaderConnectionOutcome.Read)?.epoch
+        if (epoch != null) adoptEpoch(epoch)
+        if (!awaitingReconnectEpoch || epochs === reconnectEpochReader) {
+            try {
+                checkAcknowledgements?.invoke(epoch)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                uncaughtFailures += failure
+            }
+        }
+        return result
     }
 
     private var firstEpoch: Deferred<Result<ReaderConnectionOutcome>>? = null
@@ -2429,7 +2458,7 @@ internal data class LibraryPublication(
     val freshness: LibraryFreshness,
     /** Lists only; null for a detail screen. */
     val coverage: LibraryCoverage?,
-    /** The server's `X-Total-Count` when known. */
+    /** The server's total, or the end confirmed by an empty page. */
     val total: Int?,
     /** A detail screen's entity (album, artist, playlist); null for a list. */
     val header: LibraryItem?,
@@ -2458,6 +2487,7 @@ internal data class LibraryPublication(
     val playlistFolders: PlaylistFolderTree? = null,
     val listOrder: String? = null,
     val orders: List<String> = emptyList(),
+    val atEnd: Boolean = false,
 )
 
 private const val SONG_SORT_CATEGORY = "server.songSort"

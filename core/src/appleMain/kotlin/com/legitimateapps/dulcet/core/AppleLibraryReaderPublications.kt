@@ -204,6 +204,7 @@ public class AppleLibraryWindowPublication internal constructor(
     public val playlistFolders: PlaylistFolderTree? = null,
     public val listOrder: String? = null,
     public val orders: List<String> = emptyList(),
+    public val atEnd: Boolean = false,
 )
 
 /**
@@ -482,6 +483,7 @@ internal fun LibraryPublication.toApple(
         coverage = coverage?.appleKind(),
         total = total,
         leadingOffset = leadingOffset,
+        atEnd = atEnd,
         header = header?.toApple(providerInstanceId),
         items = rows,
         itemsState = itemsState.appleKind(),
@@ -582,6 +584,7 @@ internal fun readerFailurePublication(
             coverage = previous.coverage,
             total = previous.total,
             leadingOffset = previous.leadingOffset,
+            atEnd = previous.atEnd,
             header = previous.header,
             items = previous.items,
             itemsState = previous.itemsState,

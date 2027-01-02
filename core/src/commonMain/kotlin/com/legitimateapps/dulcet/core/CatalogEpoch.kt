@@ -47,7 +47,10 @@ internal fun isFirstScanSentinel(lastScan: String): Boolean = lastScan.startsWit
  * Reads the epoch. [readFull] is the two-request reading of connect, foreground and reconnect;
  * [readScanStatus] is the one request that ends every page read (the *after* of §16.12).
  */
-internal class CatalogEpochReader(private val transport: LibraryEndpointTransport, private val onStatus: (ScanStatusReading) -> Unit = {}) {
+internal class CatalogEpochReader(
+    private val transport: LibraryEndpointTransport,
+    private val status: (LibraryEndpointResponse) -> ScanStatusReading = { it.scanStatus() },
+) {
     suspend fun readFull(): CatalogEpoch {
         val status = readScanStatus()
         val folders = parseReaderMusicFolderIds(transport.checkedRequest("getMusicFolders"))
@@ -55,7 +58,7 @@ internal class CatalogEpochReader(private val transport: LibraryEndpointTranspor
     }
 
     suspend fun readScanStatus(): ScanStatusReading =
-        transport.request("getScanStatus", emptyMap()).scanStatus().also(onStatus)
+        status(transport.request("getScanStatus", emptyMap()))
 }
 
 /**

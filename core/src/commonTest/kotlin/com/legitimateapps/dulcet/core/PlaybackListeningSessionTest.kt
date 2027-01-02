@@ -521,7 +521,7 @@ class PlaybackListeningSessionTest {
                 "getSimilarSongs2" -> ok(""""similarSongs2":{"song":[${song("seed")},${song("s1")},${song("queued")}]}""")
                 "getSimilarSongs" -> failure(70)
                 "getOpenSubsonicExtensions" -> ok(""""openSubsonicExtensions":[{"name":"topSongsByArtistId","versions":[1]}]""")
-                "getTopSongs" -> ok(""""topSongs":{"song":[{"id":"wrong","title":"Other","artistId":"ar2","artist":"Artist"}]}""")
+                "getTopSongs" -> ok(""""topSongs":{"song":[{"id":"guest","title":"Other","artistId":"ar2","contributors":[{"artist":{"id":"ar1"}}]}]}""")
                 "getRandomSongs" -> if (parameters["genre"] == "Jazz") {
                     ok(""""randomSongs":{"song":[${song("s1")},${song("g1")}]}""")
                 } else {
@@ -531,7 +531,7 @@ class PlaybackListeningSessionTest {
             }, "http://fixture.invalid/rest")
         }
         val tracks = AutoplayCandidateSource("server", transport).candidates("seed", setOf("queued"), count = 4)
-        assertEquals(listOf("s1", "g1", "r1", "r2"), tracks.map { it.id.rawId })
+        assertEquals(listOf("s1", "guest", "g1", "r1"), tracks.map { it.id.rawId })
         assertEquals("al-s1", tracks.first().albumRawId)
         assertEquals(
             listOf(

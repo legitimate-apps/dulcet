@@ -155,7 +155,7 @@ internal class AutoplayCandidateSource(
                 ?.get("song") as? JsonArray ?: continue
             for (element in songs) {
                 if (found.size >= count) break
-                if (top && artistId != null && element is JsonObject && !element.creditsArtist(artistId)) continue
+                if (top && "artist" in parameters && artistId != null && element is JsonObject && !element.creditsArtist(artistId)) continue
                 val track = (element as? JsonObject)?.let { runCatching { it.libraryTrack(providerInstanceId) }.getOrNull() }
                     ?: continue
                 if (seen.add(track.id.rawId)) found += track

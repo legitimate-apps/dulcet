@@ -499,12 +499,18 @@ internal interface AutoCloseableLibraryTransport {
 }
 
 internal class KtorLibraryEndpointTransport(
-    request: LibraryBrowseRequest,
+    private val request: LibraryBrowseRequest,
     saltSource: SaltSource?,
     logSink: LogSink?,
     hostResolver: HostResolver,
     operationName: String = "library.browse",
 ) : LibraryEndpointTransport, AutoCloseableLibraryTransport {
+    fun noteFormPost(supported: Boolean, remembered: Boolean = false) {
+        if (storedApiKey(request.password) != null) {
+            KnownServers.shared.noteFormPost(request.normalizedBaseUrl, supported, remembered)
+        }
+    }
+
     private val newClient = {
         AuthenticatedEndpointClient(
             credentials = request.endpointCredentials(),
@@ -809,12 +815,12 @@ private fun JsonObject.credit(providerInstanceId: String, role: CreditRole): Lis
     val artists = (get("artists") as? JsonArray).orEmpty().mapNotNull { entry ->
         val artist = entry as? JsonObject ?: return@mapNotNull null
         val id = (artist["id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-        val display = artist.string("name")?.takeIf(String::isNotBlank) ?: name ?: return@mapNotNull null
+        val display = artist.string("name")?.takeIf(String::isNotBlank) ?: return@mapNotNull null
         Credit(role, display, ProviderItemId(providerInstanceId, id))
     }
     val primary = name?.let { Credit(role, it, optionalOpaqueId("artistId")?.let { id -> ProviderItemId(providerInstanceId, id) }) }
-    return if (artists.isEmpty()) listOfNotNull(primary)
-    else (listOfNotNull(primary?.takeIf { it.id != null }) + artists).distinctBy { it.id }
+    if (artists.isEmpty()) return listOfNotNull(primary)
+    return artists.distinctBy { it.id }
 }
 
 private fun JsonObject.duration(): Duration = optionalDuration() ?: Duration.ZERO
@@ -865,25 +871,21 @@ internal data class ScanStatusReading(val lastScan: String?, val scanning: Boole
 
 internal fun parseScanStatus(body: String): ScanStatusReading = LibraryEndpointResponse(200, body, "").scanStatus()
 
+internal fun LibraryEndpointResponse.omitsScanStatus(serverType: String?): Boolean {
+    val envelope = parseLibraryEnvelope(body)
+    if (envelope == null) return statusCode == 501 ||
+        (statusCode == 404 && serverType in setOf("astiga", "funkwhale"))
+    if (statusCode !in 200..299 || envelope.status != "failed") return false
+    val error = envelope.payload["error"] as? JsonObject ?: return false
+    return error.string("message")?.trim()?.lowercase() in setOf(
+        "unknown method: getscanstatus", "unknown endpoint: getscanstatus",
+        "getscanstatus is not supported", "getscanstatus is not implemented",
+    )
+}
+
 internal fun LibraryEndpointResponse.scanStatus(): ScanStatusReading {
-    val payload = try {
-        okPayload()
-    } catch (failure: LibraryRequestFailure) {
-        if (failure.error is DomainError.Auth || failure.error is DomainError.Server.Busy) throw failure
-        if (statusCode == 404 || statusCode == 501) return ScanStatusReading(null, false)
-        val error = parseLibraryEnvelope(body)?.payload?.get("error") as? JsonObject
-        val message = error?.string("message").orEmpty().lowercase()
-        if (statusCode in 200..299 && (error.int("code") == 70 ||
-                listOf("not supported", "unsupported", "not implemented", "unknown method", "unknown endpoint").any { it in message })
-        ) return ScanStatusReading(null, false)
-        throw failure
-    }
-    if ("scanStatus" !in payload) {
-        if (statusCode !in 200..299 && statusCode != 404 && statusCode != 501) {
-            throw LibraryRequestFailure(statusWithoutEnvelope(statusCode, retryAfter))
-        }
-        return ScanStatusReading(null, false)
-    }
+    val payload = okPayload()
+    if (statusCode !in 200..299) throw LibraryRequestFailure(statusWithoutEnvelope(statusCode, retryAfter))
     val status = payload["scanStatus"] as? JsonObject ?: malformed()
     val scanning = (status["scanning"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
         ?: malformed()
@@ -989,13 +991,14 @@ internal suspend fun LibraryReader.confirms(change: PendingMutation): Boolean {
         LibraryEntityKind.Track -> "song"
         LibraryEntityKind.Playlist -> return false
     }
-    if (change.field == MutationField.Starred) {
-        val list = send("getStarred2").response.okPayload()["starred2"] as? JsonObject ?: malformed()
-        return list.arrayOrEmpty(kind).any { (it as? JsonObject ?: malformed()).requiredOpaqueId("id") == id }
-    }
     val endpoint = "get" + kind.replaceFirstChar { it.uppercaseChar() }
     val item = send(endpoint, mapOf("id" to id)).response.okPayload()[kind] as? JsonObject ?: malformed()
-    return item.requiredOpaqueId("id") == id && item.int("userRating") == change.value
+    if (item.requiredOpaqueId("id") != id) malformed()
+    return when (change.field) {
+        MutationField.Starred -> "starred" in item && (item.string("starred") ?: malformed()).isNotBlank()
+        MutationField.Rating -> "userRating" in item && (item.int("userRating") ?: malformed()) == change.value
+        MutationField.InLibrary -> error("membership has its own delivery")
+    }
 }
 
 /** `getStarred2`, in the server's order: artists, then albums, then songs. */
@@ -1313,11 +1316,11 @@ internal fun JsonObject.creditsArtist(artistId: String): Boolean {
     return primary == artistId || artistId in ids || (primary == null && ids.isEmpty())
 }
 
-internal fun parseReaderTopSongs(body: String, artistId: String): List<CacheTrackRecord> {
+internal fun parseReaderTopSongs(body: String, artistId: String?): List<CacheTrackRecord> {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val top = payload["topSongs"] as? JsonObject ?: malformed()
     return top.arrayOrEmpty("song").mapNotNull {
-        (it as? JsonObject ?: malformed()).takeIf { song -> song.creditsArtist(artistId) }?.readerTrack(null)
+        (it as? JsonObject ?: malformed()).takeIf { song -> artistId == null || song.creditsArtist(artistId) }?.readerTrack(null)
     }
 }
 
