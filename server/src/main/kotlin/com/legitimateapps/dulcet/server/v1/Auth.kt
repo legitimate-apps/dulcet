@@ -816,7 +816,7 @@ class ApiAuth(private val ctx: ServerContext, private val clock: () -> Long = Sy
     }
     private fun encode(value:String)=URLEncoder.encode(value,Charsets.UTF_8)
     companion object {
-        val SCOPES=setOf("catalog:read","media:read","user:read","user:write","user:delete","plays:write","playlist:make","devices","account","admin","wish:fulfil","offline_access")
+        val SCOPES=setOf("catalog:read","media:read","user:read","user:write","user:delete","plays:write","playlist:make","dj:make","devices","account","admin","wish:fulfil","offline_access")
         /** Only an administrator's account can grant these. */
         val ADMIN_SCOPES=setOf("admin","wish:fulfil")
         /** What a device's key may do in Dulcet API. No `account` and no `admin`: those take the password. */

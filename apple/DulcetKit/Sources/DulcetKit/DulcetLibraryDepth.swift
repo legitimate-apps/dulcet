@@ -232,8 +232,9 @@ struct DulcetLibraryCategoryControls: View {
 
 extension DulcetPresentationStore {
     /// The order and filter chosen for a category's page, as one value.
-    func listOrder(_ category: String) -> String {
-        "\(librarySession?.libraryDepth.sorts[category] ?? "title") \(librarySession?.libraryDepth.filters[category] ?? "all")"
+    /// With rows on screen, the order they are in: the page starts at its top when the new ones are there.
+    func listOrder(_ category: String, shown: String? = nil) -> String {
+        "\(shown ?? librarySession?.libraryDepth.sorts[category] ?? "title") \(librarySession?.libraryDepth.filters[category] ?? "all")"
     }
 }
 
@@ -346,14 +347,14 @@ struct DulcetLibrarySongsPage: View {
 #if os(iOS)
                 DulcetReaderListRows(model: model,
                                      emptyState: store.librarySession?.emptiedByFilter(ofCategory: downloaded ? "downloaded" : "songs")) { window in
-                    songRows(window, model: model)
+                    songRows(window, model: model).dulcetAwaitingOrder(store.awaitsOrder(category, model))
                 }
 #else
                 DulcetReaderListBody(model: model) { window in
                     // Row appearances drive paging: offscreen songs must not report themselves
                     // as the viewport and eagerly extend the window to the whole catalogue.
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        songRows(window, model: model)
+                        songRows(window, model: model).dulcetAwaitingOrder(store.awaitsOrder(category, model))
                     }
                 }
 #endif

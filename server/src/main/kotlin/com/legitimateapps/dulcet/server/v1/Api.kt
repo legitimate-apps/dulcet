@@ -38,7 +38,7 @@ fun j(vararg fields: Pair<String, Any?>): JsonObject = JsonObject(fields.associa
 fun iso(at: Long): String = DateTimeFormatterBuilder().appendInstant(3).toFormatter().format(Instant.ofEpochMilli(at))
 fun hash(text: String): String = hash(text.toByteArray())
 fun hash(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-val API_SCOPES = setOf("catalog:read", "media:read", "user:read", "user:write", "user:delete", "plays:write", "playlist:make", "devices", "account", "admin", "wish:fulfil", "offline_access")
+val API_SCOPES = setOf("catalog:read", "media:read", "user:read", "user:write", "user:delete", "plays:write", "playlist:make", "dj:make", "devices", "account", "admin", "wish:fulfil", "offline_access")
 private val bodyKey = AttributeKey<JsonObject>("dulcet.api.body")
 private val contextKey = AttributeKey<ServerContext>("dulcet.api.context")
 private val syncKey = AttributeKey<String>("dulcet.api.sync")
@@ -262,7 +262,7 @@ class DulcetApi(private val ctx: ServerContext) {
                 val key = call.request.headers["Idempotency-Key"].takeIf { call.request.httpMethod==HttpMethod.Post }
                 val webhookTest=path.startsWith("/dulcet/v1/webhooks/") && path.endsWith("/test")
                 // Whoever signs in with a password has no token yet to keep a retry by.
-                if(key == null || isTest || path=="/dulcet/v1/mcp" || path=="/dulcet/v1/session" || webhookTest) {
+                if(key == null || isTest || path.startsWith("/dulcet/v1/dj/") || path=="/dulcet/v1/mcp" || path=="/dulcet/v1/session" || webhookTest) {
                     // Ping owns its durable retry result; serialize the shared key namespace
                     // without holding SQLite during outbound delivery.
                     if(key!=null && webhookTest) {
@@ -366,6 +366,7 @@ class DulcetApi(private val ctx: ServerContext) {
             ctx.apiCatalog.install(this)
             ctx.apiUserData.install(this)
             ctx.apiPlaylistMaker.install(this)
+            ApiDj(ctx).install(this)
             ctx.apiPlaylistFolders.install(this)
             ctx.apiSmartPlaylists.install(this)
             ctx.apiMedia.install(this)

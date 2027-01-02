@@ -53,6 +53,8 @@ security:
   - personalToken: []
 
 tags:
+  - name: DJ
+    description: Optional. A worker makes changes between songs in the order the listener gives.
   - name: Playlist maker
     description: Optional. Playlists made on request by a model outside the server, and the jobs a worker fetches for it.
   - name: Wish jobs
@@ -307,7 +309,7 @@ paths:
                   artworkUrlTtlSeconds: 604800
                 auth:
                   flows: [authorization_code, device_code, refresh_token, personal_token]
-                  scopes: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, playlist:make, wish:fulfil, account, admin, offline_access]
+                  scopes: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, playlist:make, dj:make, wish:fulfil, account, admin, offline_access]
                 permissions:
                   scopes: [catalog:read, media:read, user:read, user:write, plays:write]
                   download: true
@@ -371,7 +373,7 @@ paths:
                 token_endpoint_auth_methods_supported: [none]
                 client_id_metadata_document_supported: true
                 authorization_response_iss_parameter_supported: true
-                scopes_supported: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, playlist:make, wish:fulfil, account, admin, offline_access]
+                scopes_supported: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, playlist:make, dj:make, wish:fulfil, account, admin, offline_access]
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -403,7 +405,7 @@ paths:
                 resource: https://music.example.com/dulcet/v1
                 authorization_servers: [https://music.example.com]
                 bearer_methods_supported: [header]
-                scopes_supported: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, playlist:make, wish:fulfil, account, admin, offline_access]
+                scopes_supported: [catalog:read, media:read, user:read, user:write, user:delete, plays:write, playlist:make, dj:make, wish:fulfil, account, admin, offline_access]
         '404':
           $ref: '#/components/responses/NotFound'
         default:
@@ -6009,6 +6011,125 @@ paths:
           $ref: '#/components/responses/NotFound'
         default:
           $ref: '#/components/responses/Default'
+  /dj/rows/claim:
+    post:
+      tags: [DJ]
+      operationId: claimDjRow
+      summary: Take the newest new or changed row
+      description: |
+        The token serves its own account, or all accounts for an administrator. The worker is
+        present for 90 seconds after asking. An unanswered row is offered again after 60 seconds.
+      security:
+        - oauth2: [dj:make]
+        - personalToken: [dj:make]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                wait: {type: integer, minimum: 0, maximum: 30, default: 0, description: Seconds to wait.}
+      responses:
+        '200':
+          description: One row in playing order.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DjRow'
+        '204':
+          description: No work available.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Default'
+  /dj/rows/{row}:
+    post:
+      tags: [DJ]
+      operationId: reportDjChanges
+      summary: Replace the worker's whole answer for a row
+      security:
+        - oauth2: [dj:make]
+        - personalToken: [dj:make]
+      parameters:
+        - {name: row, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [changes]
+              properties:
+                changes:
+                  type: array
+                  maxItems: 11
+                  items:
+                    $ref: '#/components/schemas/DjChange'
+      responses:
+        '200':
+          description: Whether the listener still wants this row, and which ready files to send.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [wanted, missing]
+                properties:
+                  wanted: {type: boolean, description: False for an unknown or superseded row.}
+                  missing:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DjFileId'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Default'
+  /dj/files/{id}:
+    put:
+      tags: [DJ]
+      operationId: putDjFile
+      summary: Supply a FLAC for a change between two songs
+      security:
+        - oauth2: [dj:make]
+        - personalToken: [dj:make]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/DjFileId'
+        - {name: from, in: query, required: true, schema: {type: string}}
+        - {name: to, in: query, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          audio/flac:
+            schema: {type: string, format: binary, description: Up to 400 MiB starting with fLaC.}
+      responses:
+        '201':
+          description: File stored.
+        '200':
+          description: Already stored for this pair.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/Default'
+        default:
+          $ref: '#/components/responses/Default'
   /playlist-jobs/claim:
     post:
       tags: [Playlist maker]
@@ -7138,6 +7259,7 @@ components:
             devices: See what is signed in as this user, end it, and let in a new device. Never granted to an unverified client.
             account: Manage the user's profile, personal access tokens, app sessions and webhooks. Never granted to an unverified client.
             admin: Manage users, scans and server settings. Only granted to admins.
+            'dj:make': Claim DJ rows, report changes and upload FLAC files. Administrators serve all listeners.
             'playlist:make': Fetch playlist jobs for this account and hand back what a model made of them. Nothing else.
             offline_access: Receive a refresh token.
     personalToken:
@@ -9676,6 +9798,57 @@ components:
           maxLength: 500
       required:
       - type
+    DjFileId:
+      type: string
+      pattern: '^[a-z0-9]{12,64}$'
+    DjRow:
+      type: object
+      required: [row, songs, keep, show, from, gain, mix]
+      properties:
+        row: {type: string}
+        songs:
+          type: array
+          minItems: 2
+          maxItems: 12
+          items:
+            type: object
+            description: Unavailable songs have only their id filled in.
+            required: [id, title, artist, albumId, disc, track, duration, path]
+            properties:
+              id: {type: string}
+              title: {type: [string, 'null']}
+              artist: {type: [string, 'null']}
+              albumId: {type: [string, 'null']}
+              disc: {type: [integer, 'null']}
+              track: {type: [integer, 'null']}
+              duration: {type: [integer, 'null'], description: Milliseconds.}
+              path: {type: [string, 'null'], description: Relative to the music folder for administrators only.}
+        keep: {type: integer, minimum: 0, maximum: 100, default: 60}
+        show: {type: integer, minimum: 0, maximum: 100, default: 50}
+        from: {type: [integer, 'null'], minimum: 0, description: Earliest change in the first song in milliseconds.}
+        gain: {type: [number, 'null'], minimum: -60, maximum: 20, description: First song gain in dB.}
+        mix: {type: [string, 'null'], description: The change whose file the first song plays from.}
+    DjChange:
+      type: object
+      description: A neighbouring pair in playing order. All times are whole milliseconds.
+      required: [from, to, state]
+      if:
+        properties:
+          state: {const: ready}
+      then:
+        required: [id, exitAt, offset, showsAt, duration, gain, way]
+      properties:
+        from: {type: string}
+        to: {type: string}
+        state: {type: string, enum: [ready, making, none]}
+        id:
+          $ref: '#/components/schemas/DjFileId'
+        exitAt: {type: integer, minimum: 0}
+        offset: {type: integer}
+        showsAt: {type: integer, minimum: 0}
+        duration: {type: integer, minimum: 0}
+        gain: {type: number, description: Gain in dB.}
+        way: {type: string, minLength: 1, maxLength: 64, pattern: '^\S+$'}
     PlaylistMaker:
       type: object
       required: [makers, about, never, listening]
