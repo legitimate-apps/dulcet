@@ -2445,6 +2445,49 @@ struct DulcetLargePageTitle: ViewModifier {
     }
 }
 
+#if os(iOS)
+/// Whether a page's own title has left the screen under the bar. Judged once a layout is through: a list opened
+/// anew for another order reports its title before it has the bar's inset, and an iPad's bar that took the name for
+/// that moment grew by a line and kept it.
+struct DulcetTitlePlaceReader: ViewModifier {
+    @MainActor private final class Place {
+        var bottom = CGFloat.infinity
+        var top: CGFloat = 0
+        var wasRead = false
+        var isAsked = false
+    }
+    @State private var place = Place()
+    let top: CGFloat
+    @Binding var isAbove: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
+                MainActor.assumeIsolated {
+                    place.bottom = bottom
+                    judge()
+                }
+            }
+            .onChange(of: top, initial: true) { _, top in
+                place.top = top
+                judge()
+            }
+    }
+
+    private func judge() {
+        guard !place.isAsked else { return }
+        place.isAsked = true
+        Task { @MainActor in
+            place.isAsked = false
+            // A quick flick takes the title's row away before it reports its last place.
+            let above = place.bottom.isFinite ? place.bottom < place.top : place.wasRead
+            if place.bottom.isFinite { place.wasRead = true }
+            if above != isAbove { isAbove = above }
+        }
+    }
+}
+#endif
+
 /// A song-row page hosted in a plain `List` on iOS so row `swipeActions` reach each song, and
 /// forwarding to `DulcetReaderPage` on macOS and tvOS.
 struct DulcetReaderListPage<Content: View>: View {
@@ -2465,7 +2508,6 @@ struct DulcetReaderListPage<Content: View>: View {
     var tvControls: AnyView? = nil
     @State private var titleAboveViewport = false
 #if os(iOS)
-    @State private var titleWasRead = false
 #endif
     @ViewBuilder let content: (CGFloat) -> Content
 
@@ -2491,12 +2533,7 @@ struct DulcetReaderListPage<Content: View>: View {
                 .modifier(DulcetListMargins())
                 .modifier(DulcetSystemScrollChrome())
                 .coordinateSpace(name: "dulcet.detail.scroll")
-                .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
-                    // A quick flick takes the title's row away before it reports its last place.
-                    let isAbove = bottom.isFinite ? bottom < geometry.safeAreaInsets.top : titleWasRead
-                    if bottom.isFinite { titleWasRead = true }
-                    if isAbove != titleAboveViewport { titleAboveViewport = isAbove }
-                }
+                .modifier(DulcetTitlePlaceReader(top: geometry.safeAreaInsets.top, isAbove: $titleAboveViewport))
                 .modifier(DulcetListAnchoring(model: windowModel, proxy: proxy))
                 .id(order)
                 .dulcetReaderFreshness(freshness)
@@ -2618,13 +2655,11 @@ struct DulcetReaderPage<Content: View>: View {
                 .modifier(DulcetTVScrolledAwayReader(scrolled: $tvContentScrolled))
 #endif
                 .coordinateSpace(name: "dulcet.detail.scroll")
-                .onPreferenceChange(DulcetDetailTitleBottom.self) { bottom in
 #if os(iOS)
-                    titleAboveViewport = bottom < geometry.safeAreaInsets.top
+                .modifier(DulcetTitlePlaceReader(top: geometry.safeAreaInsets.top, isAbove: $titleAboveViewport))
 #else
-                    titleAboveViewport = bottom < 0
+                .onPreferenceChange(DulcetDetailTitleBottom.self) { titleAboveViewport = $0 < 0 }
 #endif
-                }
                 .modifier(DulcetListAnchoring(model: windowModel, proxy: proxy))
 #if os(iOS)
                 .id(order)
