@@ -941,7 +941,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
                                   accessoryImage: order == chosen ? UIImage(systemName: "checkmark") : nil, accessoryType: .none)
             item.handler = { [weak self, weak owner] _, completion in
                 completion()
-                self?.firstID = nil
+                self?.anchor = nil
                 session.setLibraryCategory(category, sort: order.name)
                 owner?.controller?.popTemplate(animated: true) { _, _ in }
             }
