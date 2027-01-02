@@ -8989,6 +8989,15 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2027-01-01 — Every list shows the order it is in, and a tap changes it (§3.1, §16.15, §18).** The order stood behind an
+arrows symbol, then Sort By: three taps, and no page named the order it was in. On iPhone and iPad the orders now stand in a
+row under the title of Albums, Artists, Songs, Playlists and Downloaded, in both libraries: Recently Added, Recently Played,
+Most Played, Newest Release, A to Z, Artist, as far as the list has them; playlists have Recently Updated. A tap puts the list
+in that order, a tap on the one it is in turns it round. All, Favorites and Downloaded have a filter symbol of their own in the
+bar. On the Mac the toolbar's pull-down carries the order's name, on Apple TV the pill in the page does, and a list in the car
+has a row for it. Each list keeps its own order on the device and starts from A to Z. Albums follows the order over the whole
+library where the server has `dulcetAlbumSort`; on another server it offers what that server's lists can do.
+
 **2026-12-25 — Opened from the car with the phone locked, the app signs in; a song waits for the network as long as
 recovery tries (§12.9, §12.10, §16.14).** Only the phone's own window said that the app is in front. Started from the car
 behind a locked phone, the saved sign-in was therefore not used until a tap needed the server, and pages never read before
