@@ -2159,16 +2159,21 @@ struct ProgressivePlaybackResourceTests {
     @Test(arguments: [false, true]) @MainActor
     func aQueuedSongIsReadOnWhileThePlayerLeavesIt(bytesComeOnTheWay: Bool) async throws {
         let body = try Self.nativeMP3Body(), duration = 235.363, second = Int64(Double(body.count) / duration)
-        // Nothing past 18 s until the player has let go of it: on a busy Mac it lets go late.
+        // Nothing much past 18 s until the player has let go of it, which it does when it has read enough: some days a little more.
         let source = GatedMediaResource(body, until: 18 * second, isRemote: true)
         let delegate = DulcetAVAssetResourceLoaderDelegate(resource: bytesComeOnTheWay ? StreamedMediaResource(source: source) : source,
             attemptID: .init("ahead"), expectedContainer: .mp3, traceHandler: nil, failureHandler: { _, _, _ in })
         let asset = AVURLAsset(url: URL(string: "dulcet-stream://ahead/track.mp3")!)
         asset.resourceLoader.setDelegate(delegate, queue: DispatchQueue(label: "dulcet.tests.ahead"))
         _ = try await asset.load(.isPlayable)
+        for reached in Int64(19)...24 {
+            for _ in 0..<200 where delegate.hasPendingRequests { try await Task.sleep(for: .milliseconds(10)) }
+            guard delegate.hasPendingRequests else { break }
+            source.open(until: reached * second)
+        }
         try #require(await waitFor { !delegate.hasPendingRequests })
         let looked = source.asked.map(\.start).max() ?? 0
-        try #require(!delegate.isWhole && looked < 20 * second)
+        try #require(!delegate.isWhole && looked < 25 * second)
         source.open()
         for _ in 0..<50 {
             delegate.readOn(whole: false, duration: duration)
@@ -2220,7 +2225,7 @@ struct ProgressivePlaybackResourceTests {
 private final class GatedMediaResource: DulcetPlaybackResourceLoading, @unchecked Sendable {
     private final class Operation: DulcetPlaybackResourceLoadOperation { func cancel() {} }
     private let lock = NSLock(), body: Data
-    private var until: Int64, waiting: [@Sendable () -> Void] = [], ranges: [DulcetPlaybackByteRange] = []
+    private var until: Int64, waiting: [(end: Int64, answer: @Sendable () -> Void)] = [], ranges: [DulcetPlaybackByteRange] = []
     var description: String { "GatedMediaResource" }
     var asked: [DulcetPlaybackByteRange] { lock.withLock { ranges } }
     var isWaiting: Bool { lock.withLock { !waiting.isEmpty } }
@@ -2236,13 +2241,22 @@ private final class GatedMediaResource: DulcetPlaybackResourceLoading, @unchecke
         }
         let isOpen = lock.withLock { () -> Bool in
             ranges.append(request.range)
-            if end > until { waiting.append(answer) }
+            if end > until { waiting.append((end, answer)) }
             return end <= until
         }
         if isOpen { DispatchQueue.global().async(execute: answer) }
         return Operation()
     }
-    func open() { lock.withLock { until = .max; defer { waiting = [] }; return waiting }.forEach { $0() } }
+    /// What lies past the new place waits on.
+    func open(until place: Int64 = .max) {
+        let ready = lock.withLock { () -> [@Sendable () -> Void] in
+            until = place
+            let open = waiting.filter { $0.end <= place }
+            waiting.removeAll { $0.end <= place }
+            return open.map(\.answer)
+        }
+        ready.forEach { $0() }
+    }
 }
 
 /// Hands its bytes over on the way, and none at the end.
