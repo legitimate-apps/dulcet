@@ -5,6 +5,7 @@ import com.legitimateapps.dulcet.server.UNKNOWN_ALBUM
 import com.legitimateapps.dulcet.server.UNKNOWN_ARTIST
 import com.legitimateapps.dulcet.server.VARIOUS_ARTISTS
 import com.legitimateapps.dulcet.server.fold
+import java.text.Normalizer
 
 data class Credit(val id: String, val name: String)
 
@@ -56,21 +57,36 @@ data class TrackInfo(
     val rgAlbumPeak: Double?,
     val profile: String? = null,
     val mbzReleaseGroupId: String? = null,
+    val inheritsArtist: Boolean = false,
 ) {
     val artistDisplay: String get() = artists.joinToString(DISPLAY_JOIN) { it.name }
     val albumArtistDisplay: String get() = albumArtists.joinToString(DISPLAY_JOIN) { it.name }
 
-    /** Content-derived id: the MusicBrainz release track id when tagged, else album + position + title. */
+    /** Kept in the original spelling to find songs from before persistent track ids. */
     fun candidateId(): String =
         if (mbzTrackId != null) Ids.of("track", "mbz", mbzTrackId)
-        else Ids.of("track", albumId, discNo?.toString(), trackNo?.toString(), fold(title))
+        else {
+            val legacy = mbzAlbumId?.let { releaseAlbumId(it) } ?: Ids.of("album", albumArtists.joinToString(";") { fold(it.name) }, fold(album))
+            Ids.of("track", legacy, discNo?.toString(), trackNo?.toString(), fold(title))
+        }
 
     fun searchText(): String = fold(listOf(title, album, artistDisplay, albumArtistDisplay).joinToString(" "))
 
     companion object {
         const val DISPLAY_JOIN = " • "
 
-        fun artistId(name: String): String = Ids.of("artist", fold(name))
+        private val spaces = Regex("(?U)\\s+")
+        private val latinMarks = Regex("(?<=\\p{IsLatin})\\p{M}+")
+
+        internal fun artistName(name: String): String {
+            val letters = Normalizer.normalize(name.trim().replace(spaces, " "), Normalizer.Form.NFD)
+            return Normalizer.normalize(letters.replace(latinMarks, "").lowercase(), Normalizer.Form.NFC)
+        }
+
+        fun artistId(name: String): String = Ids.of("artist", artistName(name))
+
+        private fun credits(names: List<String>) = names.map { Credit(artistId(it), it) }
+
         private val fourDigits = Regex("\\d{4}")
         private fun yearOf(date: String): Int? = fourDigits.find(date)?.value?.toInt()?.takeIf { it >= 1000 }
 
@@ -84,8 +100,12 @@ data class TrackInfo(
         const val FIRST_OUT = "CASE WHEN t.year<CAST(substr(t.release_date,1,4) AS INTEGER) THEN CAST(t.year AS TEXT) ELSE COALESCE(t.release_date,CAST(t.year AS TEXT)) END"
         fun releaseAlbumId(release: String): String = Ids.of("album", "mbz", release)
 
-        fun namedAlbumId(artists: List<String>, title: String): String =
-            Ids.of("album", artists.joinToString(";") { fold(it) }, fold(title))
+        internal fun folderAlbumId(folder: String, title: String) = Ids.of("album", "folder", folder, title)
+
+        internal fun inheritsArtist(tags: ProbedTags) = tags.tag("albumartists", "albumartist", "musicbrainzalbumartistid") == null
+
+        fun namedAlbumId(artists: List<String>, title: String) =
+            Ids.of("album", artists.joinToString(";") { artistName(it) }, fold(title))
 
         fun from(path: String, parentDir: String, fileName: String, mtime: Long, size: Long, tags: ProbedTags, lyricsSidecar: String?): TrackInfo {
             val suffix = fileName.substringAfterLast('.', "").lowercase()
@@ -97,7 +117,8 @@ data class TrackInfo(
                 .ifEmpty { if (compilation) listOf(VARIOUS_ARTISTS) else artistNames }
             val albumName = tags.tag("album") ?: UNKNOWN_ALBUM
             val mbzAlbumId = tags.tag("musicbrainzalbumid")
-            val albumId = mbzAlbumId?.let(::releaseAlbumId) ?: namedAlbumId(albumArtistNames, albumName)
+            val albumId = mbzAlbumId?.let(::releaseAlbumId) ?: if (albumName == UNKNOWN_ALBUM && albumArtistNames == listOf(UNKNOWN_ARTIST))
+                folderAlbumId(parentDir, albumName) else namedAlbumId(albumArtistNames, albumName)
             // An empty date is written as "0001-01-01"; the next tag may know better.
             val date = listOf("date", "originaldate", "year", "tyer", "tdrc").firstNotNullOfOrNull { key -> tags.tag(key)?.takeIf { yearOf(it) != null } }
             val rg = { key: String -> tags.tag(key)?.replace(Regex("(?i)\\s*db$"), "")?.trim()?.toDoubleOrNull() }
@@ -110,9 +131,9 @@ data class TrackInfo(
                 sortTitle = tags.tag("titlesort", "sorttitle"),
                 album = albumName,
                 albumId = albumId,
-                artists = artistNames.map { Credit(artistId(it), it) },
-                albumArtists = albumArtistNames.map { Credit(artistId(it), it) },
-                composers = splitArtists(tags.tag("composer"), artistSeparators = false).map { Credit(artistId(it), it) },
+                artists = credits(artistNames),
+                albumArtists = credits(albumArtistNames),
+                composers = credits(splitArtists(tags.tag("composer"), artistSeparators = false)),
                 trackNo = leadingInt(tags.tag("track", "tracknumber", "trck")),
                 discNo = leadingInt(tags.tag("disc", "discnumber", "tpos")),
                 discSubtitle = tags.tag("discsubtitle", "setsubtitle", "tsst"),
@@ -129,6 +150,7 @@ data class TrackInfo(
                 suffix = suffix,
                 contentType = contentTypeFor(suffix),
                 compilation = compilation,
+                inheritsArtist = !compilation && mbzAlbumId == null && inheritsArtist(tags),
                 mbzTrackId = tags.tag("musicbrainzreleasetrackid"),
                 mbzRecordingId = tags.tag("musicbrainztrackid", "musicbrainzrecordingid"),
                 mbzAlbumId = mbzAlbumId,
@@ -160,7 +182,7 @@ data class TrackInfo(
             if (value.isNullOrBlank()) return emptyList()
             var parts = value.split(';', '\u0000').map(String::trim).filter(String::isNotEmpty)
             if (artistSeparators) parts = parts.flatMap { it.split(FEATURING) }.map(String::trim).filter(String::isNotEmpty)
-            return parts.distinctBy(::fold)
+            return parts.distinctBy(::artistName)
         }
 
         /** The ids of a multi-valued MusicBrainz artist tag, `;`-joined, or null when it holds none. */
