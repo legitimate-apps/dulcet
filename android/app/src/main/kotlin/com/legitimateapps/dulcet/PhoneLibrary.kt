@@ -260,9 +260,6 @@ internal fun AlbumsGrid(account: SearchAccount, session: LibrarySession, actions
                     )
                     if (current != null) {
                         LibraryListStatus(current, "library.albums", session::retry, filters, showFailure = !hasLibraryConnectionFailure(session))
-                        if (current.growsAtEnd()) TextButton(onClick = surface::loadMore, modifier = Modifier.padding(start = 4.dp).testTag("library.albums.loadMore")) {
-                            Text(stringResource(SharedR.string.library_load_more))
-                        }
                     }
                 }
             }
@@ -271,6 +268,14 @@ internal fun AlbumsGrid(account: SearchAccount, session: LibrarySession, actions
                 if (isLargeText() && item is AndroidLibraryItem.Album) {
                     RankedAlbumRow(account, item, null, Modifier.bleedKeyline().testTag(tag)) { actions.openAlbum(item.rawId) }
                 } else AlbumCard(account, item, Modifier.testTag(tag), library = libraryAction(myLibrary, item, tag)) { actions.openAlbum(item.rawId) }
+            }
+            // The next albums come by themselves near the end. This is for when they haven't.
+            if (items.isNotEmpty() && current?.growsAtEnd() == true) item(span = { GridItemSpan(maxLineSpan) }) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    TextButton(onClick = surface::loadMore, modifier = Modifier.testTag("library.albums.loadMore")) {
+                        Text(stringResource(SharedR.string.library_load_more))
+                    }
+                }
             }
         }
     }
