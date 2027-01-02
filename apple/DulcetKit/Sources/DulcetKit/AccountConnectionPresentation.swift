@@ -1542,11 +1542,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             // Another server isn't tried again by itself: it would go on as if it were the open account, and what was wrong would be gone.
             if savedServerName != nil, formIsOpenAccounts { savedReconnectEnabled = true }
             localNetworkRetryUsed = false
-            // Reconnect pressed on a library or search screen the reader is already drawing
-            // connects where the person is: the screens keep their rows and go live in place.
+            // Reconnect pressed on a page the reader is already drawing connects where the
+            // person is: the pages keep their rows and go live in place.
             let destination = currentSnapshot.selectedDestination
             // Not with another sign-in: the account page says how that ends, also to whoever has closed it.
-            submit(request, inPlace: readerOwnsLibrary && accountBehindForm == nil && (destination == .library || destination == .search))
+            submit(request, inPlace: readerOwnsLibrary && accountBehindForm == nil && destination != .settings)
         case .cancelAccountConnection:
             // On the way to another saved server: back to the account that is open here.
             if currentSnapshot.accountConnection == .connecting, let account = accountBehindForm, !addingServer, !formIsOpenAccounts {
