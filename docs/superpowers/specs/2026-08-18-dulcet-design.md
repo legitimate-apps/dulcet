@@ -9056,6 +9056,20 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2027-01-02 — DJ mode: Up Next mixes its songs (§12.8, §12.10).** Where the server answers `getDulcetDjChanges` with a
+worker, Up Next on iPhone, iPad and Mac has a DJ button beside AutoPlay's and, while it is on, one dial from whole songs to
+best parts with showy mixes. Two discs between two covers mark a change that is ready. The app asks for the songs ahead. At
+`exitAt` the playing song goes down within 25 ms while the change's file, prepared on a second player, comes up with the same
+sound; from `showsAt` on the next song is the one that shows, counts and answers the controls. Next takes the listener into
+the change. Nothing ready means the next song starts as before. Albums in order, stations, SharePlay, Low Data Mode, a fixed
+streaming limit and a link too slow for it keep their plain changes.
+
+**2027-01-02 — A jump lands where a packet begins (§12.3).** After a jump to the middle of a FLAC or MP3 packet, iOS 27 plays
+up to 93 ms ahead of the item's own clock, so the next song, scheduled on that clock, came that much too late and left a hole.
+The engine now reads the packet length of the playing format and jumps to the beginning of the packet, on exactly its sample.
+MP3, which iOS plays a fixed 576 samples ahead (1,729 after a jump), is scheduled with that difference. AAC, ALAC and WAV were
+exact. OBSERVED on an iPhone 11 Pro Max, iOS 27: 29 to 70 ms before, 0.00 to 0.02 ms after.
+
 **2027-01-01 — DJ changes between neighbouring songs.** The `dulcetDj` v1 extension takes the playing order
 and lets `stream` serve a mix for the incoming song. A worker with `dj:make` claims rows and supplies changes
 and FLAC files over Dulcet API v1. Only the files and their song ids survive a restart.
