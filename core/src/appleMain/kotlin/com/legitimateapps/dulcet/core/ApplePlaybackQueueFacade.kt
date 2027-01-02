@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet.core
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -326,7 +327,10 @@ public class ApplePlaybackQueueClient private constructor(
         initializationErrorKind = compositionResult.errorKind
         deliveryScope.launch {
             for (event in deliveryEvents) {
-                if (lastNetworkAvailable && event.delivery === delivery) sends.launch { deliverNetworkEvent(event) }.join()
+                // Undispatched: a song's now-playing goes out before a waiting drain sends the play of it.
+                if (lastNetworkAvailable && event.delivery === delivery) {
+                    sends.launch(start = CoroutineStart.UNDISPATCHED) { deliverNetworkEvent(event) }.join()
+                }
             }
         }
     }
