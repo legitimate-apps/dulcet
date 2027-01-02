@@ -95,11 +95,7 @@ class PlaybackObserver(private val context: Context, private val removeAccountDa
         check(bound && connected.await(15, TimeUnit.SECONDS)) { "The playback service did not bind" }
     }
 
-    fun state(): AndroidPlaybackState {
-        var value: AndroidPlaybackState? = null
-        instrumentation.runOnMainSync { value = service?.playback?.state?.value }
-        return checkNotNull(value) { "The playback service has no controller" }
-    }
+    fun state(): AndroidPlaybackState = withController { it.state.value }
 
     /** Keeps the service reference but drops the binding, so only foreground ownership can keep it alive. */
     fun unbind() { if (bound) { context.unbindService(connection); bound = false } }
@@ -133,18 +129,41 @@ class PlaybackObserver(private val context: Context, private val removeAccountDa
 
     /** Waits behind the production delivery consumer; it neither flushes nor stops playback. */
     fun awaitQueuedPlaybackDelivery(): Int {
-        var controller: com.legitimateapps.dulcet.core.AndroidPlaybackController? = null
-        onController { controller = it }
+        val controller = withController { it }
         return runBlocking {
-            kotlinx.coroutines.withTimeout(30_000) { checkNotNull(controller).awaitQueuedPlaybackDelivery() }
+            kotlinx.coroutines.withTimeout(30_000) { controller.awaitQueuedPlaybackDelivery() }
         }
     }
 
     /** Runs [block] on the main thread against the service's production controller. */
     fun onController(block: (com.legitimateapps.dulcet.core.AndroidPlaybackController) -> Unit) {
-        var ran = false
-        instrumentation.runOnMainSync { service?.playback?.let { block(it); ran = true } }
-        check(ran) { "The playback service has no controller" }
+        withController(block)
+    }
+
+    private fun <T> withController(block: (com.legitimateapps.dulcet.core.AndroidPlaybackController) -> T): T {
+        val deadline = SystemClock.elapsedRealtime() + CONTROLLER_TIMEOUT_MILLIS
+        while (true) {
+            var present = false
+            var result: T? = null
+            instrumentation.runOnMainSync {
+                val controller = service?.playback?.takeUnless { it.isClosed }
+                if (controller != null) {
+                    result = block(controller)
+                    present = true
+                }
+            }
+            @Suppress("UNCHECKED_CAST")
+            if (present) return result as T
+            check(SystemClock.elapsedRealtime() < deadline) {
+                val detail = service?.unavailableReason ?: "the service is not bound"
+                "The playback service did not open a controller within ${CONTROLLER_TIMEOUT_MILLIS / 1_000}s ($detail)"
+            }
+            Thread.sleep(100)
+        }
+    }
+
+    companion object {
+        private const val CONTROLLER_TIMEOUT_MILLIS = 20_000L
     }
 
     override fun close() {

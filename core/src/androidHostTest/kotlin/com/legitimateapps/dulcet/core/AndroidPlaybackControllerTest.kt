@@ -33,25 +33,59 @@ class AndroidPlaybackControllerTest {
     @Before fun dispatcher() { Dispatchers.setMain(UnconfinedTestDispatcher(mainScheduler)) }
     @After fun resetDispatcher() { Dispatchers.resetMain() }
 
-    @Test fun aFailedWriteHoldsLaterEditsUntilTheWholeChangeCanBeSaved() = kotlinx.coroutines.runBlocking {
-        val saved = mutableListOf<Int>()
-        var full = true
-        AndroidPlaybackStorage.submit {
-            check(!full)
-            saved += 1
+    private fun <T> runBounded(
+        timeoutMillis: Long = 10_000,
+        block: suspend kotlinx.coroutines.CoroutineScope.() -> T,
+    ): T = kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeout(timeoutMillis, block) }
+
+    /** Drains off-main storage without blocking Robolectric's main looper on a cancelling owner. */
+    private fun drainStorage(timeoutMillis: Long = 10_000): Boolean {
+        val done = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        val waiter = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            try { done.complete(AndroidPlaybackStorage.drain()) }
+            catch (failure: Throwable) { done.completeExceptionally(failure) }
         }
-        AndroidPlaybackStorage.submit { saved += 2 }
-        assertFalse(AndroidPlaybackStorage.drain())
-        assertTrue(saved.isEmpty())
-        full = false
-        assertTrue(AndroidPlaybackStorage.drain())
-        assertEquals(listOf(1, 2), saved)
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        try {
+            while (!done.isCompleted && System.nanoTime() < deadline) {
+                mainScheduler.runCurrent()
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            assertTrue(done.isCompleted, "AndroidPlaybackStorage.drain() did not finish within ${timeoutMillis}ms")
+            return done.getCompleted()
+        } finally {
+            waiter.cancel()
+        }
     }
 
-    @Test fun interruptionWhileClearingTheNextSongRestoresOnlyACompleteTransition() = kotlinx.coroutines.runBlocking {
+    @Test fun aFailedWriteHoldsLaterEditsUntilTheWholeChangeCanBeSaved() {
+        val saved = mutableListOf<Int>()
+        var full = true
+        try {
+            AndroidPlaybackStorage.submit {
+                check(!full)
+                saved += 1
+            }
+            AndroidPlaybackStorage.submit { saved += 2 }
+            assertFalse(drainStorage())
+            assertTrue(saved.isEmpty())
+            full = false
+            assertTrue(drainStorage())
+            assertEquals(listOf(1, 2), saved)
+        } finally {
+            full = false
+            drainStorage()
+        }
+    }
+
+    @Test fun interruptionWhileClearingTheNextSongRestoresOnlyACompleteTransition() {
         val context = RuntimeEnvironment.getApplication()
         val account = PlaybackEndpointAccount(OWNER, "https://example.org", "u", "p", false)
-        val storage = AndroidPlaybackStorage.read(context, account)
+        assertTrue(drainStorage())
+        val storage = runBounded {
+            kotlinx.coroutines.withContext(AndroidPlaybackStorage.dispatcher) { AndroidPlaybackStorage.read(context, account) }
+        }
         val db = storage.store.database
         val second = ProviderItemId(OWNER, "second")
         val saved = PersistentResumePositionStore(db)
@@ -61,7 +95,7 @@ class AndroidPlaybackControllerTest {
             PlaybackQueueItem(ProviderItemId(OWNER, it), 900.seconds)
         }, QueueSourceContext(QueueSourceKind.Search, null, "Search"), 0, false))
         storage.commit()
-        storage.awaitCommit()
+        runBounded { storage.awaitCommit() }
         saved.save(second, 720.seconds)
         storage.store.driver.execute(null, "CREATE TRIGGER interrupt BEFORE DELETE ON resume_position " +
             "BEGIN SELECT RAISE(ABORT, 'interrupted'); END", 0)
@@ -69,19 +103,21 @@ class AndroidPlaybackControllerTest {
             val next = queue.next()
             next.effects.filterIsInstance<PlaybackCoreEffect.ClearResumePosition>().forEach { storage.resumes.clear(it.itemId) }
             storage.commit()
-            assertFalse(AndroidPlaybackStorage.drain())
+            assertFalse(drainStorage())
             assertEquals(0, PersistentQueueStore(db).loadActive()?.currentIndex)
             assertEquals(720.seconds, saved.restore(second))
         } finally {
             storage.store.driver.execute(null, "DROP TRIGGER interrupt", 0)
             storage.close()
-            assertTrue(AndroidPlaybackStorage.drain())
+            assertTrue(drainStorage())
         }
-        AndroidPlaybackStorage.read(context, account).use { reopened ->
+        runBounded {
+            kotlinx.coroutines.withContext(AndroidPlaybackStorage.dispatcher) { AndroidPlaybackStorage.read(context, account) }
+        }.use { reopened ->
             assertEquals(1, reopened.queues.loadActive()?.currentIndex)
             assertNull(reopened.resumes.restore(second))
         }
-        assertTrue(AndroidPlaybackStorage.drain())
+        assertTrue(drainStorage())
     }
 
     @Test fun aPlayChosenDuringIdentityValidationResumesOnlyWhenTheSameServerIsVerified() {
@@ -1180,7 +1216,7 @@ class AndroidPlaybackControllerTest {
         for (how in listOf("next", "previous", "jump")) {
             var pending: Continuation<AuthenticatedEndpointResponse>? = null
             Fixture(loadSong = { id ->
-                if (id == "n1") suspendCoroutine<AuthenticatedEndpointResponse> { pending = it } else song(id)
+                if (id == "n1") kotlinx.coroutines.suspendCancellableCoroutine<AuthenticatedEndpointResponse> { pending = it } else song(id)
             }).use { f ->
                 f.controller.playQueue(album("t1", "t2", "t3"), 1, AndroidQueueSource.Album, "Album", "album-id")
                 val ids = f.controller.state.value.queue.associate { it.track.rawId to it.queueEntryId }
@@ -1215,7 +1251,7 @@ class AndroidPlaybackControllerTest {
     @Test fun aDropCountsEveryHeldTrackAndAnEmptyDropSaysNothing() {
         val pending = mutableMapOf<String, Continuation<AuthenticatedEndpointResponse>>()
         Fixture(loadSong = { id ->
-            if (id == "n1" || id == "m1") suspendCoroutine<AuthenticatedEndpointResponse> { pending[id] = it } else song(id)
+            if (id == "n1" || id == "m1") kotlinx.coroutines.suspendCancellableCoroutine<AuthenticatedEndpointResponse> { pending[id] = it } else song(id)
         }).use { f ->
             f.controller.playQueue(album("t1", "t2"), 0, AndroidQueueSource.Album, "Album", "album-id")
             f.controller.playQueue(album("n1", "n2"), 0, AndroidQueueSource.Album, "New", "new-album")

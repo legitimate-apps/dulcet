@@ -27,7 +27,9 @@ class AndroidEmulatorLibraryDepthProofTest {
                 it.setTurnScreenOn(true)
                 it.setShowWhenLocked(true)
             }
+            compose.waitUntil(30_000) { compose.onAllNodesWithTag("library.open").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("library.open").performClick()
+            compose.waitUntil(30_000) { compose.onAllNodesWithTag("library.view.downloaded").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("library.view.downloaded").performScrollTo().performClick()
             compose.waitUntil(60_000) { compose.onAllNodesWithTag("library.downloaded.track.0").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithTag("library.downloaded.track.0").assertTextContains(DisposableServerProbe.CANARY_TITLE)

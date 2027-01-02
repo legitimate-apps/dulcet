@@ -34,11 +34,17 @@ class AndroidTvOfflineLibraryProofTest {
             },
             turnAutomaticOffInSettings = {
                 fun remoteClick(tag: String) {
+                    await("TV control $tag") {
+                        compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
+                    }
                     compose.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.RequestFocus)
                     compose.waitForIdle()
                     InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
                 }
                 remoteClick("tv.account.open")
+                await("TV Account page") {
+                    compose.onAllNodes(hasTestTag("account.surface")).fetchSemanticsNodes().isNotEmpty()
+                }
                 // Downloads & storage is its own page, opened from its Account row.
                 compose.onNodeWithTag("account.surface").performScrollToNode(hasTestTag("account.storage"))
                 remoteClick("account.storage")

@@ -86,6 +86,7 @@ class ListenNowEmulatorProofTest {
         }
     }
     private fun activate(tag: String) {
+        await(tag)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         if (isTelevision()) {
             // TV Material controls activate through the centre key, as the shipped remote does.
