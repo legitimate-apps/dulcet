@@ -170,6 +170,7 @@ struct DulcetStreamingServicesPage: View {
 struct DulcetStreamingServiceIcon: View {
     let service: String
     var kind: DulcetStreamingKind?
+    var isLarge = false
     @Environment(DulcetPresentationStore.self) private var store
     @State private var symbol: Image?
     @State private var requested: DulcetArtworkReference?
@@ -182,6 +183,8 @@ struct DulcetStreamingServiceIcon: View {
     var body: some View {
 #if os(tvOS)
         let size = DulcetMetrics.rowArtworkSize
+#else
+        let size = isLarge ? size * 2 : size
 #endif
         RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
             .fill(color)
@@ -293,8 +296,13 @@ private struct DulcetStreamingStepSheet: View {
 
     private var page: some View {
         VStack(spacing: DulcetSpacing.lg) {
+            if let service = services.step?.service {
+                DulcetStreamingServiceIcon(service: service, kind: services.kinds[service], isLarge: true)
+            }
             if let code = services.step?.code {
                 Text(code).font(.largeTitle.monospaced().weight(.semibold)).dulcetSelectableText()
+            } else if let title = services.step?.title {
+                Text(title).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
             }
             if let text = services.step?.text {
                 Text(text).multilineTextAlignment(.center).dulcetForeground(.secondaryTextOnWindow)
