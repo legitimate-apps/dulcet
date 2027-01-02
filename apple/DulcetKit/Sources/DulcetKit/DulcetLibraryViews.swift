@@ -1998,6 +1998,15 @@ struct DulcetAlbumDetailView: View {
         .background(Color.dulcetWindow)
         .dulcetForeground(.primaryTextOnWindow)
         .dulcetDetailNavigationTitle(album.title, visible: titleAboveViewport, showsArtworkUnderBar: true)
+#if !os(tvOS)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                DulcetPageMoreMenu(identifier: "dulcet.album.more") { DulcetShareMenuItem(album: album) }
+                    .dulcetSongShareHost()
+                    .dulcetToolbarMenuTint()
+            }
+        }
+#endif
 #if os(iOS)
         .toolbarTitleDisplayMode(.inline)
 #endif
@@ -2498,7 +2507,7 @@ struct DulcetTrackMenuItems: View {
         Section {
             libraryItem
             downloadItem
-            DulcetShareSongMenuItem(track: track)
+            DulcetShareMenuItem(link: DulcetSongLink(track), artwork: track.artwork)
             listenTogetherItem
         }
         Section {
@@ -2513,7 +2522,7 @@ struct DulcetTrackMenuItems: View {
         ControlGroup {
             downloadItem
             favouriteItem(short: true)
-            DulcetShareSongMenuItem(track: track, short: true)
+            DulcetShareMenuItem(link: DulcetSongLink(track), artwork: track.artwork, short: true)
         }
         Section { queueItems }
         Section { places }
@@ -2549,7 +2558,7 @@ struct DulcetTrackMenuItems: View {
             libraryItem
             downloadItem
 #if os(macOS)
-            DulcetShareSongMenuItem(track: track)
+            DulcetShareMenuItem(link: DulcetSongLink(track), artwork: track.artwork)
 #endif
             listenTogetherItem
         }
@@ -2585,6 +2594,7 @@ private struct DulcetAlbumContextMenu: ViewModifier {
                 .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius, style: .continuous))
 #endif
                 .contextMenu { menuItems }
+                .dulcetSongShareHost()
         } else {
             content
         }
@@ -2607,6 +2617,9 @@ private struct DulcetAlbumContextMenu: ViewModifier {
         playbackMenuItems
 #endif
         Section {
+#if !os(tvOS)
+            DulcetShareMenuItem(album: album)
+#endif
             DulcetGoToArtistMenuItems(
                 credits: album.credits.filter { $0.role == .albumArtist }
             )

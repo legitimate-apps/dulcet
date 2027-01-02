@@ -364,6 +364,7 @@ private struct DulcetMacSidebarLabel: View {
             }
             .help(entry.title)
             .contextMenu { DulcetMacSidebarItemMenu(item: item) }
+            .dulcetSongShareHost()
         } else if let list = entry.list {
             HStack(spacing: 0) {
                 row

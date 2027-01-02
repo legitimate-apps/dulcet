@@ -767,6 +767,7 @@ internal fun AlbumScreen(
                             onClick = { open = false; actions.addToPlaylist(PlaylistAddition.Album(album.rawId, album.title,
                                 shown.items.filterIsInstance<AndroidLibraryItem.Track>().map { it.rawId })) }, modifier = Modifier.testTag("album.addToPlaylist"))
                     }
+                    ShareSongItem("album", album.collectionToShare(songCount), album.artworkKey) { open = false }
                     HorizontalDivider()
                     val albumTracks = shown.items.filterIsInstance<AndroidLibraryItem.Track>()
                     val state = AlbumDownloads.of(albumTracks, downloads)
@@ -1316,12 +1317,13 @@ internal fun AlbumCard(
         listOfNotNull(album.artistName.takeUnless { omitArtist }, displayReleaseYear(album.year, album.originalReleaseDate))
             .metadataLine().takeIf { it.isNotBlank() }
     }
+    val share = item.collectionToShare()
     AlbumCardVisual(
         title = title,
         subtitle = subtitle,
         modifier = modifier,
         artwork = { Artwork(account, artwork, title, null, Modifier.fillMaxWidth().aspectRatio(1f), artworkEntity) },
-        menuItems = if (library == null && favourite == null) null else ({ closeMenu: () -> Unit ->
+        menuItems = if (library == null && favourite == null && share == null) null else ({ closeMenu: () -> Unit ->
             favourite?.let {
                 PhoneMenuItem(
                     text = { Text(stringResource(if (it.favourite) R.string.library_favorite_remove else R.string.library_favorite_add)) },
@@ -1338,6 +1340,7 @@ internal fun AlbumCard(
                     modifier = Modifier.testTag(membership.tag + ".library"),
                 )
             }
+            ShareSongItem("library.card", share, artwork, closeMenu)
         }),
         moreTag = favourite?.let { it.tag + ".menu" },
         corner = library?.takeIf { it.onCover }?.let { { CoverMembershipButton(it) } },

@@ -98,6 +98,7 @@ struct DulcetMacListAndPage<Row: View, Page: View>: View {
                 ForEach(found) { item in
                     row(item) { chosen = item.id }
                         .contextMenu { DulcetReaderItemMenuItems(item: item) }
+                        .dulcetSongShareHost()
                 }
             }
             .listStyle(.inset)

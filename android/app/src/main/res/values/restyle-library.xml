@@ -62,6 +62,11 @@
     <string name="song_link_looking">Looking for This Song</string>
     <string name="song_link_missing">This song isn’t in your music</string>
     <string name="song_link_looks_again">Dulcet will look for this song when it’s back.</string>
+    <string name="collection_link_looking">Looking in your music</string>
+    <string name="album_link_missing">This album isn’t in your music</string>
+    <string name="playlist_link_missing">This playlist isn’t available</string>
+    <string name="share_album">Share album</string>
+    <string name="share_playlist">Share playlist</string>
     <string name="share_song">Share Song</string>
     <string name="song_share_title">%1$s by %2$s</string>
     <string name="library_go_to_album">Go to album</string>

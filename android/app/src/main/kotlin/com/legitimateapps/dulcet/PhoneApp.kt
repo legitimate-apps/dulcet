@@ -306,11 +306,11 @@ internal fun PhoneApp(
     var sharedAlbum by rememberSaveable { mutableStateOf<String?>(null) }
     var sharedTrack by rememberSaveable { mutableStateOf<String?>(null) }
     joining?.song?.let { song ->
-        OpenSongLink(song, account, dependencies, library, close = { joining.song = null }) { album, track ->
+        OpenSongLink(song, account, dependencies, library, actions, close = { joining.song = null }) { page, track ->
             joining.song = null
-            sharedAlbum = "album:$album"
+            sharedAlbum = page
             sharedTrack = track
-            goTo("album:$album")
+            goTo(page)
         }
     }
     LaunchedEffect(routes.lastOrNull(), joining?.song) {
@@ -403,6 +403,7 @@ internal fun PhoneApp(
         CompositionLocalProvider(LocalCanDownload provides rememberCanDownload(account.providerInstanceId),
             LocalOpenAccount provides { routes += "account" }, LocalPlaylistEditing provides { playlistEditing = it },
             LocalCreateStation provides createStation,
+            LocalShareCount provides rememberShareCount(library),
             LocalDiscoverItem provides openDiscoverItem,
             LocalPlayingPage provides playingPage(playbackState, playback)) {
         when {

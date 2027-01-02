@@ -4,6 +4,7 @@ import com.legitimateapps.dulcet.library.canBeQueued
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -319,12 +320,27 @@ private fun PlaylistRow(account: SearchAccount, playlist: AndroidLibraryItem.Pla
         // Ownership and pending never repeat each other: a local playlist's line already says it is not on the server.
         resources.playlistOwnerLine(playlist, everyMaker = ofServer) ?: resources.playlistPendingLine(playlist),
     ).metadataLine()
+    val share = playlist.collectionToShare()
+    var menu by remember(playlist.rawId) { mutableStateOf(false) }
     ListItem(
         headlineContent = { Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = details.takeIf { it.isNotEmpty() }?.let { { MetadataText(it, maxLines = 2, overflow = TextOverflow.Ellipsis) } },
         leadingContent = { Artwork(account, playlist.artworkKey, playlist.name, DulcetSizes.rowArt, entity = ArtworkEntity.Playlist) },
-        trailingContent = if (playlist.keepable && myLibrary != null) ({ KeepPlaylistButton(playlist, myLibrary) }) else null,
-        modifier = modifier.clickable(onClick = onClick),
+        trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (playlist.keepable && myLibrary != null) KeepPlaylistButton(playlist, myLibrary)
+                if (share != null) Box {
+                    IconButton(onClick = { menu = true }) {
+                        Icon(DulcetIcons.MoreVert, stringResource(R.string.playlist_track_menu))
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        ShareSongItem("playlist.row", share, playlist.artworkKey) { menu = false }
+                    }
+                }
+            }
+        },
+        modifier = if (share == null) modifier.clickable(onClick = onClick)
+            else modifier.combinedClickable(onClick = onClick, onLongClick = { menu = true }),
     )
 }
 
@@ -452,6 +468,7 @@ internal fun PlaylistScreen(
                                 leadingIcon = { Icon(DulcetIcons.Download, null) },
                                 onClick = { menu = false; requests.downloadPlaylistNow(rawId) },
                                 modifier = Modifier.testTag("playlist.downloadNow"))
+                            ShareSongItem("playlist", playlist.collectionToShare(songCount), playlist.artworkKey) { menu = false }
                             if (playlist.mayRename) PhoneMenuItem(text = { Text(stringResource(R.string.playlist_rename)) },
                                 leadingIcon = { Icon(DulcetIcons.Edit, null) },
                                 onClick = { menu = false; renaming = true }, modifier = Modifier.testTag("playlist.rename"))

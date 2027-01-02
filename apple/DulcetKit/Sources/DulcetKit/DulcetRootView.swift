@@ -1442,6 +1442,7 @@ private struct DulcetCompactShell: View {
         .contextMenu {
             if let item = entry.item { DulcetMacSidebarItemMenu(item: item).environment(store) }
         }
+        .dulcetSongShareHost()
     }
 
     private func sidebarSelection(in sidebar: DulcetMacSidebarContent) -> Binding<DulcetMacSidebarEntry.ID> {

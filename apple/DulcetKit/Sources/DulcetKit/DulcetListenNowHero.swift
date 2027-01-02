@@ -177,6 +177,7 @@ private struct DulcetListenNowPickCard: View {
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: DulcetListenNowHeroMetrics.cornerRadius, style: .continuous))
 #endif
             .contextMenu { menuItems }
+            .dulcetSongShareHost()
             .dulcetZoomSource(zoomID, in: zoom)
         }
 #endif
