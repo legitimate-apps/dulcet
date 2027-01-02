@@ -2931,7 +2931,7 @@ struct DulcetReaderAlbumGridView: View {
                 title: title,
                 keepsTVNavigationBar: keepsTVNavigationBar,
                 windowModel: model,
-                order: category.map { store.listOrder($0) },
+                order: category.map { store.listOrder($0, shown: model.window?.listOrder) },
                 catalogIndexModel: DulcetCatalogIndex.isAvailable(for: query, albumsSort: model.window?.listOrder ?? "title") ? model : nil,
                 tvControls: tvControls(model)
             ) { width in
@@ -2954,6 +2954,7 @@ struct DulcetReaderAlbumGridView: View {
 #endif
                 DulcetReaderListBody(model: model) { _ in
                     DulcetReaderGrid(model: model, width: width, tileSubtitle: DulcetListOrder.albumLine(model.window?.listOrder), showsLibraryQuickActions: true)
+                        .dulcetAwaitingOrder(store.awaitsOrder(category, model))
                 }
             }
 #if os(macOS)
