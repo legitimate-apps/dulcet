@@ -678,6 +678,12 @@ internal class ListWindow(
     /** Positions of the last publication's items, parallel to [published]. */
     private var publishedPositions: List<Int> = emptyList()
 
+    /**
+     * Set while this device's own rows stand in for a list read from the server: where that list has each of them. A
+     * row's number here is no place there, and a list read on at one came back somewhere else.
+     */
+    private var storedPlaces: Lazy<Map<String, Int>>? = null
+
     /** Bumped by every rebase; a page read from an older generation is discarded on arrival. */
     private var generation = 0
 
@@ -1696,9 +1702,14 @@ internal class ListWindow(
         if (closed || publishedPositions.isEmpty() || shownMeanwhile != null) return
         val from = firstIndex.coerceIn(0, publishedPositions.lastIndex)
         val to = lastIndex.coerceIn(from, publishedPositions.lastIndex)
-        val visiblePositions = publishedPositions.subList(from, to + 1)
-        viewport = visiblePositions.min()..visiblePositions.max()
         viewportFirstRawId = published.getOrNull(from)?.rawId
+        val stored = storedPlaces?.value
+        if (stored == null) {
+            val visiblePositions = publishedPositions.subList(from, to + 1)
+            viewport = visiblePositions.min()..visiblePositions.max()
+        } else {
+            stored[viewportFirstRawId]?.let { viewport = it..it + (to - from) }
+        }
         viewportSerial += 1
         // Whoever scrolls on no longer waits for the letter.
         if (owedLetter?.let { it.second != viewportFirstRawId } == true) owedLetter = null
@@ -2050,7 +2061,15 @@ internal class ListWindow(
     }
 
     private fun listSnapshot(): LibraryPublication {
-        if (offlineView && (query == LibraryQuery.AllAlbums || query is LibraryQuery.Songs)) return localViewOrEmpty()
+        storedPlaces = null
+        if (offlineView && (query == LibraryQuery.AllAlbums || query is LibraryQuery.Songs)) {
+            return localViewOrEmpty().also {
+                val key = spec.listKey
+                if (cache.listState(key) != null) {
+                    storedPlaces = lazy { cache.listMembers(key).associate { row -> row.member.rawId to row.position } }
+                }
+            }
+        }
         val restored = query == WholeAlbumList.QUERY && (!reader.online || reader.serverUnreachable) && reader.wholeAlbums.restorePage()
         // A page read before that no longer fits what the list holds now.
         if (restored) generation += 1

@@ -621,10 +621,15 @@ internal class BoundSeenCache internal constructor(
 
     internal fun depthValue(category: String, rawId: String): String? =
         depthQueries.selectEntry(serverId, category, rawId).executeAsOneOrNull()
-    internal fun localTracks(): List<CachedTrack> = depthQueries.localTracks(serverId).executeAsList()
-        .mapNotNull { track(it) }
-        .sortedWith(compareBy<CachedTrack> { catalogSortKey(it.record?.title.orEmpty(), stripArticles = false) }.thenBy { it.rawId })
-
+    /** Two reads for all of them: with one for each song, a list without its server asked 90,000 times for 45,000 songs. */
+    internal fun localTracks(): List<CachedTrack> {
+        val credits = queries.selectTrackCredits(serverId).executeAsList().groupBy(
+            keySelector = { it.owner_raw_id },
+            valueTransform = { CacheCredit(creditRoleFromCacheWireName(it.role), it.name, it.artist_raw_id) },
+        )
+        return queries.selectSeenTracks(serverId).executeAsList().map { it.toCached(credits[it.raw_id].orEmpty()) }
+            .sortedWith(compareBy<CachedTrack> { catalogSortKey(it.record?.title.orEmpty(), stripArticles = false) }.thenBy { it.rawId })
+    }
 
     /**
      * Told the `dulcetInLibrary` flag of every artist, album and track a live response writes, with

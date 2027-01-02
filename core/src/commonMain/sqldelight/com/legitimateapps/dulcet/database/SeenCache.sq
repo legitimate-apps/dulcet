@@ -388,6 +388,10 @@ WHERE server_id = ? AND raw_id = ?;
 selectTrack:
 SELECT * FROM cache_track WHERE server_id = ? AND raw_id = ?;
 
+-- Every song seen, for a list shown without its server.
+selectSeenTracks:
+SELECT * FROM cache_track WHERE server_id = ? AND metadata_missing = 0 AND gone = 0;
+
 -- Every song with a file on this device that the cache can name, for AutoPlay without a server (§14.8).
 selectSongsOnDevice:
 SELECT raw_id, title, artist_name, artist_raw_id, album_title, album_raw_id, duration_milliseconds, artwork_key, genre
@@ -550,6 +554,11 @@ selectCredits:
 SELECT role, name, artist_raw_id FROM cache_credit
 WHERE server_id = ? AND owner_kind = ? AND owner_raw_id = ?
 ORDER BY role, ordinal;
+
+selectTrackCredits:
+SELECT owner_raw_id, role, name, artist_raw_id FROM cache_credit
+WHERE server_id = ? AND owner_kind = 'track'
+ORDER BY owner_raw_id, role, ordinal;
 
 selectCreditsForSearch:
 SELECT owner_raw_id, role, name, artist_raw_id FROM cache_credit
