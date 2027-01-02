@@ -188,7 +188,7 @@ internal class OfflineLibraryProjection(private val database: DulcetDatabase) {
             if (!known) { complete = false; missing += id }
             val cached = database.seenCacheQueries.selectListMembers(serverId, playlistDetailListKey(id)).executeAsList()
                 .filter { it.item_kind == "track" }.map { it.raw_id }
-            val songs = create?.songs ?: edit?.target ?: (cached + edit?.suffix.orEmpty().drop(edit?.appended ?: 0))
+            val songs = create?.songs ?: edit?.target ?: (cached + edit?.suffix.orEmpty())
             val rank = maxOf(create?.wallClock ?: edit?.wallClock ?: header?.fetched_at_wall ?: 0, downloadedAt[id] ?: 0)
             songs.forEach { tracks[it] = maxOf(tracks[it] ?: Long.MIN_VALUE, rank) }
         }

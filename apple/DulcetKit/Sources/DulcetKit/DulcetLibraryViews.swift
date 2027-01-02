@@ -939,7 +939,6 @@ struct DulcetTrackRow<Trailing: View>: View {
     private var extraMenuActions = AnyView(EmptyView())
     private var allowsTrackDrag = true
     private var onUnavailable: (() -> Void)?
-    private var offersAlbum: Bool?
     private var activationIdentifier: String?
     private var selection: DulcetTrackRowSelection?
     private var moreIdentifier = "dulcet.track.more"
@@ -1006,12 +1005,6 @@ struct DulcetTrackRow<Trailing: View>: View {
     func onUnavailableTap(_ action: @escaping () -> Void) -> Self {
         var row = self
         row.onUnavailable = action
-        return row
-    }
-
-    func offeringAlbum(_ offers: Bool) -> Self {
-        var row = self
-        row.offersAlbum = offers
         return row
     }
 

@@ -1935,7 +1935,6 @@ struct DulcetReaderTrackRow: View {
         .showingDuration(showsDuration)
         .libraryQuickAction(showsLibraryQuickAction ? item.favouriteTarget : nil, onlyAdds: libraryQuickActionOnlyAdds)
         .showingAdder(showsAdder, item.addedBy)
-        .offeringAlbum(offersAlbum)
 #if os(macOS)
         return row.inMacList(macList)
 #else

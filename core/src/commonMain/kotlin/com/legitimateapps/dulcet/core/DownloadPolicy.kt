@@ -731,7 +731,7 @@ internal class DownloadPolicyEngine(
             val edit = pending.filterIsInstance<PendingPlaylistRow.Entries>().firstOrNull { it.playlistId == playlistId }
             val cached = database.seenCacheQueries.selectListMembers(serverId, playlistDetailListKey(playlistId)).executeAsList()
                 .filter { it.item_kind == "track" }.map { it.raw_id }
-            val songs = create?.songs ?: edit?.target ?: (cached + edit?.suffix.orEmpty().drop(edit?.appended ?: 0))
+            val songs = create?.songs ?: edit?.target ?: (cached + edit?.suffix.orEmpty())
             tracks.addAll(songs)
         }
         return tracks
