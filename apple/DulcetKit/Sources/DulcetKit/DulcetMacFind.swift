@@ -252,7 +252,7 @@ private struct DulcetMacRowsOnTheirWay: View {
 
 /// Albums on the Mac: the grid, and in the toolbar the field that finds in it.
 struct DulcetMacAlbumsPage: View {
-    let type: DulcetAlbumListType
+    var query = DulcetLibraryQuery.allAlbums
     let title: String
     /// The list the Sort menu orders; nil for one with an order of its own.
     var category: String? = "albums"
@@ -264,7 +264,7 @@ struct DulcetMacAlbumsPage: View {
         // The albums stay under what is found: a page opened on another lost the keyboard from its field when they
         // went (OBSERVED on macOS 27), and they are where they were once the field is empty again.
         ZStack {
-            DulcetReaderAlbumGridView(type: type, title: title, category: category).id(type)
+            DulcetReaderAlbumGridView(query: query, title: title, category: category)
                 .opacity(finds ? 0 : 1)
                 .allowsHitTesting(!finds)
                 .accessibilityHidden(finds)

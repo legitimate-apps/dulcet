@@ -112,7 +112,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
         let server = [
             action("Shuffle", symbol: "shuffle") { [weak self] in try await self?.startPlaying { try await $0.shuffleServerLibrary() } },
             folder("Artists", symbol: "music.mic", query: .artists),
-            folder("Albums", symbol: "square.stack", query: .albums(.alphabeticalByName)),
+            folder("Albums", symbol: "square.stack", query: .allAlbums),
             folder("Songs", symbol: "music.note", query: .songs),
             folder("Genres", symbol: "guitars", query: .genres),
             folder("Recently Added", symbol: "sparkles", query: .albums(.newest))
@@ -122,7 +122,7 @@ final class DulcetCarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneD
             CPListSection(items: [
                 action("Shuffle", symbol: "shuffle") { [weak self] in try await self?.startPlaying { try await $0.shuffleLibrary() } },
                 folder("Artists", symbol: "music.mic", query: .artists, local: \.artists),
-                folder("Albums", symbol: "square.stack", query: .albums(.alphabeticalByName), local: \.albums),
+                folder("Albums", symbol: "square.stack", query: .allAlbums, local: \.albums),
                 folder("Songs", symbol: "music.note", query: .songs, local: \.songs)
             ] + kept, header: "My Library", sectionIndexTitle: nil),
             CPListSection(items: server, header: "Server Library", sectionIndexTitle: nil)

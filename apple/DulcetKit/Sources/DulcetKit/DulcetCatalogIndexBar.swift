@@ -19,18 +19,21 @@ public enum DulcetCatalogIndex {
         return letters[index]
     }
 
-    /// Whether an A-Z scrubber applies to `query` under the current Songs and Artists sorts. For
-    /// Songs, `songsSort` is the order the rows are in, which is not always the one chosen.
+    /// Whether an A-Z scrubber applies to `query` under the current sorts. For Songs and Albums they are
+    /// the order the rows are in, which is not always the one chosen.
     public nonisolated static func isAvailable(
         for query: DulcetLibraryQuery,
         songsSort: String = "title",
-        artistsSort: String = "title"
+        artistsSort: String = "title",
+        albumsSort: String = "title"
     ) -> Bool {
         switch query {
         case .songs:
             return songsSort.lowercased() == "title"
         case .artists:
             return artistsSort.lowercased() == "title"
+        case .allAlbums:
+            return ["title", "artist"].contains(albumsSort)
         case let .albums(type):
             return type == .alphabeticalByName || type == .alphabeticalByArtist
         default:

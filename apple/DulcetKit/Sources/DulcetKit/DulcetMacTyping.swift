@@ -124,7 +124,7 @@ struct DulcetMacAlbumTyping: ViewModifier {
     @State private var names = DulcetMacAlbumNames()
 
     func body(content: Content) -> some View {
-        if DulcetCatalogIndex.isAvailable(for: model.query) {
+        if DulcetCatalogIndex.isAvailable(for: model.query, albumsSort: model.window?.listOrder ?? "title") {
             content
                 .dulcetMacTyping { names.type($0, in: model) }
                 .onChange(of: model.window) { _, _ in names.windowChanged(in: model) }

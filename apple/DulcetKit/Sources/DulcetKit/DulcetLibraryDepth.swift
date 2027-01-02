@@ -171,214 +171,47 @@ struct DulcetPinnedLibraryItems: View {
     }
 }
 
+#if os(tvOS)
+/// Every library list sorts and filters the same way on Apple TV: a pill in the page naming what
+/// is chosen, opening its choices. Horizontal presses on a segmented control would change the
+/// sort on the way past it.
 struct DulcetLibraryCategoryControls: View {
     @Environment(DulcetPresentationStore.self) private var store
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let category: String
-    var albumSort = false
-    var offersArtist = true
-    var menuPresentation = false
-    /// Without the filter, a menu holds the orders themselves.
+    var offered: [String]? = nil
     var offersFilter = true
-    /// Songs: the order its rows are in. Where no other can be had, it is the only choice.
-    var songsOrder: DulcetSongsOrder? = nil
-
-    private var fixedOrder: String? { songsOrder?.choosable == false ? songsOrder?.shown : nil }
+    /// Songs on a server that can't put this many in order.
+    var isFixed = false
 
     var body: some View {
-        if let session = store.librarySession {
-            let sort = Binding(get: { fixedOrder ?? session.libraryDepth.sorts[category] ?? "title" },
-                               set: { if fixedOrder == nil { session.setLibraryCategory(category, sort: $0) } })
-            let filter = Binding(get: { session.libraryDepth.filters[category] ?? "all" },
-                                 set: { session.setLibraryCategory(category, filter: $0) })
-#if os(tvOS)
-            tvControls(sort: sort, filter: filter)
-#else
-            if menuPresentation, !offersFilter {
-                sortChoices(sort).pickerStyle(.inline).labelsHidden()
-            } else if menuPresentation {
-                // The menu already says what it holds; an inline picker's own label would repeat
-                // it as a header inside (Music's Sort menu has none).
+        HStack(spacing: DulcetSpacing.sm) {
+            if !isFixed {
+                let order = DulcetListOrderChoices.title(of: category, in: store)
                 Menu {
-                    sortChoices(sort).pickerStyle(.inline).labelsHidden()
-                } label: { Text(DulcetStrings.readerSortBy) }
-                .accessibilityIdentifier("dulcet.library.\(category).sort")
-                .accessibilityValue(sortTitle(sort.wrappedValue))
-                Menu {
-                    filterChoices(filter).pickerStyle(.inline).labelsHidden()
-                } label: { Text(DulcetStrings.libraryFilter) }
-                .accessibilityIdentifier("dulcet.library.\(category).filter")
-            } else {
-                VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        // Stacked, each control at its own width: side by side, a flexible filter
-                        // squeezed the sort button until "Title" broke as "Ti-tle" and ran into
-                        // the row below (round 11 XXXL Artists and Playlists).
-                        VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
-                            sortPicker(sort).fixedSize()
-                            if category.hasSuffix("playlists") {
-                                categoryFilter(filter)
-                            } else {
-                                categoryFilter(filter).fixedSize()
-                            }
-                        }
-                        .padding(.bottom, DulcetSpacing.xs)
-                    } else {
-                        ViewThatFits(in: .horizontal) {
-                            HStack { sortPicker(sort); categoryFilter(filter) }
-                            VStack(alignment: .leading) { sortPicker(sort); categoryFilter(filter) }
-                        }
-                    }
-                }
-#if os(iOS)
-                // Inside a `List` cell a menu picker draws as a settings row, its label ("Sort
-                // By") at the leading edge and the value at the trailing one. Outside one it shows
-                // only the value; hidden labels keep that in both, and stay the accessibility label.
-                .labelsHidden()
-#endif
-            }
-#endif
-        }
-    }
-
-#if os(tvOS)
-    /// Every library list sorts and filters the same way on Apple TV: a pill in the page naming what
-    /// is chosen, opening its choices. Horizontal presses on a segmented control would change the
-    /// sort on the way past it.
-    @ViewBuilder
-    private func tvControls(sort: Binding<String>, filter: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: DulcetSpacing.xs) {
-            HStack(spacing: DulcetSpacing.sm) {
-                Menu {
-                    sortChoices(sort).pickerStyle(.inline).labelsHidden()
-                } label: { Label(sortTitle(sort.wrappedValue), systemImage: "arrow.up.arrow.down") }
+                    DulcetListOrderChoices(category: category, offered: offered)
+                } label: { Label(order, systemImage: "arrow.up.arrow.down") }
                 .menuStyle(.button)
                 .buttonStyle(DulcetTVActionButtonStyle())
                 .accessibilityLabel(DulcetStrings.readerSortBy)
-                .accessibilityValue(sortTitle(sort.wrappedValue))
+                .accessibilityValue(order)
                 .accessibilityIdentifier("dulcet.library.\(category).sort")
-                if offersFilter {
-                    Menu {
-                        filterChoices(filter).pickerStyle(.inline).labelsHidden()
-                    } label: { Label(filterTitle(filter.wrappedValue), systemImage: "line.3.horizontal.decrease") }
-                    .menuStyle(.button)
-                    .buttonStyle(DulcetTVActionButtonStyle())
-                    .accessibilityLabel(DulcetStrings.libraryFilter)
-                    .accessibilityValue(filterTitle(filter.wrappedValue))
-                    .accessibilityIdentifier("dulcet.library.\(category).filter")
-                }
+            }
+            if offersFilter {
+                let filter = DulcetPresentationStore.filterTitle(store.listFilter(category))
+                Menu {
+                    DulcetListFilterChoices(category: category)
+                } label: { Label(filter, systemImage: "line.3.horizontal.decrease") }
+                .menuStyle(.button)
+                .buttonStyle(DulcetTVActionButtonStyle())
+                .accessibilityLabel(DulcetStrings.libraryFilter)
+                .accessibilityValue(filter)
+                .accessibilityIdentifier("dulcet.library.\(category).filter")
             }
         }
         .focusSection()
     }
-
-    private func filterTitle(_ value: String) -> String {
-        switch value {
-        case "favorites": DulcetStrings.libraryFilterFavorites
-        case "downloaded": DulcetStrings.libraryDownloaded
-        default: DulcetStrings.libraryAll
-        }
-    }
-#endif
-
-    private func sortPicker(_ binding: Binding<String>) -> some View {
-        sortChoices(binding)
-            .accessibilityIdentifier("dulcet.library.\(category).sort")
-    }
-
-    @ViewBuilder
-    private func sortChoices(_ binding: Binding<String>) -> some View {
-        if let fixedOrder {
-            Picker(DulcetStrings.readerSortBy, selection: binding) { Text(sortTitle(fixedOrder)).tag(fixedOrder) }
-            // A row of its own: iOS 27 does not draw a section's title in this menu.
-            Text(DulcetStrings.librarySongsTooManyToSort)
-        } else {
-            allSortChoices(binding)
-        }
-    }
-
-    private func allSortChoices(_ binding: Binding<String>) -> some View {
-        Picker(DulcetStrings.readerSortBy, selection: binding) {
-            Text(titleChoiceLabel).tag("title")
-            if offersArtist {
-                Text(DulcetStrings.readerSortArtist).tag("artist")
-                if songsOrder?.byServer != true {
-                    Text(DulcetStrings.libraryReleaseDate).tag("releaseDate")
-                }
-                Text(DulcetStrings.readerSortMostPlayed).tag("mostPlayed")
-#if os(macOS)
-                // An order asked for from a heading of the table, so that the menu names it too.
-                if category == "songs", DulcetMacSongColumn.isOnlyInHeadings(binding.wrappedValue) {
-                    Text(sortTitle(binding.wrappedValue)).tag(binding.wrappedValue)
-                }
-#endif
-            } else {
-                Text(DulcetStrings.librarySortDescending).tag("titleDescending")
-            }
-            if albumSort || category.hasPrefix("myLibrary.") {
-                Text(DulcetStrings.readerSortRecentlyAdded).tag("recentlyAdded")
-            }
-        }
-    }
-
-    private func sortTitle(_ value: String) -> String {
-        switch value {
-        case "artist": DulcetStrings.readerSortArtist
-        case "releaseDate": DulcetStrings.libraryReleaseDate
-        case "mostPlayed": DulcetStrings.readerSortMostPlayed
-        case "titleDescending": DulcetStrings.librarySortDescending
-        case "recentlyAdded": DulcetStrings.readerSortRecentlyAdded
-        case "server": DulcetStrings.librarySongsServerOrder
-#if os(macOS)
-        case let heading where category == "songs" && DulcetMacSongColumn.descriptor(for: heading) != nil:
-            DulcetMacSongColumn.name(ofSort: heading)
-#endif
-        default: titleChoiceLabel
-        }
-    }
-
-    /// An artist or a playlist has a name, on the pill that shows the choice as well as in its menu.
-    private var titleChoiceLabel: String {
-#if os(tvOS)
-        offersArtist ? DulcetStrings.readerSortTitle : DulcetStrings.readerSortName
-#else
-        DulcetStrings.readerSortTitle
-#endif
-    }
-
-    @ViewBuilder
-    private func categoryFilter(_ binding: Binding<String>) -> some View {
-        if category.hasSuffix("playlists") {
-            // Marked as text, so that a name typed here -- "all", "favorites" -- is never a choice.
-            TextField(DulcetStrings.libraryFilter, text: Binding(
-                get: {
-                    let filter = binding.wrappedValue
-                    return filter == "all" ? "" : filter.hasPrefix("text:") ? String(filter.dropFirst(5)) : filter
-                },
-                set: { binding.wrappedValue = $0.isEmpty ? "all" : "text:" + $0 }))
-#if os(tvOS)
-                .dulcetTVFieldPlate()
-                .frame(maxWidth: 520)
-#else
-                .textFieldStyle(.roundedBorder)
-#endif
-                .accessibilityIdentifier("dulcet.library.\(category).filter")
-        } else { filterPicker(binding) }
-    }
-
-    private func filterPicker(_ binding: Binding<String>) -> some View {
-        filterChoices(binding)
-            .accessibilityIdentifier("dulcet.library.\(category).filter")
-    }
-
-    private func filterChoices(_ binding: Binding<String>) -> some View {
-        Picker(DulcetStrings.libraryFilter, selection: binding) {
-            Text(DulcetStrings.libraryAll).tag("all")
-            Text(DulcetStrings.libraryFilterFavorites).tag("favorites")
-            if store.downloadsEnabled && category != "downloaded" { Text(DulcetStrings.libraryDownloaded).tag("downloaded") }
-        }
-    }
 }
+#endif
 
 extension DulcetPresentationStore {
     /// The order and filter chosen for a category's page, as one value.
@@ -443,21 +276,23 @@ struct DulcetLibrarySongsPage: View {
 #if os(tvOS)
         AnyView(HStack(spacing: DulcetSpacing.sm) {
             shuffleAll(model).buttonStyle(DulcetTVActionButtonStyle())
-            if !downloaded { DulcetLibraryCategoryControls(category: "songs", songsOrder: model.window?.songsOrder) }
+            if !downloaded { DulcetLibraryCategoryControls(category: "songs", offered: model.window?.orders, isFixed: isFixed(model)) }
         })
 #else
         nil
 #endif
     }
 
-#if !os(tvOS)
+    private var category: String { downloaded ? "downloaded" : "songs" }
+
+    /// There are more songs than can be put in another order here, and the server has none.
+    private func isFixed(_ model: DulcetLibraryWindowModel) -> Bool { model.window?.songsOrder?.choosable == false }
+
+#if os(iOS)
+    private func songsMenu(_ model: DulcetLibraryWindowModel) -> some View { DulcetListFilterMenu(category: category) }
+#elseif os(macOS)
     private func songsMenu(_ model: DulcetLibraryWindowModel) -> some View {
-        Menu {
-            DulcetLibraryCategoryControls(category: downloaded ? "downloaded" : "songs", menuPresentation: true,
-                songsOrder: downloaded ? nil : model.window?.songsOrder)
-        } label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
-        .dulcetToolbarMenuTint()
-        .accessibilityIdentifier("dulcet.library.songs.sort")
+        DulcetMacListOrderMenu(category: category, offered: model.window?.orders, offersFilter: !downloaded, isFixed: isFixed(model))
     }
 #endif
 
@@ -480,6 +315,7 @@ struct DulcetLibrarySongsPage: View {
                         DulcetListPlayActions(identifier: "dulcet.songs") {
                             store.playSongs(from: model, sourceName: sourceName)
                         } shuffle: { shuffle(model) }
+                        if !isFixed(model) { DulcetListOrderBar(category: category, offered: model.window?.orders) }
                     }
 #elseif os(macOS)
                     shuffleAll(model).buttonStyle(.dulcetProminent)
@@ -500,7 +336,7 @@ struct DulcetLibrarySongsPage: View {
 #endif
             }
 #if !os(tvOS)
-            .dulcetPageBarItem(.sort) { songsMenu(model) }
+            .dulcetPageBarItem(.sort, isShown: !downloaded) { songsMenu(model) }
 #endif
     }
 
@@ -586,7 +422,11 @@ struct DulcetDownloadedPage: View {
                     .labelsHidden()
                     .accessibilityIdentifier("dulcet.downloaded.section")
                     if section == .songs {
-                        DulcetLibraryCategoryControls(category: "downloaded")
+#if os(tvOS)
+                        DulcetLibraryCategoryControls(category: "downloaded", offersFilter: false)
+#elseif os(iOS)
+                        DulcetListOrderBar(category: "downloaded", offered: songs.window?.orders)
+#endif
                     }
                 }
                 switch section {

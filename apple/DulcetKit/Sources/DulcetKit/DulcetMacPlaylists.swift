@@ -38,7 +38,7 @@ struct DulcetMacPlaylistsPage: View {
                     .help(DulcetStrings.playlistNew)
                     .accessibilityIdentifier("dulcet.playlists.new")
             }
-            .dulcetPageBarItem(.sort) { sortMenu.disabled(model.window?.items.isEmpty != false) }
+            .dulcetPageBarItem(.sort) { sortMenu(model.window?.orders).disabled(model.window?.items.isEmpty != false) }
             .dulcetPageBarItem(.more, isShown: folder != nil) { if let folder { DulcetPlaylistFolderMenu(folder: folder, window: model.window) } }
             .dulcetLeavesDeletedFolder(folder, in: model.window, store: store)
         }
@@ -49,12 +49,8 @@ struct DulcetMacPlaylistsPage: View {
         }
     }
 
-    private var sortMenu: some View {
-        Menu(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") {
-            DulcetLibraryCategoryControls(category: library.playlistsCategory, offersArtist: false, menuPresentation: true, offersFilter: false)
-        }
-        .dulcetToolbarMenuTint()
-        .accessibilityIdentifier("dulcet.library.\(library.playlistsCategory).sort")
+    private func sortMenu(_ offered: [String]?) -> some View {
+        DulcetMacListOrderMenu(category: library.playlistsCategory, offered: offered, offersFilter: false)
     }
 
     private var emptyState: DulcetReaderEmptyState {

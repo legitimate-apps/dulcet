@@ -1358,7 +1358,9 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
             },
             playlistFolders: publication.playlistFolders.map { tree in
                 DulcetPlaylistFolderTree(folders: tree.folders.map { .init(id: $0.id, name: $0.name, parent: $0.parent) }, places: tree.places)
-            }
+            },
+            listOrder: publication.listOrder,
+            orders: publication.orders
         )
     }
 

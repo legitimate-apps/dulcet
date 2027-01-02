@@ -2734,11 +2734,6 @@ extension DulcetAlbumListType {
         case .byYear: DulcetStrings.libraryReleaseDate
         }
     }
-
-    /// The orders the Albums sort picker offers.
-    static let sortChoices: [DulcetAlbumListType] = [
-        .alphabeticalByName, .alphabeticalByArtist, .byYear, .newest, .recent, .frequent, .highest, .random,
-    ]
 }
 
 /// The screen for one section, at the root of the Library stack.
@@ -2942,71 +2937,42 @@ struct DulcetReaderShelf: View {
 
 /// Albums, in the order the person chose.
 struct DulcetReaderAlbumsView: View {
-    @Environment(DulcetPresentationStore.self) private var store
-
-    private var sortRaw: Binding<String> {
-        Binding(get: { store.librarySession?.libraryDepth.sorts["albums"] ?? "title" },
-                set: { store.librarySession?.setLibraryCategory("albums", sort: $0) })
-    }
-
-    private var sort: DulcetAlbumListType {
-        switch sortRaw.wrappedValue {
-        case "artist": .alphabeticalByArtist
-        case "releaseDate": .byYear
-        case "recentlyAdded": .newest
-        case "mostPlayed": .frequent
-        default: .alphabeticalByName
-        }
-    }
-
-    private var title: String {
-#if os(tvOS)
-        DulcetStrings.readerAlbums
-#else
-        DulcetStrings.readerAlbums
-#endif
-    }
-
     var body: some View {
 #if os(macOS)
-        DulcetMacAlbumsPage(type: sort, title: title)
+        DulcetMacAlbumsPage(title: DulcetStrings.readerAlbums)
 #else
-        DulcetReaderAlbumGridView(type: sort, title: title, category: "albums")
-            .id(sort)
+        DulcetReaderAlbumGridView(query: .allAlbums, title: DulcetStrings.readerAlbums, category: "albums")
 #endif
     }
 }
 
-/// One album list as a grid, with a sort picker when `sort` is given.
+/// One album list as a grid, with its orders where it has a `category`.
 struct DulcetReaderAlbumGridView: View {
     @Environment(DulcetPresentationStore.self) private var store
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var showingSort = false
-    let type: DulcetAlbumListType
+    let query: DulcetLibraryQuery
     let title: String
-    var sort: Binding<String>?
     var category: String?
     /// The Albums section's root keeps Apple TV's navigation bar; a pushed "See All" hides it.
     var keepsTVNavigationBar = true
 
     /// On iPhone and iPad the artist alone, as in Music, and the year too where it is the order.
-    private var tileSubtitle: ((DulcetReaderItem) -> String?)? {
+    private func tileSubtitle(_ order: String?) -> ((DulcetReaderItem) -> String?)? {
 #if os(iOS)
-        type == .byYear ? nil : \.artistName
+        order?.hasPrefix("releaseDate") == true ? nil : \.artistName
 #else
         nil
 #endif
     }
 
     var body: some View {
-        DulcetReaderScreen(query: .albums(type), showsDestinationStatus: true) { model in
+        DulcetReaderScreen(query: query, showsDestinationStatus: true) { model in
             DulcetReaderPage(
                 title: title,
                 keepsTVNavigationBar: keepsTVNavigationBar,
                 windowModel: model,
                 order: category.map { store.listOrder($0) },
-                catalogIndexModel: DulcetCatalogIndex.isAvailable(for: .albums(type)) ? model : nil,
-                tvControls: tvControls
+                catalogIndexModel: DulcetCatalogIndex.isAvailable(for: query, albumsSort: model.window?.listOrder ?? "title") ? model : nil,
+                tvControls: tvControls(model)
             ) { width in
                 if let window = model.window, window.freshness == .loading,
                    window.order == .localView, window.hasContent {
@@ -3016,31 +2982,30 @@ struct DulcetReaderAlbumGridView: View {
                         .accessibilityIdentifier("dulcet.reader.albums.preview")
                 }
 #if os(iOS)
-                if category != nil, model.window?.hasContent == true {
+                if let category, model.window?.hasContent == true {
                     DulcetListPlayActions(identifier: "dulcet.albums") {
                         store.playAlbums(from: model, sourceName: store.serverSourceName(orList: title))
                     } shuffle: {
                         store.librarySession?.shuffleLibrarySongs(using: store)
                     }
-                    .padding(.bottom, DulcetSpacing.xs)
+                    DulcetListOrderBar(category: category, offered: model.window?.orders)
                 }
 #endif
                 DulcetReaderListBody(model: model) { _ in
-                    DulcetReaderGrid(model: model, width: width, tileSubtitle: tileSubtitle, showsLibraryQuickActions: true)
+                    DulcetReaderGrid(model: model, width: width, tileSubtitle: tileSubtitle(model.window?.listOrder), showsLibraryQuickActions: true)
                 }
             }
 #if os(macOS)
             .modifier(DulcetMacAlbumTyping(model: model))
 #endif
 #if !os(tvOS)
-            .dulcetPageBarItem(.sort, isShown: category != nil || sort != nil) {
+            .dulcetPageBarItem(.sort, isShown: category != nil) {
                 if let category {
-                    Menu { DulcetLibraryCategoryControls(category: category, albumSort: true, menuPresentation: true) }
-                    label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
-                    .dulcetToolbarMenuTint()
-                    .accessibilityIdentifier("dulcet.library.\(category).options")
-                } else if let sort {
-                    sortPicker(sort).dulcetToolbarMenuTint()
+#if os(macOS)
+                    DulcetMacListOrderMenu(category: category, offered: model.window?.orders)
+#else
+                    DulcetListFilterMenu(category: category)
+#endif
                 }
             }
 #endif
@@ -3049,29 +3014,13 @@ struct DulcetReaderAlbumGridView: View {
 
     /// A menu in Apple TV's navigation bar takes focus and never opens (the tour pressed it three times on
     /// a tvOS 27 simulator); the same control in the page does.
-    private var tvControls: AnyView? {
+    private func tvControls(_ model: DulcetLibraryWindowModel) -> AnyView? {
 #if os(tvOS)
-        category.map { AnyView(DulcetLibraryCategoryControls(category: $0, albumSort: true)) }
+        category.map { AnyView(DulcetLibraryCategoryControls(category: $0, offered: model.window?.orders)) }
 #else
         nil
 #endif
     }
-
-    private func sortPicker(_ sort: Binding<String>) -> some View {
-        Picker(DulcetStrings.readerSortBy, selection: sort) {
-            ForEach(DulcetAlbumListType.sortChoices) { choice in
-                Text(choice.title).tag(choice.rawValue)
-            }
-        }
-#if os(tvOS)
-        .pickerStyle(.automatic)
-#else
-        .pickerStyle(.menu)
-        .fixedSize()
-#endif
-        .accessibilityIdentifier("dulcet.reader.albums.sort")
-    }
-
 }
 
 /// Artists, genres or playlists: a list of rows opening their pages.
@@ -3098,10 +3047,11 @@ struct DulcetReaderSimpleListView: View {
             page(model)
 #if !os(tvOS)
             .dulcetPageBarItem(.sort, isShown: query == .artists) {
-                Menu { DulcetLibraryCategoryControls(category: "artists", offersArtist: false, menuPresentation: true) }
-                label: { Label(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") }
-                .dulcetToolbarMenuTint()
-                .accessibilityIdentifier("dulcet.library.artists.sort")
+#if os(macOS)
+                DulcetMacListOrderMenu(category: "artists", offered: model.window?.orders)
+#else
+                DulcetListFilterMenu(category: "artists")
+#endif
             }
 #endif
         }
@@ -3130,8 +3080,11 @@ struct DulcetReaderSimpleListView: View {
             windowModel: model,
             order: query == .artists ? store.listOrder("artists") : nil,
             catalogIndexModel: showsIndex ? model : nil,
-            tvControls: tvControls
+            tvControls: tvControls(model)
         ) { width in
+#if os(iOS)
+            if query == .artists, model.window?.hasContent == true { DulcetListOrderBar(category: "artists", offered: model.window?.orders) }
+#endif
             DulcetReaderListBody(model: model) { window in
 #if os(tvOS)
                 if query == .artists { DulcetReaderGrid(model: model, width: width) } else { rows(window, of: model, lettered: false) }
@@ -3142,9 +3095,9 @@ struct DulcetReaderSimpleListView: View {
         }
     }
 
-    private var tvControls: AnyView? {
+    private func tvControls(_ model: DulcetLibraryWindowModel) -> AnyView? {
 #if os(tvOS)
-        query == .artists ? AnyView(DulcetLibraryCategoryControls(category: "artists", offersArtist: false)) : nil
+        query == .artists ? AnyView(DulcetLibraryCategoryControls(category: "artists", offered: model.window?.orders)) : nil
 #else
         nil
 #endif
@@ -3349,7 +3302,7 @@ struct DulcetReaderRouteView: View {
 #else
         case let .genre(name): DulcetReaderTrackListPage(query: .songsByGenre(name), kind: .genre, id: nil, genreName: name)
 #endif
-        case let .albumList(type): DulcetReaderAlbumGridView(type: type, title: type.title)
+        case let .albumList(type): DulcetReaderAlbumGridView(query: .albums(type), title: type.title)
         case let .myLibrarySection(section): DulcetMyLibrarySectionPage(section: section)
         case let .serverSection(section): DulcetServerSectionPage(section: section)
 #if os(iOS)

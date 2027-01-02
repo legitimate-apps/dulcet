@@ -48,11 +48,7 @@ struct DulcetMacDownloadedPage: View {
                 .accessibilityIdentifier("dulcet.songs.shuffleAll")
             }
             .dulcetPageBarItem(.sort, isShown: section == .songs && !isEmpty) {
-                Menu(DulcetStrings.readerSortBy, systemImage: "arrow.up.arrow.down") {
-                    DulcetLibraryCategoryControls(category: Self.category, menuPresentation: true, offersFilter: false)
-                }
-                .dulcetToolbarMenuTint()
-                .accessibilityIdentifier("dulcet.downloaded.sort")
+                DulcetMacListOrderMenu(category: Self.category, offered: songs.window?.orders, offersFilter: false)
             }
             .dulcetMacFind($text, title: section.findTitle, isShown: !isEmpty)
         }
