@@ -75,6 +75,8 @@ final class DulcetMacPanelRoom {
     /// The panel stands once there is room for it.
     var isMade = false
     @ObservationIgnored private var made: (width: CGFloat, windowWidth: CGFloat)?
+    /// The window came back with the room it once made for the panel.
+    @ObservationIgnored private var cameWithRoom = false
 
     static func panelWidth(windowWidth: CGFloat) -> CGFloat {
         min(DulcetMetrics.macSidePanelMaxWidth, max(DulcetMetrics.macSidePanelMinWidth, windowWidth * DulcetMetrics.macSidePanelShare))
@@ -92,6 +94,7 @@ final class DulcetMacPanelRoom {
     func panelChanged(isOpen: Bool) {
         if panelComesBack {
             panelComesBack = false
+            cameWithRoom = isOpen
             isMade = isOpen
             return
         }
@@ -124,10 +127,14 @@ final class DulcetMacPanelRoom {
             window.setFrame(frame, display: true)
             made = (room, frame.width)
         } else {
-            defer { made = nil }
-            guard let made, abs(window.frame.width - made.windowWidth) < 1 else { return }
+            defer { (made, cameWithRoom) = (nil, false) }
+            let width = window.frame.width
+            let room = made.map { abs(width - $0.windowWidth) < 1 ? $0.width : 0 }
+                // A window as wide as the screen never made room.
+                ?? (cameWithRoom && width < screen.visibleFrame.width ? Self.panelWidth(windowWidth: width).rounded() : 0)
+            guard room > 0 else { return }
             var frame = window.frame
-            frame.size.width -= made.width
+            frame.size.width = max(window.minSize.width, width - room)
             window.setFrame(frame, display: true)
         }
     }

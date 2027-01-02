@@ -56,6 +56,19 @@ class DjTest {
         "song" to "B/1", "keep" to "$keep", "from" to "4123", "gain" to "-2.5", "mix" to "${id}0").getValue("dulcetDj").jsonObject
     private fun JsonObject.change() = getValue("change").jsonArray.single().jsonObject
 
+    /** A phone and a Mac on one account name the same app. Neither may make the other ask for ever. */
+    @Test fun twoDevicesKeepTheirRows() = fixture { _, worker ->
+        suspend fun other() = rest("getDulcetDjChanges", "listener", "password", "song" to "B/1", "song" to "A/1").getValue("dulcetDj").jsonObject
+        suspend fun answerNext() {
+            val work = row(worker).obj()
+            val (from, to) = work.getValue("songs").jsonArray.map { it.jsonObject.getValue("id") }
+            row(worker, work.getValue("row").jsonPrimitive.content, j("changes" to listOf(j("from" to from, "to" to to, "state" to "none"))))
+        }
+        row(worker); app(); other(); answerNext(); answerNext()
+        repeat(2) { for (device in listOf(app(), other())) assertEquals(JsonPrimitive("none"), device.change()["state"]) }
+        assertEquals(204, row(worker).status.value)
+    }
+
     @Test fun exchange() = fixture { _, worker ->
         assertEquals(JsonPrimitive("none"), app().change()["state"])
         val work = row(worker).obj()
