@@ -320,6 +320,7 @@ private struct DulcetStorefrontCardView: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.dulcetZoom) private var zoom
+    @Environment(\.displayScale) private var displayScale
     @State private var zoomID = UUID()
     let card: DulcetStorefrontCard
     let photo: DulcetArtistPhoto?
@@ -386,6 +387,13 @@ private struct DulcetStorefrontCardView: View {
         DulcetStorefrontPicture(card: card, photo: photo, width: width,
                                 height: width * DulcetStorefrontMetrics.pictureHeightPerWidth)
             .clipShape(RoundedRectangle(cornerRadius: DulcetStorefrontMetrics.cornerRadius, style: .continuous))
+#if !os(tvOS)
+            // A photo taken against white has an edge on a white page, as covers do.
+            .overlay {
+                RoundedRectangle(cornerRadius: DulcetStorefrontMetrics.cornerRadius, style: .continuous)
+                    .strokeBorder(Color.dulcetSeparator, lineWidth: 1 / displayScale)
+            }
+#endif
     }
 }
 
