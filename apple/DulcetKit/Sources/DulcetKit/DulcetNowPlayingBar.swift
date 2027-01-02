@@ -802,7 +802,7 @@ struct DulcetMacStandingPlayerBar: ViewModifier {
                 let column = store.pageColumn
                 ZStack {
                     if isShown {
-                        DulcetMacClicksBesideBar()
+                        DulcetMacClicksBesideBar(barWidth: min(column.width, DulcetMetrics.macPlayerBarMaxWidth))
                         DulcetMacPlayerBar(store: store) { store.selectDestination(.nowPlaying) }
                             .modifier(DulcetGlassCapsule())
                             .frame(maxWidth: DulcetMetrics.macPlayerBarMaxWidth)
@@ -822,10 +822,13 @@ struct DulcetMacStandingPlayerBar: ViewModifier {
 /// Hands clicks beside the bar to the page's rows, which show there. A Mac scroll view gives none to what stands in
 /// the room it keeps for the bar.
 private struct DulcetMacClicksBesideBar: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { Strip() }
-    func updateNSView(_ view: NSView, context: Context) {}
+    let barWidth: CGFloat
 
-    private final class Strip: NSView {
+    func makeNSView(context: Context) -> Strip { Strip() }
+    func updateNSView(_ strip: Strip, context: Context) { strip.barWidth = barWidth }
+
+    final class Strip: NSView {
+        var barWidth: CGFloat = 0
         private var isAsking = false
 
         override func hitTest(_ point: NSPoint) -> NSView? {
@@ -836,7 +839,8 @@ private struct DulcetMacClicksBesideBar: NSViewRepresentable {
             guard let window, let root = window.contentView?.superview, let superview else { return nil }
             let click = superview.convert(point, to: nil)
             let strip = convert(bounds, to: nil)
-            guard strip.contains(click) else { return nil }
+            // On the bar itself it must not even ask: the page's answer would take the click from the bar's buttons.
+            guard strip.contains(click), abs(click.x - strip.midX) > barWidth / 2 else { return nil }
             // What stands just above the strip belongs to the page that shows; closed pages are kept in the window too.
             let above = root.hitTest(NSPoint(x: click.x, y: strip.maxY + 1))
             var list = above as? NSScrollView ?? above?.enclosingScrollView
