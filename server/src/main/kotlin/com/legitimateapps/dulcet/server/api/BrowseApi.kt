@@ -20,7 +20,7 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
     fun lastModified(): Long = ctx.lastScanMillis() ?: 0L
 
     fun indexed(call: Call, container: String, legacy: Boolean): Reply {
-        val artists = catalog.artists(call.user.id)
+        val artists = catalog.artists(call.user.id, history = !legacy)
         return ok {
             child(container) {
                 this["ignoredArticles"] = IGNORED_ARTICLES
@@ -286,7 +286,40 @@ fun scanStatus(ctx: ServerContext, userId: String): Node = Node("scanStatus").ap
     }
 }
 
+internal fun dateOrder(column: String, ascending: Boolean): String =
+    "NULLIF($column, 0) ${if (ascending) "ASC" else "DESC"} NULLS LAST"
+
+/** By the year an album first came out, and within it by the day, where a song's date of that year gives one.
+ * The first of January is what a file says that knows only the year. */
+internal fun releaseOrder(ascending: Boolean): String {
+    val day = """(SELECT MAX(d.release_date) FROM track d WHERE d.album_id = al.id AND length(d.release_date) = 10
+        AND substr(d.release_date, 1, 4) = CAST(al.year AS TEXT)
+        AND d.release_date NOT LIKE '%-01-01')"""
+    return "${dateOrder("al.year", ascending)}, $day ${if (ascending) "ASC" else "DESC"} NULLS LAST"
+}
+
+private fun albumOrder(name: String): String {
+    val title = "al.name_order, al.id"
+    return when (name) {
+        "title" -> title
+        "titleDescending" -> "al.name_order DESC, al.id"
+        "artist" -> "al.artist_order, $title"
+        "artistDescending" -> "al.artist_order DESC, $title"
+        "recentlyAdded", "recentlyAddedAscending" -> "${dateOrder("al.created", name == "recentlyAddedAscending")}, $title"
+        "releaseDate", "releaseDateAscending" -> "${releaseOrder(name == "releaseDateAscending")}, $title"
+        "mostPlayed" -> "COALESCE(a.play_count, 0) DESC, $title"
+        "leastPlayed" -> "COALESCE(a.play_count, 0), $title"
+        "lastPlayed" -> "COALESCE(a.played, 0) DESC, $title"
+        "lastPlayedAscending" -> "COALESCE(a.played, 0), $title"
+        else -> throw SubsonicError(0, "Unknown dulcetSort")
+    }
+}
+
 private fun albumList(ctx: ServerContext, call: Call, container: String, legacy: Boolean): Reply {
+    val sort = call.param("dulcetSort")
+    if (sort != null && (legacy || call.param("type") != "alphabeticalByName")) {
+        throw SubsonicError(0, "dulcetSort takes getAlbumList2 with type=alphabeticalByName")
+    }
     val type = call.required("type")
     val size = call.size("size", 10)
     val offset = call.int("offset", 0)
@@ -298,7 +331,7 @@ private fun albumList(ctx: ServerContext, call: Call, container: String, legacy:
         "highest" -> { where = "a.rating > 0"; "a.rating DESC, al.sort_name COLLATE NOCASE, al.id" }
         "frequent" -> { where = "a.play_count > 0"; "a.play_count DESC, al.id" }
         "recent" -> { where = "a.played > 0"; "a.played DESC, al.id" }
-        "alphabeticalByName" -> "al.name_order, al.id"
+        "alphabeticalByName" -> albumOrder(sort ?: "title")
         "alphabeticalByArtist" -> "al.artist_order, al.year, al.name_order, al.id"
         "starred" -> { where = "a.starred IS NOT NULL"; "al.name_order, al.id" }
         "byYear" -> {

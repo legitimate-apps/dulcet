@@ -8998,6 +8998,14 @@ bar. On the Mac the toolbar's pull-down carries the order's name, on Apple TV th
 has a row for it. Each list keeps its own order on the device and starts from A to Z. Albums follows the order over the whole
 library where the server has `dulcetAlbumSort`; on another server it offers what that server's lists can do.
 
+**2027-01-01 — Dulcet Server lists every album in either direction (§29.1).** The recent and frequent
+lists left out every album the account had never played. With `dulcetAlbumSort` version 1, `getAlbumList2`
+orders all visible albums by title, artist, date added, release, plays or last play before taking a
+page. `dulcetSongSort` version 2 adds date added and release to `search3`. Both ways, songs of an
+album added together keep their disc and track order. `getArtists` gives the newest album added and
+the account's play history for the artist. `getPlaylists` gives the last play that Home goes by.
+See `docs/dulcet-server/dulcet-album-sort-extension.md` and `docs/dulcet-server/dulcet-song-sort-extension.md`.
+
 **2026-12-25 — Opened from the car with the phone locked, the app signs in; a song waits for the network as long as
 recovery tries (§12.9, §12.10, §16.14).** Only the phone's own window said that the app is in front. Started from the car
 behind a locked phone, the saved sign-in was therefore not used until a tap needed the server, and pages never read before
@@ -18243,7 +18251,8 @@ them.
 - Advertised extensions: `formPost` 1, `songLyrics` 1 and 2, `transcodeOffset` 1, `transcoding` 1
   and `dulcetLibrary` 1. Dulcet also advertises `dulcetAtmos` 1, `dulcetHome` 1 and 2,
   `dulcetMp3Ranges` 1,
-  `dulcetRadio` 1, `dulcetLyricsSearch` 1 and `dulcetSongSort` 1. Routes, Discover and Wishlist depend on configuration.
+  `dulcetRadio` 1, `dulcetLyricsSearch` 1, `dulcetSongSort` 1 and 2 and `dulcetAlbumSort` 1.
+  Routes, Discover and Wishlist depend on configuration.
 - Authentication accepts token plus salt and plain or `enc:` passwords. Passwords are kept with
   AES-GCM under a key in the data folder, because token authentication needs the plaintext.
 - Client-address trust is opt-in: `trusted-proxies` / `DULCET_TRUSTED_PROXIES` is a comma-separated
