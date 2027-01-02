@@ -32,6 +32,25 @@ class ListOrdersTest {
         assertEquals("1", ListRequestSpec.albumsSorted(ListSort.ReleaseDateAscending, false).parameters["fromYear"])
     }
 
+    @Test fun aCarsListTakesTheOrderChosenOnThePageOverIt() = readerTest { env ->
+        env.server.responseOverride = { request -> when {
+            request.endpoint == "getOpenSubsonicExtensions" -> answer(""""openSubsonicExtensions":[{"name":"dulcetAlbumSort","versions":[1]}]""")
+            request.parameters["dulcetSort"] == "leastPlayed" -> answer(""""albumList2":{"album":[{"id":"z","name":"Z"},{"id":"a","name":"A"}]}""").copy(totalCount = 20)
+            else -> null
+        } }
+        val reader = env.reader(LibraryReaderConfig(pageSize = 2))
+        reader.connect()
+        val pubs = Publications(env.server)
+        val page = reader.open(LibraryQuery.AllAlbums, forCar = true, pubs)
+        advanceUntilIdle()
+        page.setCovered(true)
+        reader.changeLibraryDepth { it.cache.setLibraryCategory("albums", "leastPlayed", "all") }
+        page.setCovered(false)
+        advanceUntilIdle()
+        assertEquals("leastPlayed", pubs.last.listOrder)
+        assertEquals(listOf("z", "a"), pubs.ids())
+    }
+
     @Test fun artistsAndPlaylistsUseTheirOwnDates() = readerTest { env ->
         val date = "2026-01-02T00:00:00Z"
         env.server.responseOverride = { request -> when (request.endpoint) {

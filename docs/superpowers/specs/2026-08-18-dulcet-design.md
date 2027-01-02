@@ -9062,6 +9062,41 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2027-01-02 — Songs sorted by Artist keeps the letter headings and A-to-Z bar on iPhone and iPad (§16.9, §16.11).**
+Choosing forward Artist order (`artist`) groups rows and jumps by the track's primary artist credit with leading articles
+left out, matching both Dulcet Server's `dulcetSort=artist` (`ar.name_order`) and device-sorted songs, across loaded rows
+and server paging alike. Reversed Artist (`artistDescending`), server-ordered lists that cannot be sorted, and other orders
+stay without the bar; Mac type-to-select in the Songs table still seeks by title only in title order.
+
+**2027-01-02 — DJ mode: Up Next mixes its songs (§12.8, §12.10).** Where the server answers `getDulcetDjChanges` with a
+worker, Up Next on iPhone, iPad and Mac has a DJ button beside AutoPlay's and, while it is on, one dial from whole songs to
+best parts with showy mixes. Two discs between two covers mark a change that is ready. The app asks for the songs ahead. At
+`exitAt` the playing song goes down within 25 ms while the change's file, prepared on a second player, comes up with the same
+sound; from `showsAt` on the next song is the one that shows, counts and answers the controls. Next takes the listener into
+the change. Nothing ready means the next song starts as before. Albums in order, stations, SharePlay, Low Data Mode, a fixed
+streaming limit and a link too slow for it keep their plain changes.
+
+**2027-01-02 — A jump lands where a packet begins (§12.3).** After a jump to the middle of a FLAC or MP3 packet, iOS 27 plays
+up to 93 ms ahead of the item's own clock, so the next song, scheduled on that clock, came that much too late and left a hole.
+The engine now reads the packet length of the playing format and jumps to the beginning of the packet, on exactly its sample.
+MP3, which iOS plays a fixed 576 samples ahead (1,729 after a jump), is scheduled with that difference. AAC, ALAC and WAV were
+exact. OBSERVED on an iPhone 11 Pro Max, iOS 27: 29 to 70 ms before, 0.00 to 0.02 ms after.
+
+**2027-01-01 — DJ changes between neighbouring songs.** The `dulcetDj` v1 extension takes the playing order
+and lets `stream` serve a mix for the incoming song. A worker with `dj:make` claims rows and supplies changes
+and FLAC files over Dulcet API v1. Only the files and their song ids survive a restart.
+
+**2027-01-02 — A leading quote or other mark no longer decides where a title stands (§16.11, §29).**
+Before a sort key or index letter is made, leading punctuation, format, control and space characters
+(Unicode categories P*, Cf, Cc and Z*) are left out whenever a letter or digit follows them, after
+any ignored article has been taken off; names made only of such marks, or followed by a currency sign,
+maths sign or emoji, stay where they are, and the shown title never changes. On first start after the
+update, Dulcet Server rebuilds the stored sort keys once (schema v17), moves the scan clock so paged
+`/rest` lists rebase, and expires earlier Dulcet API list cursors with `410 cursor-expired`. Apps sort
+downloads, My Library and device-ordered lists the same way; for server-ordered lists, the letter
+index applies the rule only against Dulcet Server and headings only open a letter for a mark-prefixed
+title when the section around it confirms that order.
+
 **2027-01-02 — Up Next on Android phones follows the same rule (§14.1).** A touch marks the row for six seconds and a play
 button takes the handle's place; only that, Play in the row's menu or TalkBack's double tap changes the song.
 
@@ -18829,7 +18864,7 @@ sharing the existing item commands while preserving primary Select navigation.
 | `artists` Artist Stations | the caller's ten most played artists, then up to six similar ones, then well-known artists spread over genres; 20 in all, each with at least five songs |
 | `genres` Stations by Genre | 20 genres of at least 50 songs: broad ones first (a genre is narrow when its name holds a bigger one's words, as Indie Rock holds Rock), the caller's own weighted up, never two sharing a word side by side |
 | `decades` Stations by Decade | decades of at least 100 songs, newest first |
-| `moreGenres` | every other genre of at least 50 songs, A to Z |
+| `moreGenres` | every other genre of at least 50 songs, most songs first |
 
 `getDulcetStation` takes `id` (or `artistId` to start that artist's station), `session`, `offset` and `size` (1 to 50,
 default 25) and answers `dulcetStation { id, title, session, song[] }`. The first call may send any random string as
@@ -19195,7 +19230,7 @@ Genres, A to Z),
 and Stations by Decade where `getRandomSongs` with `fromYear`/`toYear` returns 25 songs of that decade. A failure to ask
 is reported, never taken for a server without the extension. The page last read is cached and shown at once; offline the
 page says stations need the server. A station's art is the artist's photo, or for every other kind its name set large on a
-colour drawn from the name. The name under a tile is what Up Next says: "Gorillaz Station", "1990s Station", and the
+colour drawn from the name, with the picture the server names for it in that colour. The name under a tile is what Up Next says: "Gorillaz Station", "1990s Station", and the
 names of `you`, `unheard` and `rest` as they are.
 
 A station is a queue (`QueueStation`, stored on `queue_state`): its source (`server` for `dulcetRadio`'s own ids, else

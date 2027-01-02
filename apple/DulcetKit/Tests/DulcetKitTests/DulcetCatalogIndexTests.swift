@@ -23,12 +23,45 @@ struct DulcetCatalogIndexTests {
         #expect(DulcetCatalogIndex.begins("A", after: nil) && DulcetCatalogIndex.begins("B", after: "A"))
         #expect(DulcetCatalogIndex.begins("#", after: "Z") && DulcetCatalogIndex.begins("A", after: "#"))
         #expect(!DulcetCatalogIndex.begins("A", after: "A") && !DulcetCatalogIndex.begins("A", after: "B"))
+
+        let marked = ["“Heroes”", "’Til I Can Make It on My Own", "¿Cómo así?", "(Sittin’ On) The Dock of the Bay",
+                      "…Baby One More Time", "\u{2060}Alpha", "#1 Hit", "$ome $exy", "★★★", "&"]
+        #expect(marked.map { DulcetCatalogIndex.letter(of: $0, skipsArticle: false) } == ["H", "T", "C", "S", "B", "A", "#", "#", "#", "#"])
+        #expect(DulcetCatalogIndex.letter(of: "The “Heroes”", skipsArticle: true) == "H")
+        #expect(DulcetCatalogIndex.letter(of: "“The Heroes”", skipsArticle: true) == "T")
+
+        // Dulcet Server order: a mark-prefixed row joins its section or opens one confirmed by the next unmarked row.
+        let dulcetOrder = ["Alpha", "“Heroes”", "Home", "Indigo", "“Intro”", "100 gecs"].map { ($0, false) }
+        #expect(DulcetCatalogIndex.rowLetters(of: dulcetOrder) == ["A", "H", "H", "I", "I", "#"])
+        let alone = ["Indigo", "“Jazz”", "Kite", "’Zoo", "100 gecs"]
+        #expect(DulcetCatalogIndex.rowLetters(of: alone.map { ($0, false) }) == ["I", "J", "K", "Z", "#"])
+        #expect(DulcetCatalogIndex.rowLetters(of: alone.reversed().map { ($0, false) }) == ["#", "Z", "K", "J", "I"])
+
+        // Another server keeping marks in front: none of them starts a bogus letter heading ahead of A.
+        let marksFirst = ["(Sittin’ On)", "“Heroes”", "“Alpha”", "#1 Hit", "Alpha", "Beta"].map { ($0, false) }
+        #expect(DulcetCatalogIndex.rowLetters(of: marksFirst) == ["#", "#", "#", "#", "A", "B"])
+
+        let byArtist = [("Zebra", "Aphex Twin"), ("Alpha", "The Beatles"), ("Outro", "The Beatles"), ("Beta", "100 gecs")].enumerated().map { idx, pair in
+            DulcetReaderItem(
+                kind: "track", providerInstanceID: "srv", rawID: "t-\(idx)", title: pair.0,
+                artistName: pair.1, artistRawID: "ar-\(idx)", albumTitle: "Album", albumRawID: "al-1",
+                year: nil, genre: nil, durationMilliseconds: 180_000, songCount: nil, albumCount: nil,
+                discNumber: nil, trackNumber: nil, sourceContainer: nil, artworkKey: nil, owner: nil,
+                favourite: nil, rating: nil, playCount: nil, playability: "streamable",
+                detailComplete: true, metadataMissing: false, discographyGroup: nil
+            )!
+        }
+        let artistHeadings = DulcetLetteredRow.rows(byArtist, lettered: true, byArtist: true).compactMap {
+            if case let .heading(letter, _) = $0 { letter } else { nil }
+        }
+        #expect(artistHeadings == ["A", "B", "#"])
     }
 
     @Test
     func indexAvailabilityMatchesAlphabeticalCatalogSorts() {
         #expect(DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "title"))
-        #expect(!DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "artist"))
+        #expect(DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "artist"))
+        #expect(!DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "artistDescending"))
         #expect(!DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "mostPlayed"))
         #expect(!DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "server"), "no letter means a place in a server's own order")
 

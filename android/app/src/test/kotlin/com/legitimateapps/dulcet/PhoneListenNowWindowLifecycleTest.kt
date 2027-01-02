@@ -46,7 +46,7 @@ class PhoneListenNowWindowLifecycleTest {
         }
         await("initial recent playlist read and resume card") { recentReads() > 0 && exists("listenNow.resume") }
         // A loaded-empty shelf is never composed now; its window must still receive Refresh.
-        compose.onNodeWithTag("listenNow.recentPlaylists").assertDoesNotExist()
+        await("the empty shelf leaves with its loading look") { !exists("listenNow.recentPlaylists") }
         val before = recentReads()
         server.homePlaylists = listOf("played-playlist" to "Just Played Playlist", "played-2" to "Second Playlist", "played-3" to "Third Playlist")
         compose.runOnIdle { session.refresh() }

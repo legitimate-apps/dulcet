@@ -2373,6 +2373,8 @@ struct DulcetTrackDownloadMenuItem: View {
     let state: DulcetDownloadState
     let onDownload: (() -> Void)?
     var downloadIdentifier: String = "dulcet.track.download"
+    /// The one word under an icon.
+    var short = false
 
     var body: some View {
         if let onDownload {
@@ -2390,7 +2392,8 @@ struct DulcetTrackDownloadMenuItem: View {
                 Button(DulcetStrings.downloadAgain, systemImage: "arrow.down.circle", action: onDownload)
                     .accessibilityIdentifier(downloadIdentifier)
             case .downloaded, .stale:
-                Button(DulcetStrings.removeDownload, systemImage: "minus.circle", role: .destructive, action: onDownload)
+                Button(short ? DulcetStrings.remove : DulcetStrings.removeDownload, systemImage: "minus.circle", role: .destructive, action: onDownload)
+                    .accessibilityLabel(DulcetStrings.removeDownload)
                     .accessibilityIdentifier(downloadIdentifier)
             case .queued, .downloading:
                 EmptyView()
@@ -2478,8 +2481,8 @@ struct DulcetTrackMenuItems: View {
         )
     }
 
-    private var downloadItem: some View {
-        DulcetTrackDownloadMenuItem(state: track.downloadState, onDownload: onDownload, downloadIdentifier: downloadIdentifier)
+    private func downloadItem(short: Bool = false) -> some View {
+        DulcetTrackDownloadMenuItem(state: track.downloadState, onDownload: onDownload, downloadIdentifier: downloadIdentifier, short: short)
     }
 
     private func favouriteItem(short: Bool = false) -> some View {
@@ -2506,7 +2509,7 @@ struct DulcetTrackMenuItems: View {
         DulcetCreateStationMenuItem(song: track)
         Section {
             libraryItem
-            downloadItem
+            downloadItem()
             DulcetShareMenuItem(link: DulcetSongLink(track), artwork: track.artwork)
             listenTogetherItem
         }
@@ -2520,7 +2523,7 @@ struct DulcetTrackMenuItems: View {
     /// longer menu runs past an iPhone's screen, and nothing says that it scrolls.
     @ViewBuilder private var fullMenuItems: some View {
         ControlGroup {
-            downloadItem
+            downloadItem(short: true)
             favouriteItem(short: true)
             DulcetShareMenuItem(link: DulcetSongLink(track), artwork: track.artwork, short: true)
         }
@@ -2556,7 +2559,7 @@ struct DulcetTrackMenuItems: View {
         Section {
             DulcetAddTrackToPlaylistMenuItem(track: track)
             libraryItem
-            downloadItem
+            downloadItem()
 #if os(macOS)
             DulcetShareMenuItem(link: DulcetSongLink(track), artwork: track.artwork)
 #endif
@@ -2854,7 +2857,7 @@ struct DulcetSongPlacesMenuItems: View {
 }
 
 /// "Go to Album" over the album's name, as Music's menu has it. At the accessibility sizes the lines are few and big.
-private struct DulcetPlaceLabel: View {
+struct DulcetPlaceLabel: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let title: String
     let name: String?

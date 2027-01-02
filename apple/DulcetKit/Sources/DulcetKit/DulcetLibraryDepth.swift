@@ -232,8 +232,9 @@ struct DulcetLibraryCategoryControls: View {
 
 extension DulcetPresentationStore {
     /// The order and filter chosen for a category's page, as one value.
-    func listOrder(_ category: String) -> String {
-        "\(librarySession?.libraryDepth.sorts[category] ?? "title") \(librarySession?.libraryDepth.filters[category] ?? "all")"
+    /// With rows on screen, the order they are in: the page starts at its top when the new ones are there.
+    func listOrder(_ category: String, shown: String? = nil) -> String {
+        "\(shown ?? librarySession?.libraryDepth.sorts[category] ?? "title") \(librarySession?.libraryDepth.filters[category] ?? "all")"
     }
 }
 
@@ -314,12 +315,13 @@ struct DulcetLibrarySongsPage: View {
 #endif
 
     private func list(_ model: DulcetLibraryWindowModel) -> some View {
-            let showsIndex = !downloaded && DulcetCatalogIndex.isAvailable(for: .songs, songsSort: songsSort(model))
+            let sort = songsSort(model)
+            let showsIndex = !downloaded && DulcetCatalogIndex.isAvailable(for: .songs, songsSort: sort)
             return DulcetReaderListPage(
                 title: title,
                 freshness: model.window?.freshness,
                 windowModel: model,
-                order: "\(songsSort(model)) \(store.librarySession?.libraryDepth.filters["songs"] ?? "all")",
+                order: "\(sort) \(store.librarySession?.libraryDepth.filters["songs"] ?? "all")",
                 catalogIndexModel: showsIndex ? model : nil,
                 tvControls: tvControls(model)
             ) { _ in
@@ -346,14 +348,14 @@ struct DulcetLibrarySongsPage: View {
 #if os(iOS)
                 DulcetReaderListRows(model: model,
                                      emptyState: store.librarySession?.emptiedByFilter(ofCategory: downloaded ? "downloaded" : "songs")) { window in
-                    songRows(window, model: model)
+                    songRows(window, model: model).dulcetAwaitingOrder(store.awaitsOrder(category, model))
                 }
 #else
                 DulcetReaderListBody(model: model) { window in
                     // Row appearances drive paging: offscreen songs must not report themselves
                     // as the viewport and eagerly extend the window to the whole catalogue.
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        songRows(window, model: model)
+                        songRows(window, model: model).dulcetAwaitingOrder(store.awaitsOrder(category, model))
                     }
                 }
 #endif
@@ -366,8 +368,9 @@ struct DulcetLibrarySongsPage: View {
     @ViewBuilder
     private func songRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
 #if os(iOS)
-        let lettered = !downloaded && DulcetCatalogIndex.isAvailable(for: .songs, songsSort: songsSort(model))
-        ForEach(DulcetLetteredRow.rows(window.items, lettered: lettered)) { row in
+        let sort = songsSort(model)
+        let lettered = !downloaded && DulcetCatalogIndex.isAvailable(for: .songs, songsSort: sort)
+        ForEach(DulcetLetteredRow.rows(window.items, lettered: lettered, byArtist: sort.lowercased() == "artist")) { row in
             switch row {
             case let .heading(letter, over: item):
                 DulcetLetterHeading(letter: letter).id(DulcetLetteredRow.HeadingID(item: item))

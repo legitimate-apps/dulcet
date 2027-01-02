@@ -2,13 +2,16 @@
 import SwiftUI
 import WebKit
 
-/// The way back from where a link on the sign-in page led, its terms for one.
+/// What the sheet around a sign-in page knows of it: whether it came, and the way back from where a link on it led, its terms for one.
 @MainActor
 @Observable
 final class DulcetServiceSignInBack {
     fileprivate(set) var isPossible = false
+    fileprivate(set) var hasFailed = false
     @ObservationIgnored fileprivate var action: () -> Void = {}
+    @ObservationIgnored fileprivate var load: () -> Void = {}
     func go() { action() }
+    func tryAgain() { hasFailed = false; load() }
 }
 
 /// A service's own sign-in page. It ends by itself once the cookies that [cookies] names are there: they
@@ -30,6 +33,7 @@ struct DulcetServiceSignIn {
         private let page: DulcetServiceSignIn
         private var ending: Task<Void, Never>?
         private var covering: Task<Void, Never>?
+        private var showing: Task<Void, Never>?
         private var popups: [WKWebView] = []
         private weak var view: WKWebView?
         private var watching: [NSKeyValueObservation] = []
@@ -51,9 +55,12 @@ struct DulcetServiceSignIn {
             self.view = view
             watch(view)
             page.back.action = { [weak self] in self?.goBack() }
-            view.load(URLRequest(url: page.url))
+            page.back.load = { [weak self] in self?.load() }
+            load()
             return view
         }
+
+        private func load() { view?.load(URLRequest(url: page.url, timeoutInterval: 30)) }
 
         private func watch(_ view: WKWebView) {
             watching.append(view.observe(\.canGoBack) { [weak self] _, _ in MainActor.assumeIsolated { self?.placeChanged() } })
@@ -89,10 +96,32 @@ struct DulcetServiceSignIn {
         private var site: String { (page.url.host() ?? "").split(separator: ".").suffix(2).joined(separator: ".") }
 
         func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
-            if covering == nil { fade(view, to: 1) }
+            guard view === self.view, covering == nil, showing == nil else { return }
+            // These pages write themselves with a script, and are white until then.
+            showing = Task { [weak self, weak view] in
+                let start = ContinuousClock.now
+                while !Task.isCancelled, let view, ContinuousClock.now - start < .seconds(8) {
+                    let words = try? await view.evaluateJavaScript("document.body ? document.body.innerText.trim().length : 0") as? Int
+                    if let words, words > 0 { break }
+                    try? await Task.sleep(for: .milliseconds(150))
+                }
+                guard !Task.isCancelled, let self, let view, self.covering == nil else { return }
+                self.fade(view, to: 1)
+            }
         }
 
-        func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { fade(view, to: 1) }
+        func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) { failed(view, error) }
+
+        func webViewWebContentProcessDidTerminate(_ view: WKWebView) { failed(view, nil) }
+
+        /// Only while there is no page yet: a link that leads nowhere leaves the page where it was.
+        private func failed(_ view: WKWebView, _ error: (any Error)?) {
+            guard view === self.view, ending == nil, error == nil || view.url == nil || showing == nil else { return }
+            if let error = error as? URLError, error.code == .cancelled { return }
+            showing?.cancel(); showing = nil
+            fade(view, to: 0)
+            page.back.hasFailed = true
+        }
 
         private func placeChanged() { page.back.isPossible = !popups.isEmpty || view?.canGoBack == true }
 

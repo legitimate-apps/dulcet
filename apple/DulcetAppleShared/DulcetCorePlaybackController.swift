@@ -117,6 +117,8 @@ private struct DulcetPreloadInFlight {
     var isPausedAtEnd = false
     /// The current song ran dry while this partial preload was held; check quality once buffering ends.
     var recheckAfterBuffering = false
+    /// It comes as a file that begins with the change into it (DJ mode).
+    var mix: DjChange?
 }
 
 @MainActor
@@ -448,7 +450,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         soundCheckChanges = NotificationCenter.default.publisher(for: DulcetSoundCheckSetting.didChange)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self, let preload = self.preload, !preload.endHeld else { return }
+                    guard let self, let preload = self.preload, !preload.endHeld, preload.mix == nil else { return }
                     self.discardPreload(preload, reason: "sound-check")
                     self.requestPreloadIfNeeded()
                 }
@@ -528,6 +530,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         cancelArtwork()
         cancelAutoplay(clearRetry: true)
         resetQualityHistory()
+        forgetDJ()
         pendingStarts = [:]
         activeDirectiveIdentity = nil
         attemptAwaitingLocalMedia = nil
@@ -636,7 +639,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
 
     private func atmosInputsChanged(reason: String) {
         refreshOutputName()
-        guard let preload, !preload.endHeld, asksForAtmos(preload.track) != preload.asksForAtmos else { return }
+        guard let preload, !preload.endHeld, preload.mix == nil, asksForAtmos(preload.track) != preload.asksForAtmos else { return }
         // The next song was decided for the old setting or output: decide it again. What plays
         // now goes on as it is.
         discardPreload(preload, reason: reason)
@@ -1133,7 +1136,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if nextStreamingQuality != .automatic { goOnWithOriginal() }
         successorChoice = nil
         // A downloaded file's preload carries no server plan and does not follow streaming quality.
-        guard let preload, preload.resolve != nil || preload.corePlan != nil || preload.isStreamCache else { return }
+        guard let preload, preload.mix == nil, preload.resolve != nil || preload.corePlan != nil || preload.isStreamCache else { return }
         // Once the engine is handing over to the preload, it IS the next item playing: discarding
         // it would resume the held end and prepare that same track again. It plays at the quality
         // it was resolved at, and the item after it at the new one.
@@ -2128,6 +2131,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         if let currentRead { committedQuality = (next.sessionID, currentRead.quality) }
         cachedFormat = next.localCodec.map { (next.attemptID, $0) }
         currentSoundCheck = (next.sessionID, next.soundCheck)
+        currentMix = next.mix.map { (next.sessionID, $0) }
+        djRow.changing = nil
         preloadLog.append("advanced")
         automaticPreloadFailuresByItem[next.track.id] = nil
         currentRemoteAttemptID = next.corePlan == nil ? nil : next.attemptID
@@ -2268,6 +2273,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             if let held { startAfterHeldEnd(directive, of: held) } else { start(directive, continuingAtBoundary: true) }
             return true
         }
+        if dj.isOn { askDJ() }
         requestPreloadIfNeeded()
         return true
     }
@@ -2535,6 +2541,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         // Replacing the engine item also removes its preloaded item. The core discarded its
         // registration when it began this session.
         abandonPreload(reason: "start")
+        // And it starts from its own file, at its own level, whatever it came in with before.
+        if currentMix?.sessionID == directive.playbackSessionId { currentSoundCheck = nil }
+        currentMix = nil
+        djRow.changing = nil
         // A replacement retires the engine's artwork. A retry keeps its session (§12.1);
         // let the next attempt fetch artwork for that session again.
         cancelArtwork(sessionID: directive.playbackSessionId)
@@ -3041,6 +3051,198 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
     }
 
+    // MARK: DJ mode
+
+    /// What the mixer behind the server has for the songs that come.
+    private struct DJRow {
+        /// What it was asked for. Another order, another dial or another song is another row.
+        struct Question: Equatable {
+            var session: String
+            var songs: [String]
+            var keep, show: Int
+            /// The file the first song plays from, if it came in through a change.
+            var mix: String?
+        }
+        var question: Question?
+        /// The first place in the playing song at which a change may begin, in milliseconds.
+        var from: Int64 = 0
+        var gain = 0.0
+        var changes: [DjChange] = []
+        var isMixerThere = false
+        var operation: (any ApplePlaybackWireOperation)?
+        /// Tells a late answer from the one waited for.
+        var asked = 0
+        var nextAsk: ContinuousClock.Instant?
+        /// Until then an answer may well come, and the next song is not prepared for nothing.
+        var waitsUntil: ContinuousClock.Instant?
+        /// The next song isn't prepared yet, because its change is being made.
+        var holdsPreload = false
+        /// The listen whose change is being heard.
+        var changing: String?
+    }
+    private var djRow = DJRow()
+    /// The change that the playing song came in with, as long as its file plays.
+    private var currentMix: (sessionID: String, change: DjChange)?
+
+    /// As many songs as are made ahead.
+    private static let djSongs = 5
+    /// With less of a song left than this, the next one is prepared as it is, whatever may still come.
+    private static let djPatience: Int64 = 25_000
+    /// A file needs this long to be there and ready.
+    private static let djLead: Int64 = 8_000
+
+    private var dj: DulcetDJ { listeningSettings?.listeningPreference.dj ?? DulcetDJ() }
+    /// Listening together, every device would need the same file in the same moment. A limit for streaming holds for a
+    /// mixed file too, which is never a small one.
+    private var canDJ: Bool {
+        listenLink == nil && networkAvailable && serverAvailable && wireClient != nil && !DulcetLowDataMode.isOn &&
+            (nextStreamingQuality == .original || nextStreamingQuality == .automatic && !isLinkTooSlowForDJ)
+    }
+    private var isLinkTooSlowForDJ: Bool { (1..<Self.usualFLAC * 2).contains(recentSpeed(within: .seconds(300))) }
+
+    /// Asks again what there is for the coming songs, if what was asked last is no longer it or is still being made.
+    private func askDJ() {
+        guard canDJ, let wireClient, let snapshot = queueClient.snapshot().snapshot,
+              let session = snapshot.currentSession, djRow.changing != session.playbackSessionId else { return }
+        let setting = dj
+        var songs: [String] = []
+        if setting.isOn, snapshot.repeatMode != DulcetRepeatMode.one.rawValue {
+            let entries = presentedQueue(snapshot).all, index = Int(snapshot.currentIndex)
+            if entries.indices.contains(index) {
+                songs = entries[index...].prefix(Self.djSongs).prefix { $0.providerInstanceId == session.providerInstanceId }.map(\.rawId)
+            }
+            if songs.first != session.rawId || songs.count < 2 { songs = [] }
+        }
+        let came = currentMix?.sessionID == session.playbackSessionId ? currentMix?.change : nil
+        let question = DJRow.Question(session: session.playbackSessionId, songs: songs, keep: setting.keep, show: setting.show, mix: came?.id)
+        if question != djRow.question {
+            let isSameSong = djRow.question?.session == question.session && djRow.question?.songs.prefix(2) == songs.prefix(2)
+            djRow.question = question
+            djRow.changes = []
+            djRow.operation?.cancel()
+            djRow.waitsUntil = routeRecoveryNow().advanced(by: .seconds(12))
+            if !isSameSong {
+                // The change into this song needs its time, and so does making the next one.
+                djRow.from = max((came.map { $0.showsAt + $0.offset } ?? 0) + 12_000, session.positionMilliseconds + 20_000)
+                djRow.gain = came?.gain ?? currentSoundCheck?.level.stereoGain.map { 20 * log10(Double(max($0, 0.001))) } ?? 0
+            }
+        } else if djRow.operation != nil { return
+        } else if let at = djRow.nextAsk, routeRecoveryNow() < at { return }
+        djRow.asked += 1
+        djRow.nextAsk = nil
+        let asked = djRow.asked
+        djRow.operation = wireClient.startDjRow(rawIds: songs, keep: Int32(question.keep), show: Int32(question.show),
+            fromMilliseconds: djRow.from, gain: djRow.gain, mix: question.mix) { [weak self] row in
+            Task { @MainActor [weak self] in self?.receiveDJ(row, asked: asked) }
+        }
+    }
+
+    private func receiveDJ(_ row: DjRow?, asked: Int) {
+        guard djRow.asked == asked else { return }
+        djRow.operation = nil
+        let wait: Duration = row == nil ? .seconds(30) : row!.changes.contains(where: \.isComing) ? .milliseconds(3_500)
+            : dj.isOn ? .seconds(60) : .seconds(300)
+        djRow.nextAsk = routeRecoveryNow().advanced(by: wait)
+        if let row {
+            djRow.isMixerThere = row.isMixerThere
+            djRow.changes = row.changes
+        }
+        settleDJ()
+        publishAfterDJ()
+    }
+
+    /// Only the marks in the queue can have changed: where nothing shows, nothing is published.
+    private func publishAfterDJ() {
+        guard currentPresentation.nowPlaying != nil, let snapshot = queueClient.snapshot().snapshot,
+              currentPresentation.nowPlaying?.dj != djMarks(snapshot) else { return }
+        publish(queueClient.snapshot())
+    }
+
+    private func djMarks(_ snapshot: ApplePlaybackQueueSnapshotDto) -> DulcetDJRow? {
+        guard djRow.isMixerThere || dj.isOn, listenLink == nil, wireClient != nil else { return nil }
+        guard dj.isOn, let question = djRow.question, question.session == snapshot.currentSession?.playbackSessionId else { return DulcetDJRow() }
+        let entries = presentedQueue(snapshot).all, index = Int(snapshot.currentIndex)
+        var marks = DulcetDJRow(isMaking: djRow.changes.contains(where: \.isComing))
+        for (step, change) in djRow.changes.enumerated() where change.id != nil {
+            let to = index + step + 1
+            guard entries.indices.contains(to), entries[to].rawId == change.to, entries[to - 1].rawId == change.from else { break }
+            // Too late for this one: the next song comes in as it is.
+            if step == 0, djRow.changing == nil, preload?.mix == nil,
+               change.exitAt < snapshot.currentSession?.positionMilliseconds ?? 0 { continue }
+            marks.mixed[DulcetQueueEntryID(entries[to].queueEntryId)] = TimeInterval(change.showsAt) / 1_000
+        }
+        return marks
+    }
+
+    private enum DJTurn { case plain, wait, mix(DjChange) }
+
+    /// How the song that follows is to come in, as far as that is known now.
+    private func djTurn(into next: String, after session: ApplePlaybackCoreSessionDto) -> DJTurn {
+        guard dj.isOn, canDJ, let question = djRow.question, question.session == session.playbackSessionId,
+              question.songs.dropFirst().first == next else { return .plain }
+        let mayWait = djRow.waitsUntil.map { routeRecoveryNow() < $0 } == true
+            && session.durationMilliseconds - session.positionMilliseconds > Self.djPatience
+        guard let change = djRow.changes.first else { return djRow.operation != nil && mayWait ? .wait : .plain }
+        guard change.from == session.rawId, change.to == next else { return .plain }
+        if change.id != nil {
+            return change.exitAt > session.positionMilliseconds + Self.djLead && change.exitAt <= session.durationMilliseconds ? .mix(change) : .plain
+        }
+        return change.isComing && mayWait ? .wait : .plain
+    }
+
+    /// Something new about the change that comes next, or about how long there still is for it.
+    private func settleDJ() {
+        guard let snapshot = queueClient.snapshot().snapshot, let session = snapshot.currentSession,
+              djRow.changing != session.playbackSessionId else { return }
+        guard let next = preload else {
+            guard djRow.holdsPreload else { return }
+            if case .wait = djTurn(into: djRow.question?.songs.dropFirst().first ?? "", after: session) { return }
+            djRow.holdsPreload = false
+            requestPreloadIfNeeded()
+            return
+        }
+        guard !next.endHeld else { return }
+        if let mix = next.mix, session.positionMilliseconds > mix.exitAt + 700 {
+            // It wasn't there in time. This song plays to its end, or to a later change.
+            djRow.question = nil
+            discardPreload(next, reason: "mix-missed")
+            requestPreloadIfNeeded()
+            return
+        }
+        switch djTurn(into: next.track.id.rawID, after: session) {
+        case let .mix(change) where change.id != next.mix?.id:
+            discardPreload(next, reason: "mix")
+            requestPreloadIfNeeded()
+        case .plain where next.mix != nil && !dj.isOn:
+            discardPreload(next, reason: "mix-off")
+            requestPreloadIfNeeded()
+        default: break
+        }
+    }
+
+    /// A file that begins with a change doesn't have all of its song, nor of the one before. What it hasn't got is
+    /// played from the song's own file: the same listen, from where the listener wants to be.
+    private func leaveMix(for position: Int64, session: ApplePlaybackCoreSessionDto) -> Bool {
+        guard currentMix?.sessionID == session.playbackSessionId || djRow.changing == session.playbackSessionId else { return false }
+        _ = record(.failedBeforeStart(attemptID: .init(session.attemptId), error: .transport), awaitingRouteRecovery: true)
+        let transition = queueClient.retryCurrentWithoutMix(failedAttemptId: session.attemptId,
+            resumePositionMilliseconds: max(0, position), shouldAutoPlay: routePlaybackWanted)
+        guard transition.errorKind == nil, let directive = transition.startDirective else { publish(transition); return true }
+        preloadLog.append("mix-left")
+        // The core would go on from the last place that was heard.
+        restoredStart = (directive.attemptId, max(0, position))
+        execute(.stop(commandID: commandID("leave-mix")))
+        start(directive, allowsUnavailableServerProbe: true,
+              continuingAtBoundary: progressingSessions.contains(session.playbackSessionId))
+        return true
+    }
+
+    private func forgetDJ() {
+        djRow.operation?.cancel()
+        djRow = DJRow()
+        currentMix = nil
+    }
+
     func receiveEngineEvent(_ event: DulcetPlaybackEvent) {
         if let pendingSeek, pendingSeek.attemptID == event.attemptID.rawValue {
             switch event {
@@ -3062,6 +3264,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             // A failed attempt is over. The core would read an interruption as the attempt
             // being paused, taking it out of Failed so Try Again had nothing to retry.
             if event.attemptID.rawValue == lastFailedAttemptID { return }
+        }
+        if case let .entranceBegan(attemptID) = event {
+            // The change is heard, and the song before it is still the one that plays.
+            if preload?.attemptID == attemptID.rawValue { djRow.changing = queueClient.snapshot().snapshot?.currentSession?.playbackSessionId }
+            return
         }
         if let preload, event.attemptID.rawValue == preload.attemptID,
            handlePreloadedAttemptEvent(event, preload: preload) {
@@ -3279,6 +3486,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
            let session = transition.snapshot?.currentSession,
            session.attemptId == attemptID.rawValue {
             noteRecoveryProgress(attemptID: attemptID, mediaPosition: mediaPosition, entryID: session.queueEntryId, beganProgress: false)
+            if dj.isOn {
+                if let at = djRow.nextAsk, routeRecoveryNow() >= at { askDJ() }
+                settleDJ()
+            }
             if deferredPreloadAttempt == attemptID.rawValue, routePlaybackWanted, !isTooEarlyToPreload(session) {
                 requestPreloadIfNeeded()
             }
@@ -3311,6 +3522,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                   transition.snapshot?.currentSession?.attemptId == attemptID.rawValue {
             // Current playback is established before its successor may compete for the server
             // (spec §12.8: current playback > preload).
+            askDJ()
             requestPreloadIfNeeded()
         }
         if case .buffering = event { goOnWithLighterAhead() }
@@ -3332,6 +3544,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func applyListeningPreference() {
         // Listening together, the queue is everyone's and every device changes songs at the same moment.
         let preference = listenLink == nil ? listeningSettings?.listeningPreference : nil
+        if preference != nil {
+            askDJ()
+            settleDJ()
+            publishAfterDJ()
+        }
         let autoplay = queueClient.setAutoplay(enabled: preference?.autoplayEnabled ?? false)
         let crossfade = queueClient.setCrossfadeSeconds(seconds: Int32(preference?.crossfadeSeconds ?? 0))
         if preference?.autoplayEnabled != true { cancelAutoplay(clearRetry: false) }
@@ -3812,7 +4029,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         guard preload == nil, account != nil else { return }
         if let until = preloadSuppressedUntil, routeRecoveryNow() < until { return }
         guard let snapshot = queueClient.snapshot().snapshot,
-              let session = snapshot.currentSession,
+              let session = snapshot.currentSession, djRow.changing != session.playbackSessionId,
               progressingSessions.contains(session.playbackSessionId) else { return }
         // Two unconstrained decoders can split a single connection evenly despite
         // URLSession priority. Require room for both with overhead, or give the current
@@ -3835,6 +4052,17 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         let trackID = DulcetProviderItemID(providerInstanceID: directive.providerInstanceId, rawID: directive.rawId)
+        askDJ()
+        var mix: DjChange?
+        switch djTurn(into: directive.rawId, after: session) {
+        case .plain: break
+        case let .mix(change): mix = change
+        case .wait:
+            djRow.holdsPreload = true
+            _ = queueClient.discardPreload(attemptId: directive.attemptId)
+            return
+        }
+        djRow.holdsPreload = false
         if preloadLookupRetry?.trackID != trackID { preloadLookupRetry = nil }
         guard let track = catalog[trackID] else {
             // Do this while the current item holds the audio assertion. Leaving the core
@@ -3910,25 +4138,27 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         }
         preloadRetry?.at = nil
         prepareSuccessor(directive, track: track, sourceContainer: sourceContainer,
-            session: session.playbackSessionId, checkedRate: false)
+            session: session.playbackSessionId, checkedRate: false, mix: mix)
     }
 
     private func prepareSuccessor(_ directive: ApplePlaybackStartDirectiveDto, track: DulcetTrack,
-        sourceContainer: AudioContainer, session: String, checkedRate: Bool) {
+        sourceContainer: AudioContainer, session: String, checkedRate: Bool, mix: DjChange? = nil) {
         var inFlight = DulcetPreloadInFlight(
             attemptID: directive.attemptId,
             sessionID: directive.playbackSessionId,
             track: track,
-            soundCheck: newSoundCheckSession(for: track)
+            // A mixed file has its level already.
+            soundCheck: mix == nil ? newSoundCheckSession(for: track) : DulcetSoundCheckSession(stereoGain: nil)
         )
+        inFlight.mix = mix
         if !checkedRate { preloadLog.append("registered") }
         let metadata = DulcetNowPlayingMetadata(
             title: track.title,
             artist: track.artistNames.joined(separator: ", "),
             albumTitle: track.albumTitle
         )
-        let atmos = asksForAtmos(track)
-        let automatic = nextStreamingQuality == .automatic && !atmos
+        let atmos = mix == nil && asksForAtmos(track)
+        let automatic = nextStreamingQuality == .automatic && !atmos && mix == nil
         let requestedQuality: StreamingQuality
         if automatic {
             if let choice = successorChoice, choice.session == session, choice.id == track.id {
@@ -3943,7 +4173,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         stereoOnceItems.remove(track.id)
         inFlight.asksForAtmos = atmos
         let remote = networkAvailable && serverAvailable ? wireClient : nil
-        let offline = downloadController?.offlinePlaybackAsset(
+        let offline = mix != nil ? nil : downloadController?.offlinePlaybackAsset(
             for: track,
             preferredQualityWireName: requestedQuality.wireName,
             allowLowerQualityFallback: remote == nil, asksForAtmos: atmos
@@ -4010,8 +4240,9 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 ? LegacyPlaybackPreference(format: .mp3, maxBitRateKbps: KotlinInt(int: 256))
                 : LegacyPlaybackPreference(format: nil, maxBitRateKbps: nil),
             legacyTimeOffset: nil,
-            atmos: atmos
-        ).withStreamingQuality(quality: requestedQuality)
+            atmos: atmos,
+            mix: mix?.id
+        ).withStreamingQuality(quality: mix == nil ? requestedQuality : .original)
         let wireSource = self.wireSource
         let identityAccess = accountIdentityAccess
         inFlight.resolve = resolvePlayback(wireClient, request) { [weak self] outcome in
@@ -4047,11 +4278,11 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                     return
                 }
                 self.preload?.corePlan = corePlan
-                self.deliverPreload(DulcetCorePlaybackPlanFactory.makePlan(
+                var plan = DulcetCorePlaybackPlanFactory.makePlan(
                     client: wireClient,
                     corePlan: corePlan,
                     metadata: metadata,
-                    duration: track.duration?.playbackTimeInterval,
+                    duration: mix.map { TimeInterval($0.duration) / 1_000 } ?? track.duration?.playbackTimeInterval,
                     retaining: wireSource,
                     fixtureRequestOrigin: self.fixtureRequestOrigin?(corePlan),
                     qualityRead: current.qualityRead,
@@ -4060,12 +4291,18 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                         self.preload?.resource = resource
                         if !self.routePlaybackWanted { resource.setPlaybackPaused(true) }
                     },
-                    wrapResource: self.cacheWrapper(
+                    // A song's own file is what the cache and the downloads have.
+                    wrapResource: mix != nil ? nil : self.cacheWrapper(
                         for: track,
                         qualityWireName: corePlan.isTranscoded ? requestedQuality.wireName : StreamingQuality.original.wireName,
                         cacheRemoteResponses: corePlan.mediaTimeOffsetMilliseconds == 0 && !corePlan.isAtmos
                     )
-                ))
+                )
+                plan.entrance = mix.map {
+                    DulcetPlaybackEntrance(after: .init(session), exitAt: TimeInterval($0.exitAt) / 1_000,
+                        offset: TimeInterval($0.offset) / 1_000, takesOver: TimeInterval($0.showsAt) / 1_000)
+                }
+                self.deliverPreload(plan)
             }
         }
         preload = inFlight
@@ -4714,6 +4951,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             )
         case let .rateChanged(attemptID, rate):
             queueClient.recordRateChanged(attemptId: attemptID.rawValue, rate: rate)
+        case .entranceBegan: queueClient.snapshot()
         case let .engineTornDown(attemptID, reason):
             queueClient.recordEngineTornDown(
                 attemptId: attemptID.rawValue,
@@ -4893,7 +5131,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             currentEntryIndex: queue.currentEntryIndex,
             autoplayActive: snapshot.autoplayActive,
             sleepTimer: sleepTimerState,
-            stationID: snapshot.station.map { DulcetStationKey(source: $0.source, id: $0.id) }
+            stationID: snapshot.station.map { DulcetStationKey(source: $0.source, id: $0.id) },
+            dj: djMarks(snapshot)
         )
     }
 
@@ -5052,7 +5291,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
                 currentEntryIndex: queue.currentEntryIndex,
                 autoplayActive: snapshot.autoplayActive,
                 sleepTimer: sleepTimerState,
-                stationID: snapshot.station.map { DulcetStationKey(source: $0.source, id: $0.id) }
+                stationID: snapshot.station.map { DulcetStationKey(source: $0.source, id: $0.id) },
+                dj: djMarks(snapshot)
             )
         ))
     }
@@ -5572,7 +5812,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         execute(.seek(commandID: command, position: position.playbackTimeInterval)) { [weak self] outcome in
             guard let self, pendingSeek?.commandID == command else { return }
             pendingSeek = nil
-            if case .rejected = outcome, unreportedJump?.commandID == command { unreportedJump = nil }
+            if case .rejected = outcome, unreportedJump?.commandID == command {
+                unreportedJump = nil
+                if leaveMix(for: position.playbackMilliseconds, session: session) { return }
+            }
             publish(queueClient.snapshot())
             settleAtmosSwitchNext()
         }

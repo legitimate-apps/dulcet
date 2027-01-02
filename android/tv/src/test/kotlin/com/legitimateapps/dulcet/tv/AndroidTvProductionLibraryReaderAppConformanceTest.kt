@@ -549,8 +549,9 @@ class AndroidTvProductionLibraryReaderAppConformanceTest {
             await("the album's menu") { exists("album.menu") }
             focus("album.addToPlaylist")
             keyAt("album.addToPlaylist", Key.DirectionCenter)
-            await("the chooser lists the playlist") { exists("playlists.add.item.0") && runCatching { cardWithText("playlists.add.item.", name) }.isSuccess }
-            val row = cardWithText("playlists.add.item.", name)
+            // The list may be read again right after it shows, so the card is taken in the moment it is seen.
+            var row = ""
+            await("the chooser lists the playlist") { runCatching { row = cardWithText("playlists.add.item.", name) }.isSuccess }
             stepTo(row, Key.DirectionDown, from = "playlists.add.new")
             keyAt(row, Key.DirectionCenter)
             await("the album appended on the server") { server.playlistEntries(id) == listOf(songs[0]) + songs }
@@ -563,8 +564,8 @@ class AndroidTvProductionLibraryReaderAppConformanceTest {
             stepTo("queue.add.playNext", Key.DirectionDown, from = "album.track.1.favourite")
             stepTo("queue.add.playlist", Key.DirectionDown, from = "queue.add.playNext")
             keyAt("queue.add.playlist", Key.DirectionCenter)
-            await("the chooser lists the playlist again") { runCatching { cardWithText("playlists.add.item.", name) }.isSuccess }
-            val again = cardWithText("playlists.add.item.", name)
+            var again = ""
+            await("the chooser lists the playlist again") { runCatching { again = cardWithText("playlists.add.item.", name) }.isSuccess }
             stepTo(again, Key.DirectionDown, from = "playlists.add.new")
             keyAt(again, Key.DirectionCenter)
             val expected = listOf(songs[0]) + songs + songs[1]

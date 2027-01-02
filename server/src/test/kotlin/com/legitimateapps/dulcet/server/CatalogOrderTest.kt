@@ -41,12 +41,12 @@ class CatalogOrderTest {
         "Eagles",
         "Édith",
         "Ezra",
+        "(Ghost) Riders…",
         "Zebra",
         "БГ",
         "東京事変",
         "!!!!!!!",
         "#1",
-        "(Ghost) Riders…",
         "100 gecs",
         "24K Magic",
     )
@@ -139,13 +139,13 @@ class CatalogOrderTest {
             val expectedAlbumsByName = listOf(
                 "África Album",
                 "Alpha Album",
+                "(Ghost) Riders…",
                 "The Midnight",
                 "Zebra Album",
                 "БГ Album",
                 "東京事変 Album",
                 "!!!!!!!",
                 "#1",
-                "(Ghost) Riders…",
                 "The 1975",
             )
             assertEquals(expectedAlbumsByName, fetchAlbums("alphabeticalByName", 100, 0))
@@ -227,7 +227,7 @@ class CatalogOrderTest {
             val v1Artists = fetchAllV1("/dulcet/v1/artists", "name", limit = 3)
             assertEquals(flatArtists, v1Artists, "Dulcet API /artists must match getArtists order")
 
-            // 6. A pre-upgrade Dulcet API cursor (lacking the order version) expires with 410 cursor-expired.
+            // 6. Pre-upgrade Dulcet API cursors (missing or older order version) expire with 410 cursor-expired.
             val queryHash = run {
                 val digest = java.security.MessageDigest.getInstance("SHA-256")
                 val payload = JsonObject(mapOf(
@@ -237,16 +237,18 @@ class CatalogOrderTest {
                 )).toString()
                 digest.digest(payload.toByteArray()).joinToString("") { "%02x".format(it) }
             }
-            val legacyCursor = CursorCodec(ctx).encode(
-                JsonObject(mapOf(
-                    "query" to JsonPrimitive(queryHash),
-                    "seed" to JsonPrimitive("seed"),
-                    "key" to JsonArray(listOf(JsonPrimitive("alpha"), JsonPrimitive("id-1"))),
-                )),
-            )
-            val expiredResp = runBlocking { client.get("/dulcet/v1/tracks?limit=3&cursor=$legacyCursor") { bearerAuth(token) } }
-            assertEquals(410, expiredResp.status.value, "legacy pre-upgrade cursor must return 410 cursor-expired")
-            assertTrue(runBlocking { expiredResp.body<String>() }.contains("cursor-expired"))
+            for (extra in listOf(emptyMap<String, JsonElement>(), mapOf("order" to JsonPrimitive(2)))) {
+                val staleCursor = CursorCodec(ctx).encode(
+                    JsonObject(mapOf(
+                        "query" to JsonPrimitive(queryHash),
+                        "seed" to JsonPrimitive("seed"),
+                        "key" to JsonArray(listOf(JsonPrimitive("0alpha"), JsonPrimitive("id-1"))),
+                    ) + extra),
+                )
+                val expiredResp = runBlocking { client.get("/dulcet/v1/tracks?limit=3&cursor=$staleCursor") { bearerAuth(token) } }
+                assertEquals(410, expiredResp.status.value, "pre-upgrade cursor must return 410 cursor-expired")
+                assertTrue(runBlocking { expiredResp.body<String>() }.contains("cursor-expired"))
+            }
         } finally {
             ctx.close()
             ctx.db.close()
@@ -370,6 +372,53 @@ class CatalogOrderTest {
             assertEquals(listOf("al2", "al1"), db.read { query("SELECT id FROM album ORDER BY name_order, id") { it.string("id") } })
             assertEquals(listOf("al2", "al1"), db.read { query("SELECT id FROM album ORDER BY artist_order, id") { it.string("id") } })
             assertEquals(listOf("ar2", "ar1"), db.read { query("SELECT id FROM artist ORDER BY name_order, id") { it.string("id") } })
+        }
+        root.toFile().deleteRecursively()
+    }
+
+    @Test fun leadingMarksAreLeftOutOnlyBeforeLettersAndDigits() {
+        val cases = listOf(
+            Triple("“Heroes”", "0heroes”", "H"),
+            Triple("’Til I Can Make It on My Own", "0til i can make it on my own", "T"),
+            Triple("¿Cómo así?", "0como asi?", "C"),
+            Triple("(Sittin’ On) The Dock of the Bay", "0sittin’ on) the dock of the bay", "S"),
+            Triple("…Baby One More Time", "0baby one more time", "B"),
+            Triple("\u2060Heroes", "0heroes", "H"),
+            Triple("#1 Hit", "11 hit", "#"),
+            Triple("\$ome \$exy", "1\$ome \$exy", "#"),
+            Triple("★★★", "1★★★", "#"),
+            Triple("&", "1&", "#"),
+            Triple("The “Heroes”", "0the “heroes”", "H"),
+            Triple("“The Heroes”", "0the heroes”", "T"),
+        )
+        for ((name, expectedKey, expectedLetter) in cases) {
+            assertEquals(expectedKey, catalogSortKey(name), "key for $name")
+            assertEquals(expectedLetter, indexLetter(name), "letter for $name")
+        }
+        assertEquals("0heroes”", catalogSortKey(sortName("The “Heroes”")))
+    }
+
+    @Test fun v16UpgradeRenewsKeysForLeadingMarksBumpsLastScanAndWritesNoJournalRows() {
+        val root = createTempDirectory("dulcet-order-v17")
+        val dbFile = root.resolve("catalog.db")
+        val oldStamp = "2026-12-30T12:00:00Z"
+        Db.open(dbFile).use { db ->
+            db.write {
+                execute("INSERT INTO artist(id,name,sort_name,name_order,album_count,song_count,search) VALUES('ar1','“Heroes”','“Heroes”','1“heroes”',1,1,'heroes'),('ar2','Zebra','Zebra','0zebra',1,1,'zebra')")
+                execute("INSERT INTO album(id,name,sort_name,name_order,album_artist,artist_order,artist_id,compilation,song_count,duration,size,created,search) VALUES('al1','…Baby','…Baby','1…baby','“Heroes”','1“heroes”','ar1',0,1,100.0,1000,1,'baby'),('al2','Zebra','Zebra','0zebra','Zebra','0zebra','ar2',0,1,100.0,1000,2,'zebra')")
+                execute("INSERT INTO track(id,path,folder_id,parent_dir,mtime,size,title,title_order,album,album_id,artist,artist_id,album_artist,album_artist_id,duration,bitrate,suffix,content_type,created,updated,search) VALUES('t1','1.flac',1,'',1,1,'“Heroes”','1“heroes”','…Baby','al1','“Heroes”','ar1','“Heroes”','ar1',100.0,320,'flac','audio/flac',1,1,'heroes'),('t2','2.flac',1,'',1,1,'Zebra','0zebra','Zebra','al2','Zebra','ar2','Zebra','ar2',100.0,320,'flac','audio/flac',2,2,'zebra')")
+                execute("INSERT OR REPLACE INTO meta(key,value) VALUES('last_scan',?)", oldStamp)
+                execute("PRAGMA user_version = 16")
+            }
+            val journalBefore = db.read { long("SELECT COUNT(*) FROM api_journal") }
+            Schema.migrate(db)
+            assertEquals(Schema.VERSION.toLong(), db.read { long("PRAGMA user_version") })
+            assertEquals(journalBefore, db.read { long("SELECT COUNT(*) FROM api_journal") })
+            assertNotEquals(oldStamp, db.read { string("SELECT value FROM meta WHERE key = 'last_scan'") })
+            assertEquals(listOf("t1", "t2"), db.read { query("SELECT id FROM track ORDER BY title_order, id") { it.string("id") } })
+            assertEquals(listOf("al1", "al2"), db.read { query("SELECT id FROM album ORDER BY name_order, id") { it.string("id") } })
+            assertEquals(listOf("al1", "al2"), db.read { query("SELECT id FROM album ORDER BY artist_order, id") { it.string("id") } })
+            assertEquals(listOf("ar1", "ar2"), db.read { query("SELECT id FROM artist ORDER BY name_order, id") { it.string("id") } })
         }
         root.toFile().deleteRecursively()
     }

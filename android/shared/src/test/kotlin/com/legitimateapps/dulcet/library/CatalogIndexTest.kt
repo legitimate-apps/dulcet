@@ -27,6 +27,28 @@ class CatalogIndexTest {
         assertEquals("T", CatalogIndex.letter("The End", skipsArticle = false))
         assertEquals("#", CatalogIndex.letter("1989", skipsArticle = false))
         assertEquals("#", CatalogIndex.letter("Кино", skipsArticle = false))
+        val marked = listOf(
+            "“Heroes”", "’Til I Can Make It on My Own", "¿Cómo así?", "(Sittin’ On) The Dock of the Bay",
+            "…Baby One More Time", "\u2060Alpha", "#1 Hit", "\$ome \$exy", "★★★", "&",
+        )
+        assertEquals(
+            listOf("H", "T", "C", "S", "B", "A", "#", "#", "#", "#"),
+            marked.map { CatalogIndex.letter(it, skipsArticle = false) },
+        )
+        assertEquals("H", CatalogIndex.letter("The “Heroes”", skipsArticle = true))
+        assertEquals("T", CatalogIndex.letter("“The Heroes”", skipsArticle = true))
+
+        assertEquals(
+            listOf("A", "H", "H", "I", "I", "#"),
+            CatalogIndex.rowLetters(listOf("Alpha", "“Heroes”", "Home", "Indigo", "“Intro”", "100 gecs"), skipsArticle = false),
+        )
+        val alone = listOf("Indigo", "“Jazz”", "Kite", "’Zoo", "100 gecs")
+        assertEquals(listOf("I", "J", "K", "Z", "#"), CatalogIndex.rowLetters(alone, skipsArticle = false))
+        assertEquals(listOf("#", "Z", "K", "J", "I"), CatalogIndex.rowLetters(alone.reversed(), skipsArticle = false))
+        val marksFirst = listOf("(Sittin’ On)", "“Heroes”", "“Alpha”", "#1 Hit", "Alpha", "Beta")
+        assertEquals(listOf("#", "#", "#", "#", "A", "B"), CatalogIndex.rowLetters(marksFirst, skipsArticle = false))
+        assertEquals(4, CatalogIndex.indexForLetter(marksFirst, "A", skipsArticle = false))
+        assertEquals(0, CatalogIndex.indexForLetter(marksFirst, "#", skipsArticle = false))
     }
 
     @Test

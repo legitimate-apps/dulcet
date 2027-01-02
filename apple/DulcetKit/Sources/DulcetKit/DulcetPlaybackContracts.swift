@@ -76,6 +76,26 @@ public struct DulcetNowPlayingMetadata: Equatable, Sendable {
     }
 }
 
+/// A change into this song was made ahead for the song before it (DJ mode): the file begins with that one's last
+/// seconds, the two already mixed, and goes on with this song alone.
+public struct DulcetPlaybackEntrance: Equatable, Sendable {
+    /// The listen it was made for. After any other, the file would begin with the wrong song.
+    public let after: DulcetPlaybackSessionID
+    /// Where that song leaves off, in its own seconds: the file begins in the same instant.
+    public let exitAt: TimeInterval
+    /// What this song's own clock shows where the file begins, below zero when that is before the song does.
+    public let offset: TimeInterval
+    /// The second of the file from which this song is the one that plays. Until then it is still the one before.
+    public let takesOver: TimeInterval
+
+    public init(after: DulcetPlaybackSessionID, exitAt: TimeInterval, offset: TimeInterval, takesOver: TimeInterval) {
+        self.after = after
+        self.exitAt = exitAt
+        self.offset = offset
+        self.takesOver = takesOver
+    }
+}
+
 public struct DulcetPlaybackPlan: Sendable, CustomStringConvertible, CustomDebugStringConvertible,
     CustomReflectable {
     public let playbackSessionID: DulcetPlaybackSessionID
@@ -97,6 +117,7 @@ public struct DulcetPlaybackPlan: Sendable, CustomStringConvertible, CustomDebug
     public var soundCheckSession: DulcetSoundCheckSession?
     /// While listening together: what every listener's device calls this song's audio.
     public var sharedName: String?
+    public var entrance: DulcetPlaybackEntrance?
 
     public init(
         playbackSessionID: DulcetPlaybackSessionID,
@@ -379,6 +400,9 @@ public enum DulcetPlaybackEvent: Equatable, Sendable {
         oldAttemptID: DulcetPlaybackAttemptID,
         newAttemptID: DulcetPlaybackAttemptID
     )
+    /// The change into the preloaded song is heard from now on. The song before stays the one that is reported on,
+    /// its time running past where it left off, until `advancedToPreloaded`.
+    case entranceBegan(attemptID: DulcetPlaybackAttemptID)
     case rateChanged(attemptID: DulcetPlaybackAttemptID, rate: Double)
     case engineTornDown(
         attemptID: DulcetPlaybackAttemptID,
@@ -404,6 +428,7 @@ public enum DulcetPlaybackEvent: Equatable, Sendable {
              let .skipped(attemptID, _, _), let .failedBeforeStart(attemptID, _),
              let .failedAfterPartial(attemptID, _, _), let .routeChanged(attemptID, _, _, _, _),
              let .interruptionBegan(attemptID, _), let .interruptionEnded(attemptID, _),
+             let .entranceBegan(attemptID),
              let .rateChanged(attemptID, _), let .engineTornDown(attemptID, _),
              let .sourceRefreshRequired(attemptID, _), let .observationResynced(attemptID, _):
             attemptID

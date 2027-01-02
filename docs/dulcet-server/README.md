@@ -393,6 +393,10 @@ steer it. Give the agent the tools of the job and nothing else: no shell, no fil
 program's help does that for Claude Code. An app that uses `/rest` finds the same requests in
 [dulcetPlaylistMaker](dulcet-playlist-maker-extension.md).
 
+## DJ mode
+
+[DJ changes](dulcet-dj-extension.md) let a worker with `dj:make` mix neighbouring songs for a `dulcetDj` client.
+
 ## Discover and Wishlist
 
 Optional independent version 1 extensions: [dulcetDiscover](dulcet-discover-extension.md) and

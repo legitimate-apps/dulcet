@@ -2173,7 +2173,7 @@ struct DulcetReaderItemMenuItems: View {
                 Button(DulcetStrings.shuffle, systemImage: "shuffle") { store.resolveAndPlay(item, shuffle: true, songs: songs) }
             }
             Menu { secondaryMenuItems } label: { Label(DulcetStrings.more, systemImage: "ellipsis.circle") }
-        } else { fullMenuItems }
+        } else if item.kind == .album { albumMenuItems } else { fullMenuItems }
 #elseif os(macOS)
         if item.kind == .artist {
             Section(item.displayTitle) { fullMenuItems }
@@ -2230,6 +2230,54 @@ struct DulcetReaderItemMenuItems: View {
         }
         DulcetPlaylistItemMenuItems(item: item, offersChanges: offersPlaylistChanges)
     }
+
+#if os(iOS)
+    /// As a song's menu and Music's album menu: three icons in one row, then what plays, where it leads and where it is kept.
+    @ViewBuilder private var albumMenuItems: some View {
+        ControlGroup {
+            if albumHasWaitingForWiFi || albumOffersDownload {
+                Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
+                    store.resolveAndDownload(item, knownTracks: albumTracks, downloadNow: albumHasWaitingForWiFi)
+                }
+                .accessibilityIdentifier("dulcet.album.download")
+            } else if albumOffersRemoveDownload {
+                removeDownload(DulcetStrings.remove)
+            }
+            if let target = item.favouriteTarget { DulcetFavouriteMenuItem(target: target, published: item.isFavourite, short: true) }
+            DulcetShareCollectionMenuItem(item: item, complete: complete, count: count, short: true)
+        }
+        if offersPlayActions {
+            Section {
+                Button(DulcetStrings.play, systemImage: "play") { store.resolveAndPlay(item, shuffle: false, songs: songs) }
+                Button(DulcetStrings.shuffle, systemImage: "shuffle") { store.resolveAndPlay(item, shuffle: true, songs: songs) }
+                if store.queueEditingEnabled {
+                    Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: true, songs: songs) }
+                    Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: false, songs: songs) }
+                }
+            }
+        }
+        if let artistID = item.artistID {
+            Section {
+                Button { store.showReaderPage(.artist(artistID)) } label: {
+                    DulcetPlaceLabel(title: DulcetStrings.goToArtist, name: item.artistName, symbol: "music.mic")
+                }
+            }
+        }
+        Section {
+            DulcetPlaylistItemMenuItems(item: item, offersChanges: offersPlaylistChanges)
+            if let target = item.favouriteTarget { DulcetMyLibraryButton(target: target, menu: true) }
+            DulcetLibraryPinControl(item: item, menu: true)
+            // Part of it is here: the icon offers the rest.
+            if albumOffersRemoveDownload, albumHasWaitingForWiFi || albumOffersDownload { removeDownload(DulcetStrings.removeDownload) }
+        }
+    }
+
+    private func removeDownload(_ title: String) -> some View {
+        Button(title, systemImage: "minus.circle", role: .destructive) { store.resolveAndRemoveDownload(item, knownTracks: albumTracks) }
+            .accessibilityLabel(DulcetStrings.removeDownload)
+            .accessibilityIdentifier("dulcet.album.remove-download")
+    }
+#endif
 
     /// Grouped as Music's album menu is, a divider between each: play, queue, keep and mark
     /// (pin, library, favorite, download), then go elsewhere (artist, playlists).
@@ -2573,18 +2621,26 @@ struct DulcetLargePageTitle: ViewModifier {
 
 #if os(iOS)
     /// An iPad's bar shows an opened page's name small and centred whatever is asked of it, so the
-    /// page draws the name itself (``DulcetLibraryLineRow``).
-    static var standsInPage: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    /// page draws the name itself (``DulcetLibraryLineRow``). So does an iPhone's page whose name is too long for
+    /// the bar, which would cut it off: "Because You Play Cha…".
+    @MainActor static func standsInPage(_ title: String) -> Bool {
+        guard UIDevice.current.userInterfaceIdiom != .pad else { return true }
+        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .largeTitle).pointSize, weight: .bold)
+        return (title as NSString).size(withAttributes: [.font: font]).width > UIScreen.main.bounds.width - 2 * DulcetSpacing.md
+    }
 #endif
 
     @ViewBuilder func body(content: Content) -> some View {
 #if os(iOS)
         if page == nil {
             content.dulcetNavigationTitle(title)
-        } else if !Self.standsInPage {
+        } else if !Self.standsInPage(title) {
             content.dulcetNavigationTitle(title).toolbarTitleDisplayMode(.large)
         } else if isNamedInside {
             content
+        } else if UIDevice.current.userInterfaceIdiom == .phone {
+            // An iPhone's bar shows a name it was asked to remove until the page is first scrolled.
+            content.dulcetDetailNavigationTitle(title, visible: scrolledAway)
         } else if #available(iOS 18.0, *) {
             // Hidden, not empty: the back button and VoiceOver still read the name.
             content.dulcetNavigationTitle(title)
@@ -2991,7 +3047,7 @@ struct DulcetReaderAlbumGridView: View {
                 title: title,
                 keepsTVNavigationBar: keepsTVNavigationBar,
                 windowModel: model,
-                order: category.map { store.listOrder($0) },
+                order: category.map { store.listOrder($0, shown: model.window?.listOrder) },
                 catalogIndexModel: DulcetCatalogIndex.isAvailable(for: query, albumsSort: model.window?.listOrder ?? "title") ? model : nil,
                 tvControls: tvControls(model)
             ) { width in
@@ -3014,6 +3070,7 @@ struct DulcetReaderAlbumGridView: View {
 #endif
                 DulcetReaderListBody(model: model) { _ in
                     DulcetReaderGrid(model: model, width: width, tileSubtitle: DulcetListOrder.albumLine(model.window?.listOrder), showsLibraryQuickActions: true)
+                        .dulcetAwaitingOrder(store.awaitsOrder(category, model))
                 }
             }
 #if os(macOS)

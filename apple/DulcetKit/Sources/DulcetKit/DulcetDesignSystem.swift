@@ -50,6 +50,10 @@ enum DulcetMetrics {
     static let joinBoxSize = CGSize(width: 48, height: 60)
     static let joinBoxDigitSize: CGFloat = 30
     static let joinBoxCornerRadius: CGFloat = 10
+    /// AutoPlay and DJ mode, in Up Next's header.
+    static let queueSwitchSize: CGFloat = 36
+    /// One of the two discs between songs that are mixed.
+    static let queueJointSize: CGFloat = 7
     /// A form on a television, in the middle of the screen.
     static let tvFormWidth: CGFloat = 1200
     static let sidebarMinWidth: CGFloat = 210

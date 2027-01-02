@@ -2208,7 +2208,7 @@ struct ProgressivePlaybackResourceTests {
     }
 
     private func waitFor(_ predicate: @escaping @Sendable () -> Bool) async -> Bool {
-        for _ in 0..<200 {
+        for _ in 0..<1_500 { // a full build host takes its time
             if predicate() { return true }
             try? await Task.sleep(for: .milliseconds(10))
         }

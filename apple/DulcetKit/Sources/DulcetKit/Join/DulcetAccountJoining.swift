@@ -177,7 +177,11 @@ struct DulcetDeviceRows: View {
 #else
 #if os(iOS)
                 Button { model.page = .add } label: {
-                    HStack { Label(DulcetStrings.addDevice, systemImage: "plus.circle"); Spacer(); Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary) }
+                    HStack {
+                        Label { Text(DulcetStrings.addDevice) } icon: { Image(systemName: "plus.circle").foregroundStyle(.tint) }
+                        Spacer()
+                        Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
                         .contentShape(Rectangle())
                 }
                 .dulcetForeground(.primaryTextOnControl)

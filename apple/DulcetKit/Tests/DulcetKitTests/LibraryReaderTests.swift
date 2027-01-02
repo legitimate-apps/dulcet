@@ -2117,6 +2117,20 @@ func reconnectFromTheLibraryConnectsInPlaceAndSavesTheReachedAddress() throws {
     #expect(store.snapshot.state == .libraryBrowse)
 }
 
+@Test(arguments: [DulcetSidebarDestination.listenNow, .browse, .radio, .library, .search]) @MainActor
+func tryAgainThatFailsLeavesThePersonOnThePage(_ page: DulcetSidebarDestination) {
+    let connector = ReaderTestConnector()
+    let (store, _, _) = readerModeStore(
+        persisted: DulcetAccountConnectRequest(serverURL: "https://music.example.invalid", username: "listener",
+                                               password: "fixture-password", allowLocalHTTP: false),
+        providerInstanceID: "provider-reader", factory: RecordingReaderFactory(), connector: connector, browser: ForbiddenLibraryBrowser())
+    store.navigate(to: page)
+    store.submitAccountConnection()
+    #expect(store.selectedDestination == page)
+    connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: .transportUnreachable, serverName: "Music"))))
+    #expect(store.selectedDestination == page)
+}
+
 @Test @MainActor
 func aReaderPageFromAnotherDestinationOpensLibraryOnIt() {
     let factory = RecordingReaderFactory()

@@ -109,8 +109,9 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
     val text = if (searchable) query.trim() else ""
     fun matches(id: String) = name(id).contains(text, ignoreCase = true)
     val connections = state.connections.filter { matches(it.service) }
-    val offers = state.offered.filter(::matches)
-    val more = state.offeredBelow.filter(::matches)
+    fun isOpen(id: String) = matches(id) && state.connections.none { it.own && it.service == id }
+    val offers = state.offered.filter(::isOpen)
+    val more = state.offeredBelow.filter(::isOpen)
     Scaffold(contentWindowInsets = WindowInsets(0), modifier = Modifier.testTag("account.streaming.page"), topBar = {
         Column {
             TopAppBar(title = { Text(stringResource(R.string.streaming_services)) }, navigationIcon = {
@@ -138,7 +139,8 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
             val offer: @Composable (String) -> Unit = { service ->
                 val kind = state.kinds[service]
                 SettingRow(title = name(service),
-                    supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.joinToString("\u00A0· "),
+                    supporting = if (state.connections.any { it.service == service }) stringResource(SharedR.string.streaming_own_account)
+                        else listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.joinToString("\u00A0· "),
                     leading = { ServiceIcon(service, kind, account) }, tag = "streaming.offered.$service",
                     trailing = { ConnectButton(service, name(service), stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service, app) } })
             }

@@ -21,7 +21,7 @@ Compatibility is proven by the suite in CONFORMANCE.md.
   Token prefixes: dulcet_at_, dulcet_rt_, dulcet_pat_.
 - Scopes: catalog:read, media:read, user:read, user:write, user:delete (removals: delete playlist or
   entries, remove from My Library, delete a play), plays:write, playlist:make (a playlist worker's
-  only scope), account, admin, offline_access.
+  only scope), dj:make (DJ rows and files), account, admin, offline_access.
 - Names: "sources" are the server's top-level folders (/sources, sourceId); "library" means only the
   user's My Library (/me/library, scope=library).
 - Ids: opaque strings, unique across all types, stable across retags and moves, never reused (even

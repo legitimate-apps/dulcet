@@ -39,7 +39,7 @@ public enum DulcetCatalogIndex {
     ) -> Bool {
         switch query {
         case .songs:
-            return songsSort.lowercased() == "title"
+            return ["title", "artist"].contains(songsSort.lowercased())
         case .artists:
             return artistsSort.lowercased() == "title"
         case .allAlbums:
@@ -56,16 +56,90 @@ extension DulcetCatalogIndex {
     /// The words an artist's name is filed without. Core sorts by the same ones.
     private nonisolated static let articles = ["The ", "El ", "La ", "Los ", "Las ", "Le ", "Les "]
 
-    /// The letter a name is filed under; "#" for one that starts with none from A to Z.
-    nonisolated static func letter(of name: String, skipsArticle: Bool) -> String {
+    private nonisolated static func isLeadingMark(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .connectorPunctuation, .dashPunctuation, .openPunctuation, .closePunctuation,
+             .initialPunctuation, .finalPunctuation, .otherPunctuation,
+             .format, .control, .spaceSeparator, .lineSeparator, .paragraphSeparator:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private nonisolated static func isLetterOrDigit(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+             .decimalNumber:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Leaves out leading punctuation, format, control and space characters when a letter or digit follows.
+    nonisolated static func stripLeadingMarks(_ value: Substring) -> Substring {
+        let scalars = value.unicodeScalars
+        var index = scalars.startIndex
+        while index < scalars.endIndex, isLeadingMark(scalars[index]) {
+            index = scalars.index(after: index)
+        }
+        guard index > scalars.startIndex, index < scalars.endIndex, isLetterOrDigit(scalars[index]) else {
+            return value
+        }
+        return Substring(scalars[index...])
+    }
+
+    private nonisolated static func trimForIndex(_ name: String, skipsArticle: Bool) -> Substring {
         var name = Substring(name).drop { $0.isWhitespace }
         if skipsArticle, let article = articles.first(where: { name.count > $0.count && name.prefix($0.count).lowercased() == $0.lowercased() }) {
             name = name.dropFirst(article.count).drop { $0.isWhitespace }
         }
-        guard let first = name.first else { return "#" }
+        return name
+    }
+
+    private nonisolated static func asciiLetter(of value: Substring) -> String {
+        guard let first = value.first else { return "#" }
         let folded = String(first).folding(options: [.diacriticInsensitive, .widthInsensitive, .caseInsensitive], locale: nil).uppercased()
         guard let letter = folded.first, letter.isASCII, letter.isLetter else { return "#" }
         return String(letter)
+    }
+
+    /// The letter a name is filed under; "#" for one that starts with none from A to Z.
+    nonisolated static func letter(of name: String, skipsArticle: Bool) -> String {
+        asciiLetter(of: stripLeadingMarks(trimForIndex(name, skipsArticle: skipsArticle)))
+    }
+
+    /// The heading letter of each row in the order it stands in. A row behind a mark keeps its letter where that fits
+    /// between its neighbours; a server that sorts the marks elsewhere has it under "#".
+    nonisolated static func rowLetters(of entries: [(name: String, skipsArticle: Bool)]) -> [String] {
+        var letters: [String] = []
+        var marked: [Bool] = []
+        for entry in entries {
+            let name = trimForIndex(entry.name, skipsArticle: entry.skipsArticle)
+            let bare = stripLeadingMarks(name)
+            letters.append(asciiLetter(of: bare))
+            marked.append(letters.last != "#" && bare.startIndex != name.startIndex)
+        }
+        guard marked.contains(true) else { return letters }
+        let plain = letters.indices.filter { !marked[$0] && letters[$0] != "#" }
+        let falls = plain.first.map { letters[$0] } ?? "" > plain.last.map { letters[$0] } ?? ""
+        var following: [String?] = Array(repeating: nil, count: letters.count)
+        for index in letters.indices.dropLast().reversed() {
+            following[index] = marked[index + 1] ? following[index + 1] : letters[index + 1]
+        }
+        var previous: String?
+        for index in letters.indices {
+            let letter = letters[index]
+            if marked[index], letter != previous {
+                let before = previous == "#" ? nil : previous
+                let after = following[index] == "#" ? nil : following[index]
+                let (low, high) = falls ? (after, before) : (before, after)
+                if before == nil && after == nil || letter < low ?? letter || letter > high ?? letter { letters[index] = "#" }
+            }
+            previous = letters[index]
+        }
+        return letters
     }
 
     /// Whether `letter` begins after `previous`. One out of order is a list sorted by something else, such
@@ -76,7 +150,6 @@ extension DulcetCatalogIndex {
     }
 }
 
-#if os(iOS)
 /// A row of an alphabetical list, or the letter over the rows that start with it. A flat list of them
 /// lets a `List` count its rows without building them.
 enum DulcetLetteredRow: Identifiable {
@@ -92,14 +165,17 @@ enum DulcetLetteredRow: Identifiable {
         }
     }
 
-    static func rows(_ items: [DulcetReaderItem], lettered: Bool) -> [DulcetLetteredRow] {
+    nonisolated static func rows(_ items: [DulcetReaderItem], lettered: Bool, byArtist: Bool = false) -> [DulcetLetteredRow] {
         var rows: [DulcetLetteredRow] = []
         rows.reserveCapacity(items.count + DulcetCatalogIndex.letters.count)
+        let letters = lettered ? DulcetCatalogIndex.rowLetters(of: items.map {
+            (byArtist ? $0.artistName ?? "" : $0.title ?? "", byArtist || $0.kind != .track)
+        }) : []
         var previous: String?
         for (index, item) in items.enumerated() {
             var underHeading = false
             if lettered {
-                let letter = DulcetCatalogIndex.letter(of: item.title ?? "", skipsArticle: item.kind != .track)
+                let letter = letters[index]
                 underHeading = DulcetCatalogIndex.begins(letter, after: previous)
                 if underHeading { rows.append(.heading(letter, over: item.id)) }
                 previous = letter
@@ -110,6 +186,7 @@ enum DulcetLetteredRow: Identifiable {
     }
 }
 
+#if os(iOS)
 struct DulcetLetterHeading: View {
     let letter: String
 

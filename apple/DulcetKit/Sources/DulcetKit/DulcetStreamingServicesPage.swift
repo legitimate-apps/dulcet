@@ -23,8 +23,9 @@ struct DulcetStreamingServicesPage: View {
         let text = searchable ? query.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let matches = { (id: String) in text.isEmpty || services.name(of: id).localizedStandardContains(text) }
         let connections = services.connections.filter { matches($0.service) }
-        let offers = services.offered.filter(matches)
-        let more = services.offeredBelow.filter(matches)
+        let isOpen = { (id: String) in matches(id) && !services.connections.contains { $0.isOwn && $0.service == id } }
+        let offers = services.offered.filter(isOpen)
+        let more = services.offeredBelow.filter(isOpen)
         return Form {
             if !connections.isEmpty {
                 Section {
@@ -144,6 +145,8 @@ struct DulcetStreamingServicesPage: View {
 
     /// What the service asks of a person, and whether anybody has heard it play here.
     private func needs(_ service: String) -> String? {
+        // It stands above already, shared by somebody else.
+        if services.connections.contains(where: { $0.service == service }) { return DulcetStrings.streamingOwnAccount }
         guard let kind = services.kinds[service] else { return nil }
         let words = [kind.needs, kind.isTried ? nil : DulcetStrings.streamingUntested].compactMap { $0 }
         return words.isEmpty ? nil : words.joined(separator: "\u{00A0}· ")
@@ -169,6 +172,7 @@ struct DulcetStreamingServicesPage: View {
 struct DulcetStreamingServiceIcon: View {
     let service: String
     var kind: DulcetStreamingKind?
+    var isLarge = false
     @Environment(DulcetPresentationStore.self) private var store
     @State private var symbol: Image?
     @State private var requested: DulcetArtworkReference?
@@ -181,6 +185,8 @@ struct DulcetStreamingServiceIcon: View {
     var body: some View {
 #if os(tvOS)
         let size = DulcetMetrics.rowArtworkSize
+#else
+        let size = isLarge ? size * 2 : size
 #endif
         RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
             .fill(color)
@@ -237,6 +243,7 @@ private struct DulcetStreamingStepSheet: View {
     private struct Page: Identifiable { let id: URL }
     @State private var opened: Page?
     @State private var back = DulcetServiceSignInBack()
+    @FocusState private var focused: String?
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -271,7 +278,7 @@ private struct DulcetStreamingStepSheet: View {
         }
 #if os(macOS)
         // A service shows a Mac its page for a desktop, SoundCloud's at least 1040 wide.
-        .frame(width: services.step?.isSignIn == true ? 1060 : 460, height: services.step?.isSignIn == true ? 700 : 420) // design-token: allow a Mac sheet has a size of its own
+        .frame(width: services.step?.isSignIn == true ? 1060 : 460, height: services.step?.isSignIn == true ? 700 : macHeight) // design-token: allow a Mac sheet has a size of its own
 #endif
         .interactiveDismissDisabled(!typed.isEmpty)
         .onChange(of: services.step?.url, initial: true) { _, url in if services.step?.kind == .open { show(url) } }
@@ -281,6 +288,18 @@ private struct DulcetStreamingStepSheet: View {
 #endif
     }
 
+#if os(macOS)
+    /// As tall as what is asked, up to the height where the form scrolls.
+    private var macHeight: CGFloat {
+        guard let step = services.step, step.kind == .form, !asksNothing else { return 420 }
+        let rows = step.fields.filter { !$0.isExtra }.reduce(CGFloat(0)) { sum, field in
+            sum + 36 + (field.help == nil ? 0 : 32) + (field.error == nil ? 0 : 20) + (field.link == nil ? 0 : 24)
+        }
+        let words = [step.text, step.error].compactMap(\.self).reduce(CGFloat(0)) { $0 + 18 * CGFloat(1 + $1.count / 55) }
+        return min(420, 184 + rows + words + (step.fields.contains(where: \.isExtra) ? 56 : 0))
+    }
+
+#endif
     private func show(_ url: URL?) {
 #if os(iOS)
         opened = url.map(Page.init)
@@ -291,8 +310,13 @@ private struct DulcetStreamingStepSheet: View {
 
     private var page: some View {
         VStack(spacing: DulcetSpacing.lg) {
+            if let service = services.step?.service {
+                DulcetStreamingServiceIcon(service: service, kind: services.kinds[service], isLarge: true)
+            }
             if let code = services.step?.code {
                 Text(code).font(.largeTitle.monospaced().weight(.semibold)).dulcetSelectableText()
+            } else if let title = services.step?.title {
+                Text(title).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
             }
             if let text = services.step?.text {
                 Text(text).multilineTextAlignment(.center).dulcetForeground(.secondaryTextOnWindow)
@@ -319,7 +343,17 @@ private struct DulcetStreamingStepSheet: View {
                         services.answer(found.map { .init(key: $0.key, value: $0.value, isSwitch: false) })
                     }
                     .ignoresSafeArea(edges: .bottom)
-                    .background { ProgressView() } // Seen once the page is done.
+                    // Seen until the page is there, and again once it is done.
+                    .background { if !back.hasFailed { ProgressView() } }
+                    .overlay {
+                        if back.hasFailed {
+                            ContentUnavailableView {
+                                Label(DulcetStrings.serverUnreachableTitle(services.name(of: step.service)), systemImage: "wifi.exclamationmark")
+                            } actions: {
+                                Button(DulcetStrings.tryAgain) { back.tryAgain() }.buttonStyle(.bordered).buttonBorderShape(.capsule)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -353,7 +387,11 @@ private struct DulcetStreamingStepSheet: View {
         }
         .formStyle(.grouped)
         .disabled(services.isSending)
+        .onSubmit { if let next = typedFields.drop(while: { $0.id != focused }).dropFirst().first { focused = next.id } else if isComplete { send() } }
+        .task(id: fields) { focused = typedFields.first?.id }
     }
+
+    private var typedFields: [DulcetStreamingStep.Field] { (services.step?.fields ?? []).filter { !$0.isExtra && ($0.kind == .text || $0.kind == .secret) } }
 
     @ViewBuilder
     private func field(_ field: DulcetStreamingStep.Field) -> some View {
@@ -364,11 +402,14 @@ private struct DulcetStreamingStepSheet: View {
             case .switch: Toggle(field.label ?? field.id, isOn: Binding(get: { value.wrappedValue == "true" }, set: { value.wrappedValue = $0 ? "true" : "false" }))
             case .choice:
                 Picker(field.label ?? field.id, selection: value) { ForEach(field.options, id: \.self) { Text($0.title).tag($0.value) } }
-            case .secret: SecureField(field.label ?? field.id, text: value)
+            case .secret:
+                SecureField(field.label ?? field.id, text: value)
+                    .textContentType(.password).focused($focused, equals: field.id).submitLabel(typedFields.last == field ? .go : .next)
             case .text:
                 TextField(field.label ?? field.id, text: value).autocorrectionDisabled()
+                    .textContentType(field.id == "username" ? .username : nil).focused($focused, equals: field.id).submitLabel(typedFields.last == field ? .go : .next)
 #if os(iOS)
-                    .textInputAutocapitalization(.never)
+                    .textInputAutocapitalization(.never).keyboardType(field.id == "username" ? .emailAddress : .default)
 #endif
             }
             if let help = field.help, !help.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

@@ -11,7 +11,7 @@ import java.time.Instant
  * item that disappears and comes back keeps its stars, ratings, play counts and membership.
  */
 object Schema {
-    internal const val VERSION = 16
+    internal const val VERSION = 17
 
     private val migrations: List<String> = listOf(
         """
@@ -412,13 +412,13 @@ object Schema {
     }
 
     /**
-     * Schema v15: stored alphabetical sort keys so letters of any script (accents folded) sort
-     * before numbers and signs, backed by B-tree indexes. Runs inside [migrate]'s single WAL
-     * transaction, so an interrupted run rolls back cleanly and retries on next start. Drops the
-     * catalog update triggers around the backfill (reinstalled immediately by [installJournal] in
-     * the same transaction) so no spurious journal rows are written, and advances `last_scan` when
-     * present so OpenSubsonic clients holding earlier pages rebase rather than stitch across the
-     * sort change.
+     * Schema v15 (and v17, after leading marks stopped deciding order): stored alphabetical sort
+     * keys so letters of any script (accents folded) sort before numbers and signs, backed by
+     * B-tree indexes. Runs inside [migrate]'s single WAL transaction, so an interrupted run rolls
+     * back cleanly and retries on next start. Drops the catalog update triggers around the backfill
+     * (reinstalled immediately by [installJournal] in the same transaction) so no spurious journal
+     * rows are written, and advances `last_scan` when present so OpenSubsonic clients holding
+     * earlier pages rebase rather than stitch across the sort change.
      */
     private fun migrateCatalogOrder(s: Db.Session) = with(s) {
         fun columns(table: String): Set<String> = query("PRAGMA table_info($table)") { it.string("name") }.toSet()
@@ -496,7 +496,7 @@ object Schema {
                 execute("PRAGMA user_version = ${version + 1}")
                 current = version + 1
             }
-            if (current < 15) migrateCatalogOrder(this)
+            if (current < 17) migrateCatalogOrder(this)
             if (current < 16) migratePlaylistMembers(this)
             installLyrics(this)
             installJournal(this)
