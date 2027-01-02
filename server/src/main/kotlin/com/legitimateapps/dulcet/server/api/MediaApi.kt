@@ -71,6 +71,12 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
 
     fun requested(call: Call): Media {
         val id = call.required("id")
+        if (call.method == "stream") call.param("mix")?.let { mix ->
+            val path = ctx.db.read {
+                ctx.dj.files.use(mix, id) { ctx.access.canReadCatalog(call.user.id, "track", it) }
+            } ?: throw SubsonicError.notFound("Mix")
+            return Media(id, path, "flac", "audio/flac", 0, "flac", null, null, null)
+        }
         return (if (call.param("rendition") == "atmos") atmos(id, call) else media(id, call)) ?: throw SubsonicError.notFound("Song")
     }
 
@@ -152,7 +158,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
 
     return mapOf(
         "stream" to stream@{ call ->
-            call.param("id")?.takeIf(ctx.serviceSongs::isId)?.let { id ->
+            if (call.param("mix") == null) call.param("id")?.takeIf(ctx.serviceSongs::isId)?.let { id ->
                 ctx.serviceSongs.serve(call, id, prefetch(call))
                 return@stream Reply.Handled
             }
@@ -162,7 +168,7 @@ fun mediaHandlers(ctx: ServerContext): Map<String, Handler> {
             val maxBitRate = call.int("maxBitRate", 0)
             val offset = call.int("timeOffset", 0)
             val target = when {
-                call.param("rendition") == "atmos" -> null
+                call.param("mix") == null && call.param("rendition") == "atmos" -> null
                 format == "raw" -> null
                 format != null -> OutputFormat.byLegacyName(format) ?: if (format.equals(media.suffix, true)) null else OutputFormat.MP3
                 maxBitRate > 0 && (media.bitrate == 0 || media.bitrate > maxBitRate) -> OutputFormat.MP3
