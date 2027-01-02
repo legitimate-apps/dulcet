@@ -9056,6 +9056,12 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2027-01-02 — DJ questions: queue order and what goes next.** `dulcetDj` v2 adds `getDulcetDjOrder`
+and `getDulcetDjNext`, waiting up to 4 seconds for a live answer from a worker with `dj:make` over
+`/dulcet/v1/dj/questions/claim` and `/dj/questions/{question}`. Nothing is stored on disk or in the
+database, at most 50 questions wait at once, and access is checked before asking and again before
+answering.
+
 **2027-01-02 — DJ mode: Up Next mixes its songs (§12.8, §12.10).** Where the server answers `getDulcetDjChanges` with a
 worker, Up Next on iPhone, iPad and Mac has a DJ button beside AutoPlay's and, while it is on, one dial from whole songs to
 best parts with showy mixes. Two discs between two covers mark a change that is ready. The app asks for the songs ahead. At

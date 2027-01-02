@@ -17,6 +17,7 @@ internal data class DjRequest(val songs: List<String>, val keep: Int, val show: 
 
 internal class Dj(private val ctx: ServerContext) {
     val files = DjFiles(ctx.config)
+    val questions = DjQuestions(ctx, this)
     /** One player: two of one person's devices name the same app, and each has its own song playing. */
     private data class Client(val user: String, val name: String, val playing: String?)
     private class Row(val user: String, val request: DjRequest, var seen: Long) {
@@ -28,11 +29,23 @@ internal class Dj(private val ctx: ServerContext) {
     private val rows = linkedMapOf<Client, Row>()
     private val workers = mutableMapOf<Principal, Long>()
     private val revision = MutableStateFlow(0L)
-    private fun now() = System.nanoTime() / 1_000_000
+    internal fun now() = System.nanoTime() / 1_000_000
 
     private fun forget(at: Long) {
         rows.values.removeIf { at - it.seen >= 180_000 }
         workers.values.removeIf { at - it >= 90_000 }
+    }
+
+    private fun online(user: String) = workers.keys.any { p ->
+        val worker = ctx.apiAuth.currentPrincipal(p)
+        worker != null && MAKE in worker.scopes && (worker.user.isAdmin || worker.user.id == user)
+    }
+
+    internal fun workerOnline(user: String) = synchronized(rows) { forget(now()); online(user) }
+
+    internal fun seeWorker(p: Principal, asked: Long) = synchronized(rows) {
+        forget(now())
+        workers[p] = maxOf(asked, workers[p] ?: asked)
     }
 
     private class Song(val title: String, val artist: String, val album: String, val disc: Int?, val track: Int?, val duration: Long, val path: String) {
@@ -55,10 +68,7 @@ internal class Dj(private val ctx: ServerContext) {
             synchronized(rows) {
                 val at = now()
                 forget(at)
-                val online = workers.keys.any { p ->
-                    val worker = ctx.apiAuth.currentPrincipal(p)
-                    worker != null && MAKE in worker.scopes && (worker.user.isAdmin || worker.user.id == user)
-                }
+                val online = online(user)
                 if (request.songs.isEmpty()) return@synchronized online to null
                 val previous = rows[client]
                 if (previous?.request == request) {

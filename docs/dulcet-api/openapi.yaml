@@ -54,7 +54,7 @@ security:
 
 tags:
   - name: DJ
-    description: Optional. A worker makes changes between songs in the order the listener gives.
+    description: Optional. A worker makes changes between songs, orders a queue and suggests what goes next.
   - name: Playlist maker
     description: Optional. Playlists made on request by a model outside the server, and the jobs a worker fetches for it.
   - name: Wish jobs
@@ -6130,6 +6130,82 @@ paths:
           $ref: '#/components/responses/Default'
         default:
           $ref: '#/components/responses/Default'
+  /dj/questions/claim:
+    post:
+      tags: [DJ]
+      operationId: claimDjQuestion
+      summary: Take the newest open question
+      description: |
+        The token serves its own account, or all accounts for an administrator. The worker is
+        present for 90 seconds after asking. Each question is offered once.
+      security:
+        - oauth2: [dj:make]
+        - personalToken: [dj:make]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                wait: {type: integer, minimum: 0, maximum: 30, default: 0, description: Seconds to wait.}
+      responses:
+        '200':
+          description: One waiting question.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DjQuestion'
+        '204':
+          description: No question available.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Default'
+  /dj/questions/{question}:
+    post:
+      tags: [DJ]
+      operationId: answerDjQuestion
+      summary: Answer a claimed question
+      security:
+        - oauth2: [dj:make]
+        - personalToken: [dj:make]
+      parameters:
+        - {name: question, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [songs]
+              properties:
+                songs:
+                  type: array
+                  maxItems: 2000
+                  items: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: Whether the listener is still waiting for this question.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [wanted]
+                properties:
+                  wanted: {type: boolean, description: 'False when the question timed out, was dropped or already answered.'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Default'
   /playlist-jobs/claim:
     post:
       tags: [Playlist maker]
@@ -7259,7 +7335,7 @@ components:
             devices: See what is signed in as this user, end it, and let in a new device. Never granted to an unverified client.
             account: Manage the user's profile, personal access tokens, app sessions and webhooks. Never granted to an unverified client.
             admin: Manage users, scans and server settings. Only granted to admins.
-            'dj:make': Claim DJ rows, report changes and upload FLAC files. Administrators serve all listeners.
+            'dj:make': Claim DJ rows and questions, report changes, answer questions and upload FLAC files. Administrators serve all listeners.
             'playlist:make': Fetch playlist jobs for this account and hand back what a model made of them. Nothing else.
             offline_access: Receive a refresh token.
     personalToken:
@@ -9849,6 +9925,37 @@ components:
         duration: {type: integer, minimum: 0}
         gain: {type: number, description: Gain in dB.}
         way: {type: string, minLength: 1, maxLength: 64, pattern: '^\S+$'}
+    DjQuestion:
+      description: One live queue-order or next-song question waiting on a worker.
+      oneOf:
+        - type: object
+          required: [question, kind, songs]
+          properties:
+            question: {type: string}
+            kind: {type: string, const: order}
+            songs:
+              type: array
+              minItems: 3
+              maxItems: 2000
+              description: Visible song ids in asked order, each once.
+              items: {type: string}
+        - type: object
+          required: [question, kind, songs, count, not]
+          properties:
+            question: {type: string}
+            kind: {type: string, const: next}
+            songs:
+              type: array
+              minItems: 1
+              maxItems: 1
+              description: The one visible song before what goes next.
+              items: {type: string}
+            count: {type: integer, minimum: 1, maximum: 20}
+            not:
+              type: array
+              maxItems: 2000
+              description: Song ids to leave out.
+              items: {type: string}
     PlaylistMaker:
       type: object
       required: [makers, about, never, listening]

@@ -48,6 +48,24 @@ internal class ApiDj(private val ctx: ServerContext) {
             val created = withContext(Dispatchers.IO) { ctx.dj.files.put(id, pair, call.receiveChannel(), ::allowed) }
             call.respond(if (created) HttpStatusCode.Created else HttpStatusCode.OK)
         }
+        route.post("/dj/questions/claim") {
+            val p = call.principal(ctx, Dj.MAKE)
+            val body = call.body()
+            val wait = if ("wait" in body) body.integer("wait").also { require(it in 0..30) }.toInt() else 0
+            val question = ctx.dj.questions.claim(p, wait)
+            call.response.headers.append(HttpHeaders.CacheControl, "no-store")
+            if (question == null) call.send(JsonNull, 204) else call.send(question)
+        }
+        route.post("/dj/questions/{question}") {
+            val p = call.principal(ctx, Dj.MAKE)
+            val songs = call.body()["songs"] as? JsonArray ?: invalid()
+            require(songs.size <= 2000)
+            val ids = songs.map { (it as? JsonPrimitive)?.takeIf { item -> item.isString && item.content.isNotEmpty() }?.content ?: invalid() }
+            val id = call.pathParameters["question"]!!
+            call.send(withContext(Dispatchers.IO) {
+                ctx.db.read { ctx.dj.questions.answer(ctx.apiAuth.live(p, Dj.MAKE).user, id, ids) }
+            })
+        }
     }
 
     private fun invalid(): Nothing = throw ApiProblem(400, "invalid-request")
