@@ -9062,6 +9062,12 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2027-01-02 — Songs sorted by Artist keeps the letter headings and A-to-Z bar on iPhone and iPad (§16.9, §16.11).**
+Choosing forward Artist order (`artist`) groups rows and jumps by the track's primary artist credit with leading articles
+left out, matching both Dulcet Server's `dulcetSort=artist` (`ar.name_order`) and device-sorted songs, across loaded rows
+and server paging alike. Reversed Artist (`artistDescending`), server-ordered lists that cannot be sorted, and other orders
+stay without the bar; Mac type-to-select in the Songs table still seeks by title only in title order.
+
 **2027-01-02 — DJ mode: Up Next mixes its songs (§12.8, §12.10).** Where the server answers `getDulcetDjChanges` with a
 worker, Up Next on iPhone, iPad and Mac has a DJ button beside AutoPlay's and, while it is on, one dial from whole songs to
 best parts with showy mixes. Two discs between two covers mark a change that is ready. The app asks for the songs ahead. At

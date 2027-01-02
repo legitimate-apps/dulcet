@@ -40,12 +40,28 @@ struct DulcetCatalogIndexTests {
         // Another server keeping marks in front: none of them starts a bogus letter heading ahead of A.
         let marksFirst = ["(Sittin’ On)", "“Heroes”", "“Alpha”", "#1 Hit", "Alpha", "Beta"].map { ($0, false) }
         #expect(DulcetCatalogIndex.rowLetters(of: marksFirst) == ["#", "#", "#", "#", "A", "B"])
+
+        let byArtist = [("Zebra", "Aphex Twin"), ("Alpha", "The Beatles"), ("Outro", "The Beatles"), ("Beta", "100 gecs")].enumerated().map { idx, pair in
+            DulcetReaderItem(
+                kind: "track", providerInstanceID: "srv", rawID: "t-\(idx)", title: pair.0,
+                artistName: pair.1, artistRawID: "ar-\(idx)", albumTitle: "Album", albumRawID: "al-1",
+                year: nil, genre: nil, durationMilliseconds: 180_000, songCount: nil, albumCount: nil,
+                discNumber: nil, trackNumber: nil, sourceContainer: nil, artworkKey: nil, owner: nil,
+                favourite: nil, rating: nil, playCount: nil, playability: "streamable",
+                detailComplete: true, metadataMissing: false, discographyGroup: nil
+            )!
+        }
+        let artistHeadings = DulcetLetteredRow.rows(byArtist, lettered: true, byArtist: true).compactMap {
+            if case let .heading(letter, _) = $0 { letter } else { nil }
+        }
+        #expect(artistHeadings == ["A", "B", "#"])
     }
 
     @Test
     func indexAvailabilityMatchesAlphabeticalCatalogSorts() {
         #expect(DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "title"))
-        #expect(!DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "artist"))
+        #expect(DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "artist"))
+        #expect(!DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "artistDescending"))
         #expect(!DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "mostPlayed"))
         #expect(!DulcetCatalogIndex.isAvailable(for: .songs, songsSort: "server"), "no letter means a place in a server's own order")
 

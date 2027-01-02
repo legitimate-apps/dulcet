@@ -49,6 +49,7 @@ struct DulcetShareCollectionMenuItem: View {
     let item: DulcetReaderItem
     var complete: DulcetDiscoverDestination?
     var count: Int?
+    var short = false
 
     private var link: DulcetSongLink? {
         switch item.kind {
@@ -67,7 +68,7 @@ struct DulcetShareCollectionMenuItem: View {
     }
 
     var body: some View {
-        DulcetShareMenuItem(link: link, artwork: item.artwork)
+        DulcetShareMenuItem(link: link, artwork: item.artwork, short: short)
     }
 }
 

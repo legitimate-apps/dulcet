@@ -772,7 +772,7 @@ final class DulcetMacSongTableCoordinator: NSObject, NSTableViewDataSource, NSTa
         stopSeeking()
         if let row = firstSong(named: name, in: 0..<rowCount) { return choose(row) }
         guard let window, window.growsAtEnd || window.leadingOffset > 0, let letter = name.first,
-              DulcetCatalogIndex.isAvailable(for: .songs, songsSort: window.songsOrder?.shown ?? "title") else { return }
+              (window.songsOrder?.shown ?? "title").lowercased() == "title" else { return }
         sought = SoughtName(name: name)
         // Without an answer the rows in view are read again.
         giveUp = Task { [weak self] in

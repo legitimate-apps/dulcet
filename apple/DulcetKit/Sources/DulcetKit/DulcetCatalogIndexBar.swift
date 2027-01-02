@@ -39,7 +39,7 @@ public enum DulcetCatalogIndex {
     ) -> Bool {
         switch query {
         case .songs:
-            return songsSort.lowercased() == "title"
+            return ["title", "artist"].contains(songsSort.lowercased())
         case .artists:
             return artistsSort.lowercased() == "title"
         case .allAlbums:
@@ -150,7 +150,6 @@ extension DulcetCatalogIndex {
     }
 }
 
-#if os(iOS)
 /// A row of an alphabetical list, or the letter over the rows that start with it. A flat list of them
 /// lets a `List` count its rows without building them.
 enum DulcetLetteredRow: Identifiable {
@@ -166,10 +165,12 @@ enum DulcetLetteredRow: Identifiable {
         }
     }
 
-    static func rows(_ items: [DulcetReaderItem], lettered: Bool) -> [DulcetLetteredRow] {
+    nonisolated static func rows(_ items: [DulcetReaderItem], lettered: Bool, byArtist: Bool = false) -> [DulcetLetteredRow] {
         var rows: [DulcetLetteredRow] = []
         rows.reserveCapacity(items.count + DulcetCatalogIndex.letters.count)
-        let letters = lettered ? DulcetCatalogIndex.rowLetters(of: items.map { ($0.title ?? "", $0.kind != .track) }) : []
+        let letters = lettered ? DulcetCatalogIndex.rowLetters(of: items.map {
+            (byArtist ? $0.artistName ?? "" : $0.title ?? "", byArtist || $0.kind != .track)
+        }) : []
         var previous: String?
         for (index, item) in items.enumerated() {
             var underHeading = false
@@ -185,6 +186,7 @@ enum DulcetLetteredRow: Identifiable {
     }
 }
 
+#if os(iOS)
 struct DulcetLetterHeading: View {
     let letter: String
 
