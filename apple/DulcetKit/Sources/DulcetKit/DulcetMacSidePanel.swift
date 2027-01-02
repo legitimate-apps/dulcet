@@ -130,7 +130,8 @@ final class DulcetMacPanelRoom {
             defer { (made, cameWithRoom) = (nil, false) }
             let width = window.frame.width
             let room = made.map { abs(width - $0.windowWidth) < 1 ? $0.width : 0 }
-                ?? (cameWithRoom ? Self.panelWidth(windowWidth: width).rounded() : 0)
+                // A window as wide as the screen never made room.
+                ?? (cameWithRoom && width < screen.visibleFrame.width ? Self.panelWidth(windowWidth: width).rounded() : 0)
             guard room > 0 else { return }
             var frame = window.frame
             frame.size.width = max(window.minSize.width, width - room)
