@@ -2,7 +2,9 @@ package com.legitimateapps.dulcet.server.scan
 
 import com.legitimateapps.dulcet.server.UNKNOWN_ALBUM
 import com.legitimateapps.dulcet.server.UNKNOWN_ARTIST
+import com.legitimateapps.dulcet.server.VARIOUS_ARTISTS
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.discover.mbidOrNull
 import com.legitimateapps.dulcet.server.fold
 import java.util.UUID
 
@@ -12,7 +14,11 @@ private fun pairs(display: String, ids: String?): List<Pair<String, String>> {
     val names = display.split(TrackInfo.DISPLAY_JOIN)
     val values = ids.split(';')
     if (values.size != names.size || UNKNOWN_ARTIST in names) return emptyList()
-    return names.indices.map { TrackInfo.artistName(names[it]) to values[it].trim().lowercase() }
+    // Some taggers put a store's id, or several ids in one, where MusicBrainz's belongs. Neither says who somebody is.
+    return names.indices.mapNotNull { i ->
+        if (names[i].equals(VARIOUS_ARTISTS, ignoreCase = true)) null
+        else mbidOrNull(values[i].trim())?.let { TrackInfo.artistName(names[i]) to it }
+    }
 }
 
 private fun Db.Row.pairs() =
@@ -24,7 +30,7 @@ internal class ArtistTags {
     private val ids = HashMap<String, MutableSet<String>>()
 
     private fun add(tags: List<Pair<String, String>>) {
-        for ((name, id) in tags) if (id.isNotEmpty()) ids.getOrPut(name) { HashSet() }.add(id)
+        for ((name, id) in tags) ids.getOrPut(name) { HashSet() }.add(id)
     }
 
     fun add(track: TrackInfo) {

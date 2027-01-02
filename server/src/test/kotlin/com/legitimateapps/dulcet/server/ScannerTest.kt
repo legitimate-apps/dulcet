@@ -264,7 +264,19 @@ class ScannerTest {
 
     private fun tagged(album: String, n: Int, name: String, id: String?) {
         val tags = mapOf("artist" to name, "album_artist" to name, "album" to album, "track" to "$n")
-        put("$album/$n.flac", 0.2, if (id == null) tags else tags + ("MUSICBRAINZ_ARTISTID" to id))
+        put("$album/$n.flac", 0.2, if (id == null) tags else tags + ("MUSICBRAINZ_ARTISTID" to (people[id] ?: id)))
+    }
+
+    private val people = mapOf("a" to "0a0a0a0a-0000-4000-8000-000000000001", "b" to "0b0b0b0b-0000-4000-8000-000000000002")
+
+    @Test fun onlyAMusicBrainzIdSaysWhoSomebodyIs() {
+        tagged("One", 1, "Same", "a")
+        tagged("Two", 1, "Same", "5f7VJjfbwm532GiveGC0ZK")
+        tagged("Three", 1, "Same", people.values.joinToString("/"))
+        tagged("Mix One", 1, "Various Artists", "a")
+        tagged("Mix Two", 1, "Various Artists", "b")
+        ctx.scanner.scan()
+        assertEquals(listOf(2, 3), ctx.db.read { query("SELECT song_count FROM artist ORDER BY song_count") { it.int("song_count") } })
     }
 
     @Test fun onlyUnambiguousNamesShareAnIdAcrossParts() {
