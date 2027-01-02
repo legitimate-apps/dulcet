@@ -343,7 +343,7 @@ class SongsOrderTest {
         assertNull(env.uncaught.firstOrNull())
     }
 
-    /** Its kept rows start deeper down: online they wait for the top, offline they are all there is. */
+    /** Online a deep window waits for the top. Offline every song seen here takes part. */
     @Test fun anOrderLeftFurtherDownStartsAtItsTopAndOfflineShowsWhatItKept() = readerTest { env ->
         env.serveSorted()
         val reader = env.reader(config = long, dulcetServer = true)
@@ -373,7 +373,9 @@ class SongsOrderTest {
         choose(reader, "artist")
         advanceUntilIdle()
         assertEquals("artist", pubs.last.songsOrder?.shown)
-        assertEquals(4 to listOf("s7", "s5", "s2"), pubs.last.leadingOffset to pubs.ids())
+        val seen = reader.cache.localTracks().map { it.rawId }.toSet()
+        assertEquals(0, pubs.last.leadingOffset)
+        assertEquals(listOf("s4", "s1", "s3", "s6", "s7", "s5", "s2").filter { it in seen }, pubs.ids())
     }
 
     @Test fun theOrderLastChosenIsTheOneALongListOpensIn() = readerTest { env ->

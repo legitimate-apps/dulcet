@@ -650,8 +650,8 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         let page = Array(items.dropFirst(first).prefix(capacity))
         let more = items.count > first + page.count || window?.growsAtEnd == true
         category = window?.songsOrder?.choosable == false ? nil : category(isOwn: own != nil)
-        offered = window?.orders
-        let chosen = category.map { session.libraryDepth.sorts[$0] ?? "title" }
+        offered = window?.orders ?? Self.orders(category, in: session.myLibrary)
+        let chosen = category.flatMap { DulcetListOrders(category: $0, offered: offered).chosen(session.libraryDepth.sorts[$0])?.name }
         named = model.query == .genres || (chosen != nil && (own == nil ? window?.listOrder ?? "title" : chosen) == "title")
         let next = Shown(items: page, header: window?.header, first: first, more: more, order: chosen)
         guard next != shown else { return }
@@ -778,14 +778,23 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private var category: String?
     private var offered: [String]?
 
+    private static func orders(_ category: String?, in library: DulcetMyLibrarySnapshot) -> [String]? {
+        switch category {
+        case "myLibrary.albums": library.albumOrders
+        case "myLibrary.artists": library.artistOrders
+        case "myLibrary.songs": library.songOrders
+        default: nil
+        }
+    }
+
     private func chooseOrder() {
         guard let owner, let category, let session = DulcetSystemActions.shared.store?.librarySession else { return }
         let orders = DulcetListOrders(category: category, offered: offered)
-        let chosen = session.libraryDepth.sorts[category] ?? "title"
+        let chosen = orders.chosen(session.libraryDepth.sorts[category])
         let choices = orders.kinds.map { DulcetListOrder($0) }.flatMap { orders.turns($0) ? [$0, $0.turned] : [$0] }
         let template = CPListTemplate(title: "Sort By", sections: [CPListSection(items: choices.prefix(CPListTemplate.maximumItemCount).map { order in
             let item = CPListItem(text: order.title, detailText: nil, image: nil,
-                                  accessoryImage: order.name == chosen ? UIImage(systemName: "checkmark") : nil, accessoryType: .none)
+                                  accessoryImage: order == chosen ? UIImage(systemName: "checkmark") : nil, accessoryType: .none)
             item.handler = { [weak self, weak owner] _, completion in
                 completion()
                 self?.firstID = nil

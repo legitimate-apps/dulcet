@@ -45,6 +45,9 @@ CREATE TABLE cache_artist (
   issue_seq INTEGER NOT NULL CHECK (issue_seq >= 0),
   last_access_wall INTEGER NOT NULL,
   gone INTEGER NOT NULL DEFAULT 0 CHECK (gone IN (0, 1)),
+  added TEXT,
+  played TEXT,
+  play_count INTEGER,
   PRIMARY KEY (server_id, raw_id)
 );
 
@@ -73,6 +76,7 @@ CREATE TABLE cache_album (
   issue_seq INTEGER NOT NULL CHECK (issue_seq >= 0),
   last_access_wall INTEGER NOT NULL,
   gone INTEGER NOT NULL DEFAULT 0 CHECK (gone IN (0, 1)),
+  added TEXT,
   PRIMARY KEY (server_id, raw_id)
 );
 
@@ -107,6 +111,7 @@ CREATE TABLE cache_track (
   track_gain_db REAL,
   track_peak REAL,
   genre TEXT,
+  added TEXT,
   PRIMARY KEY (server_id, raw_id),
   CHECK (metadata_missing = 1 OR title IS NOT NULL)
 );
@@ -149,6 +154,10 @@ CREATE TABLE cache_playlist (
   -- shared with this account and not opened yet: 1, or 2 once it was opened here and the server isn't told.
   people_names TEXT,
   is_new INTEGER,
+  created TEXT,
+  changed TEXT,
+  played TEXT,
+  play_count INTEGER,
   PRIMARY KEY (server_id, raw_id)
 );
 
@@ -254,12 +263,14 @@ SELECT issue_seq FROM cache_artist WHERE server_id = ? AND raw_id = ?;
 insertArtist:
 INSERT INTO cache_artist(
   server_id, raw_id, name, normalized_name, album_count, artwork_key, starred, starred_at,
-  user_rating, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone
+  user_rating, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone, added, played, play_count
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0);
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?);
 
+-- An artist's or a playlist's own page doesn't say when it was added or played; the lists do.
 updateArtist:
 UPDATE cache_artist SET
+  added = coalesce(:added, added), played = coalesce(:played, played), play_count = coalesce(:play_count, play_count),
   name = :name, normalized_name = :normalized_name, album_count = :album_count,
   artwork_key = :artwork_key, starred = :starred, starred_at = :starred_at,
   user_rating = :user_rating, fetched_at_wall = :fetched_at_wall, fetched_epoch = :fetched_epoch,
@@ -284,14 +295,15 @@ INSERT INTO cache_album(
   server_id, raw_id, title, normalized_title, artist_name, artist_raw_id, year, genre,
   duration_milliseconds, song_count, artwork_key, starred, starred_at, user_rating, play_count,
   played, detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq,
-  last_access_wall, gone
+  last_access_wall, gone, added
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, 0);
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, 0, ?);
 
 -- A summary never clears `detail_complete` and never touches track membership (§16.10:
 -- upserts are field-complete per source).
 updateAlbumSummary:
 UPDATE cache_album SET
+  added = coalesce(:added, added),
   title = :title, normalized_title = :normalized_title, artist_name = :artist_name,
   artist_raw_id = :artist_raw_id, year = :year, genre = :genre,
   duration_milliseconds = :duration_milliseconds, song_count = :song_count,
@@ -327,12 +339,13 @@ INSERT INTO cache_track(
   normalized_album_title, artist_name, artist_raw_id, disc_number, track_number,
   duration_milliseconds, source_container, artwork_key, starred, starred_at, user_rating,
   play_count, played, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone,
-  metadata_missing, atmos, track_gain_db, track_peak, genre
+  metadata_missing, atmos, track_gain_db, track_peak, genre, added
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?);
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?);
 
 updateTrack:
 UPDATE cache_track SET
+  added = coalesce(:added, added),
   -- Membership (album_raw_id with album_ordinal) is rewritten only by a successful getAlbum
   -- (updateTrackMembership); a list or search row may only fill in an album that is unknown.
   album_raw_id = coalesce(album_raw_id, :album_raw_id),
@@ -347,6 +360,30 @@ UPDATE cache_track SET
   metadata_missing = 0,
   gone = CASE WHEN :clears_gone = 1 THEN 0 ELSE gone END
 WHERE server_id = :server_id AND raw_id = :raw_id AND issue_seq < :issue_seq;
+
+playedTrack:
+UPDATE cache_track SET played = ?, play_count = coalesce(play_count, 0) + 1
+WHERE server_id = ? AND raw_id = ?;
+
+playedAlbum:
+UPDATE cache_album SET played = ?, play_count = coalesce(play_count, 0) + 1
+WHERE server_id = :server_id AND raw_id = (
+  SELECT album_raw_id FROM cache_track WHERE server_id = :server_id AND raw_id = :track_id
+);
+
+playedArtists:
+UPDATE cache_artist SET played = ?, play_count = coalesce(play_count, 0) + 1
+WHERE server_id = :server_id AND raw_id IN (
+  SELECT artist_raw_id FROM cache_credit WHERE server_id = :server_id AND owner_kind = 'track' AND owner_raw_id = :track_id
+  UNION
+  SELECT artist_raw_id FROM cache_credit WHERE server_id = :server_id AND owner_kind = 'album' AND owner_raw_id = (
+    SELECT album_raw_id FROM cache_track WHERE server_id = :server_id AND raw_id = :track_id
+  )
+);
+
+playedPlaylist:
+UPDATE cache_playlist SET played = ?, play_count = coalesce(play_count, 0) + 1
+WHERE server_id = ? AND raw_id = ?;
 
 selectTrack:
 SELECT * FROM cache_track WHERE server_id = ? AND raw_id = ?;
@@ -438,12 +475,14 @@ INSERT INTO cache_playlist(
   server_id, raw_id, name, song_count, duration_milliseconds, owner, artwork_key,
   detail_complete, detail_issue_seq, fetched_at_wall, fetched_epoch, issue_seq, last_access_wall,
   gone, comment, is_public, readonly, owner_name, in_library, shared, may_rename, may_publish, may_delete,
-  people, added_by, people_names, is_new
+  people, added_by, people_names, is_new, created, changed, played, play_count
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 updatePlaylist:
 UPDATE cache_playlist SET
+  created = coalesce(:created, created), changed = coalesce(:changed, changed),
+  played = coalesce(:played, played), play_count = coalesce(:play_count, play_count),
   name = :name, song_count = :song_count, duration_milliseconds = :duration_milliseconds,
   owner = :owner, artwork_key = :artwork_key, comment = :comment, is_public = :is_public,
   readonly = :readonly, owner_name = :owner_name, in_library = :in_library, shared = :shared,
@@ -785,6 +824,9 @@ DELETE FROM cache_artist WHERE server_id = ? AND raw_id = ?;
 selectLocalAlbums:
 SELECT * FROM cache_album WHERE server_id = ? AND gone = 0
 ORDER BY title COLLATE NOCASE, raw_id LIMIT ?;
+
+selectLocalPlaylists:
+SELECT * FROM cache_playlist WHERE server_id = ? AND gone = 0;
 
 selectLocalArtists:
 SELECT * FROM cache_artist WHERE server_id = ? AND gone = 0

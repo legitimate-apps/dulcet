@@ -8,6 +8,10 @@ CREATE TABLE scrobble_outbox (
   PRIMARY KEY (server_id, raw_id, session_start_wall_clock)
 );
 
+hasSubmission:
+SELECT count(*) FROM scrobble_outbox
+WHERE server_id = ? AND raw_id = ? AND session_start_wall_clock = ?;
+
 enqueue:
 INSERT OR IGNORE INTO scrobble_outbox(
   server_id,

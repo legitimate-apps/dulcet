@@ -66,9 +66,9 @@ public struct DulcetListOrders: Equatable, Sendable {
     public init(category: String, offered: [String]?) {
         let list = category.split(separator: ".").last.map { $0.lowercased() } ?? ""
         let all: [DulcetListOrder.Kind] = switch list {
-        case "artists": [.recentlyAdded, .recentlyPlayed, .mostPlayed, .title]
-        case "playlists": [.recentlyAdded, .recentlyPlayed, .recentlyUpdated, .title]
-        default: [.recentlyAdded, .recentlyPlayed, .mostPlayed, .releaseDate, .title, .artist]
+        case "artists": [.title, .recentlyAdded, .recentlyPlayed, .mostPlayed]
+        case "playlists": [.title, .recentlyAdded, .recentlyPlayed, .recentlyUpdated]
+        default: [.title, .recentlyAdded, .recentlyPlayed, .mostPlayed, .releaseDate, .artist]
         }
         let offered = offered.flatMap { $0.isEmpty ? nil : Set($0) }
         names = offered ?? Set(all.flatMap { [DulcetListOrder($0).name, DulcetListOrder($0, isReversed: true).name] })
@@ -76,6 +76,13 @@ public struct DulcetListOrders: Equatable, Sendable {
     }
 
     public func turns(_ order: DulcetListOrder) -> Bool { names.contains(order.turned.name) }
+
+    /// The order the list is in: the one chosen for it, or by title where it can't be put in that one here.
+    /// Nil for one that only the headings of the Mac's table ask for.
+    public func chosen(_ saved: String?) -> DulcetListOrder? {
+        guard let order = DulcetListOrder(name: saved ?? "title") else { return nil }
+        return names.contains(order.name) ? order : .init(.title)
+    }
 }
 
 #if os(macOS) || os(iOS) || os(tvOS)
@@ -88,17 +95,14 @@ struct DulcetListOrderBar: View {
     let category: String
     var offered: [String]? = nil
 
-    private var chosen: DulcetListOrder? {
-        DulcetListOrder(name: store.librarySession?.libraryDepth.sorts[category] ?? "title")
-    }
-
     var body: some View {
         let orders = DulcetListOrders(category: category, offered: offered)
+        let chosen = orders.chosen(store.librarySession?.libraryDepth.sorts[category])
         if orders.kinds.count > 1 {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: DulcetSpacing.xs) {
-                        ForEach(orders.kinds) { kind in chip(kind, in: orders).id(kind) }
+                        ForEach(orders.kinds) { kind in chip(kind, in: orders, chosen: chosen).id(kind) }
                     }
                 }
                 .scrollClipDisabled()
@@ -111,7 +115,7 @@ struct DulcetListOrderBar: View {
         }
     }
 
-    private func chip(_ kind: DulcetListOrder.Kind, in orders: DulcetListOrders) -> some View {
+    private func chip(_ kind: DulcetListOrder.Kind, in orders: DulcetListOrders, chosen: DulcetListOrder?) -> some View {
         let isChosen = chosen?.kind == kind
         let order = isChosen ? chosen ?? .init(kind) : .init(kind)
         let turns = isChosen && orders.turns(order)
@@ -154,8 +158,8 @@ struct DulcetListOrderChoices: View {
 
     var body: some View {
         let name = store.librarySession?.libraryDepth.sorts[category] ?? "title"
-        let chosen = DulcetListOrder(name: name)
         let orders = DulcetListOrders(category: category, offered: offered)
+        let chosen = orders.chosen(name)
         Picker(DulcetStrings.readerSortBy, selection: Binding(get: { chosen?.kind }, set: { kind in
             if let kind, kind != chosen?.kind { set(.init(kind)) }
         })) {
@@ -178,9 +182,9 @@ struct DulcetListOrderChoices: View {
     private func set(_ order: DulcetListOrder) { store.librarySession?.setLibraryCategory(category, sort: order.name) }
 
     /// What the list is in order of, for the control that opens these.
-    static func title(of category: String, in store: DulcetPresentationStore) -> String {
+    static func title(of category: String, offered: [String]?, in store: DulcetPresentationStore) -> String {
         let name = store.librarySession?.libraryDepth.sorts[category] ?? "title"
-        if let order = DulcetListOrder(name: name) { return order.title }
+        if let order = DulcetListOrders(category: category, offered: offered).chosen(name) { return order.title }
 #if os(macOS)
         return DulcetMacSongColumn.descriptor(for: name) == nil ? DulcetStrings.readerSortBy : DulcetMacSongColumn.name(ofSort: name)
 #else
@@ -257,13 +261,13 @@ struct DulcetMacListOrderMenu: View {
                 DulcetListFilterChoices(category: category)
             }
         } label: {
-            Label(isFixed ? DulcetStrings.readerSortBy : DulcetListOrderChoices.title(of: category, in: store), systemImage: "arrow.up.arrow.down")
+            Label(isFixed ? DulcetStrings.readerSortBy : DulcetListOrderChoices.title(of: category, offered: offered, in: store), systemImage: "arrow.up.arrow.down")
                 .labelStyle(.titleAndIcon)
         }
         .help(DulcetStrings.readerSortBy)
         .dulcetToolbarMenuTint()
         .accessibilityLabel(DulcetStrings.readerSortBy)
-        .accessibilityValue(DulcetListOrderChoices.title(of: category, in: store))
+        .accessibilityValue(DulcetListOrderChoices.title(of: category, offered: offered, in: store))
         .accessibilityIdentifier("dulcet.library.\(category).options")
     }
 }

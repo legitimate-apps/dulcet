@@ -42,8 +42,8 @@ internal fun LibraryReader.changeLibraryDepth(work: (LibraryReader) -> Unit) {
         return
     }
     libraryDepthWriteError = null
-    downloadsChanged()
     libraryOrderChanged()
+    downloadsChanged()
 }
 
 internal fun BoundSeenCache.libraryDepthState(): LibraryDepthState {
@@ -148,7 +148,10 @@ internal fun newestDiscography(items: List<LibraryItem>, artistRawId: String? = 
 )
 
 /** Local sorts never claim to change the server's order or expand a loaded window's coverage. */
-internal fun sortLibraryItems(items: List<LibraryItem>, sort: String, filter: String): List<LibraryItem> {
+internal fun sortLibraryItems(
+    items: List<LibraryItem>, sort: String?, filter: String,
+    ranks: Map<String, Long>? = null, releases: Map<String, String?> = emptyMap(),
+): List<LibraryItem> {
     fun title(item: LibraryItem): String = when (item) {
         is LibraryItem.Album -> item.title
         is LibraryItem.Artist -> item.name
@@ -185,40 +188,65 @@ internal fun sortLibraryItems(items: List<LibraryItem>, sort: String, filter: St
         is LibraryItem.Track -> catalogSortKey(item.artistName.orEmpty(), stripArticles = true)
         else -> sortKey(item)
     }
-    val order = sort.lowercase()
-    if (order == "recentlyadded") return filtered
+    val order = ListSort.named(sort ?: return filtered) ?: ListSort.Title
+    val byRelease = order == ListSort.ReleaseDate || order == ListSort.ReleaseDateAscending
     // Each key is made once a row, not once a comparison: Songs can hold ten thousand rows.
     class Row(val item: LibraryItem) {
         val name = sortKey(item)
-        val artist = if (order in setOf("artist", "artistdescending", "alphabeticalbyartist")) artistSortKey(item) else ""
+        val artist = if (order == ListSort.Artist || order == ListSort.ArtistDescending) artistSortKey(item) else ""
         val song = item as? LibraryItem.Track
-        val album = if (order in setOf("album", "albumdescending")) catalogSortKey(song?.albumTitle.orEmpty(), stripArticles = true) else ""
-        val plays = song?.playCount ?: (item as? LibraryItem.Album)?.playCount ?: 0
-        val genre = if (order in setOf("genre", "genredescending")) song?.genre?.trim().orEmpty() else ""
+        val album = if (order == ListSort.Album || order == ListSort.AlbumDescending) catalogSortKey(song?.albumTitle.orEmpty(), stripArticles = true) else ""
+        val plays = item.playCount ?: 0L
+        val genre = if (order == ListSort.Genre || order == ListSort.GenreDescending) song?.genre?.trim().orEmpty() else ""
         val genreKey = if (genre.isEmpty()) "" else catalogSortKey(genre)
-        val played = if (order in setOf("lastplayed", "lastplayedascending")) song?.played?.let(::parseIsoInstantMillis) ?: 0L else 0L
+        val date = when (order) {
+            ListSort.LastPlayed, ListSort.LastPlayedAscending -> item.played.instantMillis()
+            ListSort.RecentlyAdded, ListSort.RecentlyAddedAscending -> ranks?.get(item.rawId) ?: item.added.instantMillis()
+            ListSort.RecentlyUpdated, ListSort.RecentlyUpdatedAscending -> (item as? LibraryItem.Playlist)?.changed.instantMillis()
+            else -> null
+        }
+        val release = if (byRelease) {
+            (item as? LibraryItem.Album)?.let { releaseKey(it.originalReleaseDate, it.releaseDate, it.year) } ?: releases[song?.albumRawId]
+        } else null
     }
     val comparator = when (order) {
-        "titledescending" -> compareByDescending<Row> { it.name }
-        "artist", "alphabeticalbyartist" -> compareBy<Row> { it.artist }.thenBy { it.name }
-        "mostplayed", "frequent" -> compareByDescending<Row> { it.plays }.thenBy { it.name }
+        ListSort.TitleDescending -> compareByDescending<Row> { it.name }
+        ListSort.Artist -> compareBy<Row> { it.artist }.thenBy { it.name }
+        ListSort.MostPlayed -> compareByDescending<Row> { it.plays }.thenBy { it.name }
         // Asked for by the headings of a table of songs.
-        "leastplayed" -> compareBy<Row> { it.plays }.thenBy { it.name }
-        "artistdescending" -> compareByDescending<Row> { it.artist }.thenBy { it.name }
-        "time" -> compareBy<Row> { it.song?.durationMilliseconds ?: 0 }.thenBy { it.name }
-        "timedescending" -> compareByDescending<Row> { it.song?.durationMilliseconds ?: 0 }.thenBy { it.name }
+        ListSort.LeastPlayed -> compareBy<Row> { it.plays }.thenBy { it.name }
+        ListSort.ArtistDescending -> compareByDescending<Row> { it.artist }.thenBy { it.name }
+        ListSort.Time -> compareBy<Row> { it.song?.durationMilliseconds ?: 0 }.thenBy { it.name }
+        ListSort.TimeDescending -> compareByDescending<Row> { it.song?.durationMilliseconds ?: 0 }.thenBy { it.name }
         // Songs without a genre are last either way.
-        "genre" -> compareBy<Row> { it.genre.isEmpty() }.thenBy { it.genreKey }.thenBy { it.name }
-        "genredescending" -> compareBy<Row> { it.genre.isEmpty() }.thenByDescending { it.genreKey }.thenBy { it.name }
-        "lastplayed" -> compareByDescending<Row> { it.played }.thenBy { it.name }
-        "lastplayedascending" -> compareBy<Row> { it.played }.thenBy { it.name }
+        ListSort.Genre -> compareBy<Row> { it.genre.isEmpty() }.thenBy { it.genreKey }.thenBy { it.name }
+        ListSort.GenreDescending -> compareBy<Row> { it.genre.isEmpty() }.thenByDescending { it.genreKey }.thenBy { it.name }
+        ListSort.LastPlayed, ListSort.RecentlyAdded, ListSort.RecentlyUpdated -> compareByDescending<Row> { it.date }.thenBy { it.name }
+        ListSort.LastPlayedAscending -> compareBy<Row> { it.date }.thenBy { it.name }
+        ListSort.RecentlyAddedAscending, ListSort.RecentlyUpdatedAscending -> compareBy<Row> { it.date == null }.thenBy { it.date }.thenBy { it.name }
         // An album's songs stay together and in the album's own order, whichever way the albums run.
-        "album", "albumdescending" -> (if (order == "album") compareBy<Row> { it.album } else compareByDescending { it.album })
+        ListSort.Album, ListSort.AlbumDescending -> (if (order == ListSort.Album) compareBy<Row> { it.album } else compareByDescending { it.album })
             .thenBy { it.song?.albumRawId.orEmpty() }.thenBy { it.song?.discNumber ?: 0 }.thenBy { it.song?.trackNumber ?: 0 }
-        "year", "releasedate", "byyear" -> compareByDescending<Row> { (it.item as? LibraryItem.Album)?.originalReleaseDate ?: (it.item as? LibraryItem.Album)?.year?.toString().orEmpty() }
-        else -> compareBy<Row> { it.name }
+        ListSort.ReleaseDate, ListSort.ReleaseDateAscending ->
+            (if (order == ListSort.ReleaseDateAscending) compareBy<Row> { it.release == null }.thenBy { it.release }
+            else compareByDescending<Row> { it.release })
+                .thenBy { if (it.release == null) null else it.song?.albumRawId }
+                .thenBy { if (it.release == null) null else it.song?.discNumber }
+                .thenBy { if (it.release == null) null else it.song?.trackNumber }
+                .thenBy { it.name }
+        ListSort.Title -> compareBy<Row> { it.name }
     }
     return filtered.map(::Row).sortedWith(comparator.thenBy { it.item.rawId }).map { it.item }
+}
+
+internal fun CacheUserState.withSongs(songs: List<CacheTrackRecord>): CacheUserState {
+    if (songs.isEmpty()) return this
+    val counts = songs.mapNotNull { it.userState.playCount }
+    val latest = songs.mapNotNull { it.userState.played } + listOfNotNull(played)
+    return copy(
+        playCount = if (counts.isEmpty()) playCount else maxOf(playCount ?: 0L, counts.sum()),
+        played = latest.maxByOrNull { it.instantMillis() ?: Long.MIN_VALUE },
+    )
 }
 
 internal fun List<CacheTrackRecord>.albumFromSongs(rawId: String): CacheAlbumRecord? {
@@ -273,17 +301,16 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
     override fun snapshot(): LibraryPublication {
         val awaited = query is LibraryQuery.ArtistTopSongs && serverTopSongs == null && !answered && reader.online
         val rows = when (val current = query) {
-            LibraryQuery.Downloaded -> reader.downloads.downloadedTrackRawIds(cache.serverId).sorted().mapNotNull { id ->
+            LibraryQuery.Downloaded -> reader.downloads.trackSets(cache.serverId).newestFirst.mapNotNull { id ->
                 cache.track(id)?.let { CachedListRow(0, CacheItemKind.Track, track = it) }
             }
             LibraryQuery.DownloadedAlbumsRecent -> reader.downloads.trackSets(cache.serverId).newestFirst
                 .mapNotNull { cache.track(it)?.record }.albums()
                 .map { CachedListRow(0, CacheItemKind.Album, album = it) }
             LibraryQuery.DownloadedAlbums, LibraryQuery.DownloadedArtists -> {
-                val tracks = reader.downloads.downloadedTrackRawIds(cache.serverId).mapNotNull(cache::track)
+                val tracks = reader.downloads.trackSets(cache.serverId).newestFirst.mapNotNull(cache::track)
                 if (current == LibraryQuery.DownloadedAlbums) {
                     tracks.mapNotNull { it.record }.albums()
-                        .sortedWith(compareBy<CachedAlbum> { catalogSortKey(it.record.title, stripArticles = true) }.thenBy { it.record.rawId })
                         .map { CachedListRow(0, CacheItemKind.Album, album = it) }
                 } else {
                     // The album artist, as the albums are shelved; a song without one by its artist.
@@ -328,17 +355,31 @@ internal class LibraryDepthWindow(reader: LibraryReader, query: LibraryQuery, li
             else -> emptyList()
         }.mapIndexed { index, row -> row.copy(position = index) }
         val readItems = itemsOf(rows, true).first
-        val items = if (query == LibraryQuery.Downloaded) reader.applyCategory(readItems, "downloaded", "title") else readItems
+        val category = when (query) {
+            LibraryQuery.Downloaded -> "downloaded"
+            LibraryQuery.DownloadedAlbums -> "downloaded.albums"
+            else -> null
+        }
+        var order = if (query == LibraryQuery.DownloadedAlbumsRecent) ListOrder("recentlyAdded", emptyList()) else null
+        val items = if (category == null) readItems else {
+            val fallback = if (query == LibraryQuery.DownloadedAlbums) cache.libraryDepthState().sort("downloaded") else "title"
+            val (sort, filter) = reader.categoryChoice(category, fallback, "all")
+            order = localOrders(category, readItems).choice(sort)
+            val ranks = if (ListSort.named(sort) in ListSort.added) readItems.withIndex().associate { it.value.rawId to -it.index.toLong() } else null
+            reader.arrangeCategory(readItems, category, order.shown, filter, ranks)
+        }
         return LibraryPublication(query, 0,
             if (query is LibraryQuery.ArtistTopSongs) cachedFreshness(readAt, serverTopSongs != null) else LibraryFreshness.Cached(null, if (reader.online) LibraryCachedReason.Stale else offlineReason()),
             if (query is LibraryQuery.ArtistTopSongs) LibraryCoverage.Open else LibraryCoverage.Complete,
-            items.size, null, items, if (awaited) LibraryItemsState.Loading else LibraryItemsState.Present, LibraryItemsOrder.LocalView)
+            items.size, null, items, if (awaited) LibraryItemsState.Loading else LibraryItemsState.Present, LibraryItemsOrder.LocalView,
+            listOrder = order?.shown, orders = order?.orders.orEmpty())
     }
     private fun List<CacheTrackRecord>.albums(): List<CachedAlbum> = groupBy { it.albumRawId }.mapNotNull { (rawId, songs) ->
         if (rawId == null) return@mapNotNull null
-        cache.album(rawId) ?: songs.albumFromSongs(rawId)?.let {
+        val album = cache.album(rawId) ?: songs.albumFromSongs(rawId)?.let {
             CachedAlbum(it, CacheRowState(null, null, 0, 0, false), detailComplete = false)
-        }
+        } ?: return@mapNotNull null
+        album.copy(record = album.record.copy(userState = album.record.userState.withSongs(songs)))
     }
     override fun mentionsAny(rawIds: Set<String>): Boolean = true
     override fun loadMore() { reader.checkConfined() }
@@ -358,7 +399,43 @@ internal fun LibraryItem.hasEveryWordOf(text: String): Boolean {
     return normalizeSearchText(text).split(' ').all { it in names }
 }
 
-internal fun String.isReleaseDateSort(): Boolean = lowercase() in setOf("year", "releasedate", "byyear")
+internal fun String.isReleaseDateSort(): Boolean = ListSort.named(this) in listOf(ListSort.ReleaseDate, ListSort.ReleaseDateAscending)
+
+internal fun String?.instantMillis(): Long? = this?.let { runCatching { kotlin.time.Instant.parse(it).toEpochMilliseconds() }.getOrNull() }
+
+private fun releaseKey(original: String?, edition: String?, year: Int?): String? =
+    original ?: edition ?: year?.takeIf { it in 1..9999 }?.toString()?.padStart(4, '0')
+
+internal data class ListOrder(val shown: String?, val orders: List<String>)
+
+internal fun List<ListSort>.choice(sort: String): ListOrder {
+    val chosen = ListSort.named(sort)?.takeIf { it in this } ?: firstOrNull()
+    return ListOrder(chosen?.wireName, map { it.wireName })
+}
+
+internal fun localOrders(category: String, items: List<LibraryItem>): List<ListSort> {
+    val playlists = category.endsWith("playlists")
+    val supported = when {
+        playlists -> ListSort.titles + ListSort.updated + ListSort.added + ListSort.played
+        category.endsWith("artists") -> ListSort.artists
+        category.endsWith("albums") -> ListSort.albums
+        else -> ListSort.songs
+    }
+    val ranked = category.startsWith("myLibrary.") || category.startsWith("downloaded")
+    val added = ranked || items.any { it.added.instantMillis() != null }
+    val changed = playlists && items.any { (it as? LibraryItem.Playlist)?.changed.instantMillis() != null }
+    val played = items.any { it.played.instantMillis() != null }
+    val plays = items.any { (it.playCount ?: 0) > 0 }
+    return supported.filter {
+        when (it) {
+            in ListSort.added -> added
+            in ListSort.updated -> changed
+            in ListSort.played -> played
+            in ListSort.plays -> plays
+            else -> true
+        }
+    }
+}
 
 /** The sort and filter in force for [category]: the person's saved choice, or what the screen opened with. */
 internal fun LibraryReader.categoryChoice(category: String, fallbackSort: String, fallbackFilter: String): Pair<String, String> {
@@ -367,60 +444,28 @@ internal fun LibraryReader.categoryChoice(category: String, fallbackSort: String
     return state.sort(category) to state.filter(category)
 }
 
-internal fun LibraryReader.applyCategory(
-    items: List<LibraryItem>,
-    category: String,
-    fallbackSort: String? = null,
-    fallbackFilter: String = "all",
-    preserveServerTitleOrder: Boolean = false,
-    /** The list is not all here, so a sort would be of the rows read so far: only the filter applies. */
-    keepsOrder: Boolean = false,
-    /** Another place showing the category's list: it takes the order, never the filter. */
-    hidesNothing: Boolean = false,
-): List<LibraryItem> {
-    val saved = cache.depthValue("category", category.lowercase())
-    if (saved == null && fallbackSort == null && fallbackFilter in setOf("", "all")) return items
-    val state = cache.libraryDepthState()
-    val sort = if (saved != null) state.sort(category) else fallbackSort ?: "recentlyAdded"
-    val chosen = when {
-        hidesNothing -> "all"
-        saved != null -> state.filter(category)
-        else -> fallbackFilter
-    }
-    return arrangeCategory(items, category, sort, chosen, preserveServerTitleOrder, keepsOrder)
+internal fun LibraryReader.applyCategory(items: List<LibraryItem>, category: String): List<LibraryItem> {
+    val (sort, filter) = categoryChoice(category, "title", "all")
+    return arrangeCategory(items, category, sort, filter)
 }
 
 /** [items] in the order [sort], and only those [chosen] lets through. */
 internal fun LibraryReader.arrangeCategory(
     items: List<LibraryItem>,
     category: String,
-    sort: String,
+    sort: String?,
     chosen: String,
-    preserveServerTitleOrder: Boolean = false,
-    keepsOrder: Boolean = false,
+    ranks: Map<String, Long>? = null,
 ): List<LibraryItem> {
     // Playlists are filtered by typed text alone: "favorites" there is part of a name.
     val filter = if (category.lowercase().endsWith("playlists") && chosen.lowercase() !in setOf("", "all")) {
         "text:" + chosen.removePrefix("text:")
     } else chosen
-    // A server-ordered window already carries the server's title order; re-sorting one page
-    // locally would reshuffle leading '#' rows on older servers into the middle of the alphabet.
-    val keepsServerOrder = keepsOrder || category == "albums" || (preserveServerTitleOrder && sort.lowercase() == "title")
-    if (keepsServerOrder && filter.lowercase() in setOf("", "all")) return items
-    val effectiveSort = if (keepsServerOrder) "recentlyAdded" else sort
-    val filtered = sortLibraryItems(items, effectiveSort, if (filter == "downloaded") "all" else filter)
-    val sorted = if (effectiveSort.isReleaseDateSort() && category != "albums") {
-        val albums = cache.localAlbums().associate { it.record.rawId to (it.record.originalReleaseDate ?: it.record.year?.toString().orEmpty()) }
-        // Newest album first, each album's songs together and in its own order.
-        filtered.sortedWith(compareByDescending<LibraryItem> { when (it) {
-            is LibraryItem.Album -> it.originalReleaseDate ?: it.year?.toString().orEmpty()
-            is LibraryItem.Track -> albums[it.albumRawId].orEmpty()
-            else -> ""
-        } }.thenBy { (it as? LibraryItem.Track)?.albumRawId.orEmpty() }
-            .thenBy { (it as? LibraryItem.Track)?.discNumber ?: 0 }
-            .thenBy { (it as? LibraryItem.Track)?.trackNumber ?: 0 }
-            .thenBy { it.rawId })
-    } else filtered
+    if (sort == null && filter.lowercase() in setOf("", "all")) return items
+    val releases = if (sort?.isReleaseDateSort() == true && items.firstOrNull() is LibraryItem.Track) {
+        cache.localAlbums().associate { (record) -> record.rawId to releaseKey(record.originalReleaseDate, record.releaseDate, record.year) }
+    } else emptyMap()
+    val sorted = sortLibraryItems(items, sort, if (filter == "downloaded") "all" else filter, ranks, releases)
     if (filter != "downloaded") return sorted
     val downloaded = downloads.downloadedTrackRawIds(cache.serverId)
     val downloadedRecords = downloaded.mapNotNull { cache.track(it)?.record }
@@ -434,9 +479,16 @@ internal fun LibraryReader.arrangeCategory(
     } }
 }
 
-internal fun <T> LibraryReader.applyMyLibraryCategory(items: List<T>, category: String, id: (T) -> String, rank: (T) -> Long, fallbackSort: String = "title", item: (T) -> LibraryItem): List<T> {
-    val state = cache.libraryDepthState()
-    val base = if (state.sort(category) == "recentlyAdded") items.sortedByDescending(rank) else items
-    val byId = base.associateBy(id)
-    return applyCategory(base.map(item), category, fallbackSort = fallbackSort).mapNotNull { byId[it.rawId] }
+internal fun <T> LibraryReader.applyMyLibraryCategory(
+    items: List<T>, category: String, id: (T) -> String, rank: (T) -> Long, fallbackSort: String = "title",
+    onOrder: (ListOrder, ListSort?) -> Unit = { _, _ -> }, item: (T) -> LibraryItem,
+): List<T> {
+    val (sort, filter) = categoryChoice(category, fallbackSort, "all")
+    val rows = items.map(item)
+    val order = localOrders(category, rows).choice(sort)
+    val requested = ListSort.named(sort)
+    onOrder(order, requested)
+    val byId = items.associateBy(id)
+    val ranks = if (requested in ListSort.added) items.associate { id(it) to rank(it) } else null
+    return arrangeCategory(rows, category, order.shown, filter, ranks).mapNotNull { byId[it.rawId] }
 }

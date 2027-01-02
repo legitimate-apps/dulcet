@@ -153,9 +153,12 @@ public class AppleLibraryReaderItem internal constructor(
  * - [anchorRawId]/[anchorIndex]: after a rebase, where the viewport should be so the first visible
  *   item stays first; both null otherwise, and [anchorRawId] alone may be null.
  * - [anchorIsChosen]: the anchor is a letter the person picked, so it goes to the top of the screen.
+ * - [listOrder] names the order of the rows shown, null for an unnamed server order.
+ *   While another order loads it still names the rows on screen.
+ * - [orders] lists the names available for this list here, one for each direction.
  * - [songsOrder]: Songs only: the sort these rows are in, or `server` when it is the server's own
  *   and no letter means a place in it (§16.9). [songsSortable]: whether another sort can be chosen.
- *   [songsSortedByServer]: the orders to choose from are the server's, which has none by release date.
+ *   [songsSortedByServer]: the orders to choose from are the server's.
  *   [songsWhole]: every song is here, so the list neither grows nor waits for a letter.
  * - [playlistFolders]: lists of the person's playlists only: their folders, null where the server keeps none.
  */
@@ -177,6 +180,8 @@ public class AppleLibraryWindowPublication internal constructor(
     public val songsWhole: Boolean = false,
     public val songsSortedByServer: Boolean = false,
     public val playlistFolders: PlaylistFolderTree? = null,
+    public val listOrder: String? = null,
+    public val orders: List<String> = emptyList(),
 )
 
 /**
@@ -514,6 +519,7 @@ internal fun LibraryPublication.toApple(
         anchorRawId = anchor?.itemRawId,
         anchorIndex = anchor?.index,
         anchorIsChosen = anchor?.chosen == true,
+        listOrder = listOrder, orders = orders,
         songsOrder = songsOrder?.shown,
         songsSortable = songsOrder?.choosable != false,
         songsWhole = songsOrder?.whole == true,
@@ -613,6 +619,7 @@ internal fun readerFailurePublication(
             anchorRawId = null,
             anchorIndex = null,
             anchorIsChosen = false,
+            listOrder = previous.listOrder, orders = previous.orders,
             songsOrder = previous.songsOrder,
             songsSortable = previous.songsSortable,
             songsWhole = previous.songsWhole,

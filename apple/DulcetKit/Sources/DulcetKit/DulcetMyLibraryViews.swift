@@ -403,6 +403,16 @@ struct DulcetMyLibrarySectionPage: View {
 
     private var title: String { section.title }
 
+    private var offeredOrders: [String]? {
+        guard let library = store.librarySession?.myLibrary else { return nil }
+        return switch section {
+        case .albums: library.albumOrders
+        case .artists: library.artistOrders
+        case .songs: library.songOrders
+        default: nil
+        }
+    }
+
     var body: some View {
         if !store.libraryIsPicked {
             DulcetServerSectionPage(section: section)
@@ -487,7 +497,7 @@ struct DulcetMyLibrarySectionPage: View {
                                     .padding(.bottom, DulcetSpacing.xs)
                                 }
                                 if section != .recent, !isEmpty {
-                                    DulcetListOrderBar(category: "myLibrary.\(section.rawValue)").padding(.bottom, DulcetSpacing.xs)
+                                    DulcetListOrderBar(category: "myLibrary.\(section.rawValue)", offered: offeredOrders).padding(.bottom, DulcetSpacing.xs)
                                 }
                                 collection(library, width: max(0, geometry.size.width - inset * 2), height: geometry.size.height)
                             }
@@ -540,7 +550,7 @@ struct DulcetMyLibrarySectionPage: View {
 #if !os(tvOS)
         .dulcetPageBarItem(.sort, isShown: section != .recent && section != .playlists && !isEmpty) {
 #if os(macOS)
-            DulcetMacListOrderMenu(category: "myLibrary.\(section.rawValue)")
+            DulcetMacListOrderMenu(category: "myLibrary.\(section.rawValue)", offered: offeredOrders)
 #else
             DulcetListFilterMenu(category: "myLibrary.\(section.rawValue)")
 #endif
@@ -567,7 +577,7 @@ struct DulcetMyLibrarySectionPage: View {
         guard section != .recent, !isEmpty else { return nil }
         return AnyView(HStack(spacing: DulcetSpacing.sm) {
             if section == .songs { DulcetMyLibraryShuffle(songs: store.librarySession?.myLibrary.songs ?? []) }
-            DulcetLibraryCategoryControls(category: "myLibrary.\(section.rawValue)")
+            DulcetLibraryCategoryControls(category: "myLibrary.\(section.rawValue)", offered: offeredOrders)
         })
     }
 #endif

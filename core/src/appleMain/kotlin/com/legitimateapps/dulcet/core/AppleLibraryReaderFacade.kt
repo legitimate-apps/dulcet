@@ -299,7 +299,7 @@ public class AppleLibraryReaderClient internal constructor(
 
     /**
      * The next rows of [request]'s list for a queue started from it ([ListWindow.readOn]); [sort] and [filter]
-     * are Songs' when it was started. A page showing the list is not touched. Null: ask again later.
+     * are the choices on Songs or Albums when it was started. A page showing the list is not touched. Null: ask again later.
      */
     public fun readOn(
         request: AppleLibraryWindowRequest,
@@ -311,7 +311,7 @@ public class AppleLibraryReaderClient internal constructor(
         completion: (AppleLibraryListRun?) -> Unit,
     ): AppleLibraryReaderOperation = operation(completion, failed = { null }) { session ->
         val query = (request.toTarget() as AppleLibraryWindowTarget.Screen).query
-        val choice = if (sort != null && filter != null) sort to filter else null
+        val choice = sort?.let { it to (filter ?: "all") }
         session.reader.readOn(query, after, offset, count, choice)?.let { run ->
             AppleLibraryListRun(run.items.map { it.toApple(session.reader.cache.serverId) }, run.passed, run.nextOffset, run.ends)
         }
@@ -871,6 +871,7 @@ public class AppleLibraryReaderAccount(
 /**
  * Which screen to open (§16.9). [kind] is one of:
  *
+ * - `albums` uses the order and filter saved for Albums.
  * - `albumList` — [listType] is a `getAlbumList2` type: `alphabeticalByName`,
  *   `alphabeticalByArtist`, `newest`, `byYear` (needs [fromYear] and [toYear]), `byGenre` (needs
  *   [genre]), `recent`, `frequent`, `highest`, `starred` or `random`; [musicFolderId] optional.
@@ -922,6 +923,7 @@ internal fun AppleLibraryWindowRequest.toTarget(): AppleLibraryWindowTarget {
             requireNotNull(ListenNowShelf.entries.firstOrNull { it.wireName == listType }) { "unknown shelf" },
             seedRawId = rawId?.takeIf { it.isNotBlank() },
         ))
+        "albums" -> AppleLibraryWindowTarget.Screen(LibraryQuery.AllAlbums)
         "albumList" -> AppleLibraryWindowTarget.Screen(
             LibraryQuery.AlbumList(type(), year(fromYear), year(toYear), genre?.takeIf { it.isNotBlank() }, folder),
         )

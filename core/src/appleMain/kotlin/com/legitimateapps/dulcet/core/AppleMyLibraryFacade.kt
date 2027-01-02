@@ -226,6 +226,14 @@ public class AppleMyLibraryPublication internal constructor(
     public val serverPlaylistCount: Int,
     private val snapshot: MyLibrarySnapshot,
 ) {
+    /** The order shown and the available directions for each category. Recently Added has a fixed order. */
+    public val albumOrder: String? get() = snapshot.albumOrder.shown
+    public val albumOrders: List<String> get() = snapshot.albumOrder.orders
+    public val artistOrder: String? get() = snapshot.artistOrder.shown
+    public val artistOrders: List<String> get() = snapshot.artistOrder.orders
+    public val songOrder: String? get() = snapshot.songOrder.shown
+    public val songOrders: List<String> get() = snapshot.songOrder.orders
+
     /**
      * `added` (a member, a pending add, or a track belonging to a member album), `partial` (an
      * album some of whose songs are members), `notAdded` or `unknown`, for an `artist`, `album` or

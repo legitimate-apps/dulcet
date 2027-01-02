@@ -186,7 +186,7 @@ struct DulcetLibraryCategoryControls: View {
     var body: some View {
         HStack(spacing: DulcetSpacing.sm) {
             if !isFixed {
-                let order = DulcetListOrderChoices.title(of: category, in: store)
+                let order = DulcetListOrderChoices.title(of: category, offered: offered, in: store)
                 Menu {
                     DulcetListOrderChoices(category: category, offered: offered)
                 } label: { Label(order, systemImage: "arrow.up.arrow.down") }

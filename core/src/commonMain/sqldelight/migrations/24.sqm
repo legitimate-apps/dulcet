@@ -1,0 +1,13 @@
+ALTER TABLE cache_artist ADD COLUMN added TEXT;
+ALTER TABLE cache_artist ADD COLUMN played TEXT;
+ALTER TABLE cache_artist ADD COLUMN play_count INTEGER;
+ALTER TABLE cache_album ADD COLUMN added TEXT;
+ALTER TABLE cache_track ADD COLUMN added TEXT;
+ALTER TABLE cache_playlist ADD COLUMN created TEXT;
+ALTER TABLE cache_playlist ADD COLUMN changed TEXT;
+ALTER TABLE cache_playlist ADD COLUMN played TEXT;
+ALTER TABLE cache_playlist ADD COLUMN play_count INTEGER;
+
+-- A complete list from before these fields must be read as a whole again.
+UPDATE cache_list SET coverage = 'unverified_changing', window_epoch = NULL
+WHERE list_key LIKE 'search3?%' OR list_key LIKE 'getAlbumList2?%';
