@@ -408,15 +408,15 @@ struct DulcetLibraryHeader: View {
     }
 }
 
-/// The bottom edge of the detail's title, measured in its own scrolling viewport.
 #if os(iOS)
-/// The same edge on the screen, for ``DulcetTitlePlaceReader``.
+/// The bottom edge of a page's title on the screen, for ``DulcetTitlePlaceReader``.
 struct DulcetTitleBottomOnScreen: PreferenceKey {
     static let defaultValue: CGFloat = .infinity
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = min(value, nextValue()) }
 }
 #endif
 
+/// The bottom edge of the detail's title, measured in its own scrolling viewport.
 struct DulcetDetailTitleBottom: PreferenceKey {
     static let defaultValue: CGFloat = .infinity
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = min(value, nextValue()) }
