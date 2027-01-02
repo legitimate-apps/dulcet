@@ -114,6 +114,8 @@ public object StationLook {
         "discovery" -> .61f
         "unheard" -> .72f
         "rest" -> .08f
+        // Decades stand in a row, and from their names two neighbors can come out alike: each is a long step from the next.
+        "decade" -> ((.47 + .6 * ((title.take(4).toIntOrNull() ?: 0) / 10 * .382 % 1)) % 1).toFloat()
         else -> {
             var hash = 2166136261u
             for (byte in title.lowercase().encodeToByteArray()) hash = (hash xor byte.toUByte().toUInt()) * 16777619u

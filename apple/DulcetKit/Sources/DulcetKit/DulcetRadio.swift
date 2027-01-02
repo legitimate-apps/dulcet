@@ -87,6 +87,10 @@ public struct DulcetRadioStation: Sendable, Hashable, Identifiable {
         case "discovery": return 0.61
         case "unheard": return 0.72
         case "rest": return 0.08
+        case "decade":
+            // Decades stand in a row, and from their names two neighbours can come out alike: each is a long step from the next.
+            let turn = Double((Int(title.prefix(4)) ?? 0) / 10) * 0.382
+            return (0.47 + 0.6 * turn.truncatingRemainder(dividingBy: 1)).truncatingRemainder(dividingBy: 1)
         default:
             var value: UInt32 = 2_166_136_261
             for byte in title.lowercased().utf8 { value = (value ^ UInt32(byte)) &* 16_777_619 }
@@ -725,6 +729,10 @@ private struct DulcetRadioList: View {
             DulcetRadioArt(station: station, width: height)
                 .frame(width: height)
                 .clipped()
+#if !os(iOS)
+                // No card behind the row here, so the picture is round on its own.
+                .clipShape(RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .continuous))
+#endif
                 .overlay {
                     if starter.startingID == station.key {
                         ProgressView().tint(.white)
@@ -749,7 +757,7 @@ private struct DulcetRadioList: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minHeight: height)
-#if !os(tvOS)
+#if os(iOS)
         .background(Color.dulcetControl)
 #endif
         .clipShape(RoundedRectangle(cornerRadius: DulcetRadioMetrics.cornerRadius, style: .continuous))
