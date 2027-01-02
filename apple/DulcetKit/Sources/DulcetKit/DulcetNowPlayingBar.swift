@@ -819,34 +819,67 @@ struct DulcetMacStandingPlayerBar: ViewModifier {
     }
 }
 
-/// Hands clicks beside the bar to the page's rows, which show there. A Mac scroll view gives none to what stands in
+/// Gives the clicks beside the bar to the page's rows, which show there. A Mac scroll view gives none to what stands in
 /// the room it keeps for the bar.
+///
+/// What looks for the row lies over the window's content, not in it. Inside, the search would run within SwiftUI's own:
+/// that drops a view which isn't its own, takes the click from the bar's buttons and, while the bar moves, never ends
+/// (all three OBSERVED on macOS 27).
 private struct DulcetMacClicksBesideBar: NSViewRepresentable {
     let barWidth: CGFloat
 
     func makeNSView(context: Context) -> Strip { Strip() }
-    func updateNSView(_ strip: Strip, context: Context) { strip.barWidth = barWidth }
+    func updateNSView(_ strip: Strip, context: Context) { strip.search.barWidth = barWidth }
+    static func dismantleNSView(_ strip: Strip, coordinator: ()) { strip.search.removeFromSuperview() }
 
+    /// Only says where the strip is.
     final class Strip: NSView {
+        let search = Search()
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            search.removeFromSuperview()
+            guard let content = window?.contentView, let frame = content.superview else { return }
+            search.strip = self
+            search.frame = content.frame
+            search.autoresizingMask = [.width, .height]
+            frame.addSubview(search, positioned: .above, relativeTo: content)
+        }
+    }
+
+    final class Search: NSView {
+        weak var strip: NSView?
         var barWidth: CGFloat = 0
-        private var isAsking = false
+        private weak var columns: NSSplitView?
 
         override func hitTest(_ point: NSPoint) -> NSView? {
-            // While the bar moves, SwiftUI can take the place just above the strip for one on it and ask here again.
-            guard !isAsking else { return nil }
-            isAsking = true
-            defer { isAsking = false }
-            guard let window, let root = window.contentView?.superview, let superview else { return nil }
+            guard let superview, let strip, let columns = shownColumns() else { return nil }
             let click = superview.convert(point, to: nil)
-            let strip = convert(bounds, to: nil)
-            // On the bar itself it must not even ask: the page's answer would take the click from the bar's buttons.
-            guard strip.contains(click), abs(click.x - strip.midX) > barWidth / 2 else { return nil }
+            let place = strip.convert(strip.bounds, to: nil)
+            guard place.contains(click), abs(click.x - place.midX) > barWidth / 2 else { return nil }
             // What stands just above the strip belongs to the page that shows; closed pages are kept in the window too.
-            let above = root.hitTest(NSPoint(x: click.x, y: strip.maxY + 1))
+            let over = NSPoint(x: click.x, y: place.maxY + 1)
+            let above = columns.hitTest(columns.superview?.convert(over, from: nil) ?? over)
             var list = above as? NSScrollView ?? above?.enclosingScrollView
             while let found = list, !found.convert(found.bounds, to: nil).contains(click) { list = found.enclosingScrollView }
             guard let rows = list?.documentView, let clip = rows.superview else { return nil }
             return rows.hitTest(clip.convert(click, from: nil))
+        }
+
+        private func shownColumns() -> NSSplitView? {
+            if let columns, columns.window === window { return columns }
+            var views = window?.contentView.map { [$0] } ?? []
+            while !views.isEmpty {
+                let view = views.removeFirst()
+                if let found = view as? NSSplitView {
+                    columns = found
+                    return found
+                }
+                views += view.subviews
+            }
+            return nil
         }
     }
 }
