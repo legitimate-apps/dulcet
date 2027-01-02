@@ -1,10 +1,10 @@
 import Foundation
 
 /// An order a list can be put in, and its other way round.
-struct DulcetListOrder: Hashable {
-    enum Kind: String, CaseIterable, Identifiable {
+public struct DulcetListOrder: Hashable, Sendable {
+    public enum Kind: String, CaseIterable, Identifiable, Sendable {
         case recentlyAdded, recentlyPlayed, mostPlayed, recentlyUpdated, releaseDate, title, artist
-        var id: String { rawValue }
+        public var id: String { rawValue }
 
         /// What the core calls it, and what it calls it turned round.
         fileprivate var names: (onward: String, back: String) {
@@ -20,24 +20,24 @@ struct DulcetListOrder: Hashable {
         }
     }
 
-    let kind: Kind
-    let isReversed: Bool
+    public let kind: Kind
+    public let isReversed: Bool
 
-    init(_ kind: Kind, isReversed: Bool = false) {
+    public init(_ kind: Kind, isReversed: Bool = false) {
         self.kind = kind
         self.isReversed = isReversed
     }
 
     /// Nil for an order only the headings of the Mac's table of songs ask for.
-    init?(name: String) {
+    public init?(name: String) {
         guard let kind = Kind.allCases.first(where: { $0.names.onward == name || $0.names.back == name }) else { return nil }
         self.init(kind, isReversed: kind.names.back == name)
     }
 
-    var name: String { isReversed ? kind.names.back : kind.names.onward }
-    var turned: DulcetListOrder { .init(kind, isReversed: !isReversed) }
+    public var name: String { isReversed ? kind.names.back : kind.names.onward }
+    public var turned: DulcetListOrder { .init(kind, isReversed: !isReversed) }
 
-    var title: String {
+    public var title: String {
         switch (kind, isReversed) {
         case (.recentlyAdded, false): DulcetStrings.readerSortRecentlyAdded
         case (.recentlyAdded, true): DulcetStrings.orderAddedFirst
@@ -58,12 +58,12 @@ struct DulcetListOrder: Hashable {
 }
 
 /// The orders to choose from for a list, and the one it is in.
-struct DulcetListOrders: Equatable {
-    let kinds: [DulcetListOrder.Kind]
+public struct DulcetListOrders: Equatable, Sendable {
+    public let kinds: [DulcetListOrder.Kind]
     let names: Set<String>
 
     /// `offered` are the core's names of what this list can be put in on this server; until it has said, all there are for the list.
-    init(category: String, offered: [String]?) {
+    public init(category: String, offered: [String]?) {
         let list = category.split(separator: ".").last.map { $0.lowercased() } ?? ""
         let all: [DulcetListOrder.Kind] = switch list {
         case "artists": [.recentlyAdded, .recentlyPlayed, .mostPlayed, .title]
@@ -75,7 +75,7 @@ struct DulcetListOrders: Equatable {
         kinds = all.filter { [names] kind in names.contains(DulcetListOrder(kind).name) }
     }
 
-    func turns(_ order: DulcetListOrder) -> Bool { names.contains(order.turned.name) }
+    public func turns(_ order: DulcetListOrder) -> Bool { names.contains(order.turned.name) }
 }
 
 #if os(macOS) || os(iOS) || os(tvOS)

@@ -544,10 +544,10 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     /// The picture of the row that opened this list, for the time its own can't be had.
     private let cover: DulcetArtwork?
     private var tracks: [DulcetProviderItemID: CPListItem] = [:]
-    /// Rows for Play, Shuffle, letters, Previous and More share the car's limit.
-    private var capacity: Int { max(1, min(100, CPListTemplate.maximumItemCount - 5)) }
+    /// Rows for Play, Shuffle, the order, letters, Previous and More share the car's limit.
+    private var capacity: Int { max(1, min(100, CPListTemplate.maximumItemCount - 6)) }
 
-    private struct Shown: Equatable { var items: [DulcetReaderItem], header: DulcetReaderItem?, first: Int, more: Bool }
+    private struct Shown: Equatable { var items: [DulcetReaderItem], header: DulcetReaderItem?, first: Int, more: Bool, order: String? }
 
     init(title: String, query: DulcetLibraryQuery, local: KeyPath<DulcetMyLibrarySnapshot, [DulcetReaderItem]>?, folder: String?,
          cover: DulcetArtwork?, owner: DulcetCarPlaySceneDelegate) {
@@ -559,6 +559,8 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         model = DulcetLibraryWindowModel(query: query)
         template = CPListTemplate(title: title, sections: [])
         template.wait()
+        // Recently Added on the phone's Library has the person's own lists by date for as long as it is open.
+        if local != nil { (DulcetSystemActions.shared.store?.librarySession?.reader as? any DulcetMyLibraryReading)?.setMyLibrarySort(.alphabetical) }
         observe()
     }
 
@@ -602,7 +604,18 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     private func localItems(_ session: DulcetLibrarySession) -> [DulcetReaderItem]? {
         guard let local, session.myLibrary.availability == .available else { return nil }
         let items = session.myLibrary[keyPath: local]
-        return items.isEmpty ? nil : Self.byName(items)
+        return items.isEmpty ? nil : items
+    }
+
+    /// Whose order this list takes: the one the phone's own page of it has.
+    private func category(isOwn: Bool) -> String? {
+        switch model.query {
+        case .allAlbums: isOwn ? "myLibrary.albums" : "albums"
+        case .artists: isOwn ? "myLibrary.artists" : "artists"
+        case .songs: isOwn ? "myLibrary.songs" : "songs"
+        case let .playlistsIn(library, _): library.playlistsCategory
+        default: nil
+        }
     }
 
     private static func byName(_ items: [DulcetReaderItem]) -> [DulcetReaderItem] {
@@ -636,7 +649,11 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         let first = firstID.flatMap { id in items.firstIndex { $0.id == id } } ?? 0
         let page = Array(items.dropFirst(first).prefix(capacity))
         let more = items.count > first + page.count || window?.growsAtEnd == true
-        let next = Shown(items: page, header: window?.header, first: first, more: more)
+        category = window?.songsOrder?.choosable == false ? nil : category(isOwn: own != nil)
+        offered = window?.orders
+        let chosen = category.map { session.libraryDepth.sorts[$0] ?? "title" }
+        named = model.query == .genres || (chosen != nil && (own == nil ? window?.listOrder ?? "title" : chosen) == "title")
+        let next = Shown(items: page, header: window?.header, first: first, more: more, order: chosen)
         guard next != shown else { return }
         shown = next
         show(next, of: items, whole: whole, playing: store.snapshot.nowPlaying?.current.id)
@@ -674,7 +691,12 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
             return item
         }
         var top: [CPListItem] = []
-        if page.first == 0 { top = playRows(page, items: items, owner: owner) }
+        if page.first == 0 {
+            top = playRows(page, items: items, owner: owner)
+            if let order = page.order.flatMap(DulcetListOrder.init(name:)) {
+                top.append(owner.action(order.title, symbol: "arrow.up.arrow.down") { [weak self] in self?.chooseOrder() })
+            }
+        }
         if named, page.more || page.first > 0 {
             top.append(owner.action("Go to a Letter", symbol: "textformat.abc") { [weak self] in self?.chooseLetter(among: whole ? items : nil) })
         }
@@ -742,13 +764,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
     // MARK: Letters
 
     /// Whether the rows are in name order, so a letter means a place in them.
-    private var named: Bool {
-        switch model.query {
-        case .artists, .albums(.alphabeticalByName), .genres: true
-        case .songs: DulcetCatalogIndex.isAvailable(for: .songs, songsSort: model.window?.songsOrder?.shown ?? "title")
-        default: false
-        }
-    }
+    private var named = false
 
     private static func letter(of name: String) -> String {
         guard let first = name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current).uppercased().first,
@@ -758,6 +774,28 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
 
     private static func order(_ letter: String) -> String { letter == "#" ? "~" : letter }
     private static func isLetter(_ letter: String, from first: String) -> Bool { letter != "#" && letter >= first }
+
+    private var category: String?
+    private var offered: [String]?
+
+    private func chooseOrder() {
+        guard let owner, let category, let session = DulcetSystemActions.shared.store?.librarySession else { return }
+        let orders = DulcetListOrders(category: category, offered: offered)
+        let chosen = session.libraryDepth.sorts[category] ?? "title"
+        let choices = orders.kinds.map { DulcetListOrder($0) }.flatMap { orders.turns($0) ? [$0, $0.turned] : [$0] }
+        let template = CPListTemplate(title: "Sort By", sections: [CPListSection(items: choices.prefix(CPListTemplate.maximumItemCount).map { order in
+            let item = CPListItem(text: order.title, detailText: nil, image: nil,
+                                  accessoryImage: order.name == chosen ? UIImage(systemName: "checkmark") : nil, accessoryType: .none)
+            item.handler = { [weak self, weak owner] _, completion in
+                completion()
+                self?.firstID = nil
+                session.setLibraryCategory(category, sort: order.name)
+                owner?.controller?.popTemplate(animated: true) { _, _ in }
+            }
+            return item
+        })])
+        owner.push(template) { _, _ in }
+    }
 
     /// `items` where every row is here; otherwise the server knows where the letter starts.
     private func chooseLetter(among items: [DulcetReaderItem]?) {
