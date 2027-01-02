@@ -1088,8 +1088,16 @@ public final class DulcetPresentationStore {
     public func setCrossfadeSeconds(_ seconds: Int) {
         guard let listeningSetting, let current = listening else { return }
         listeningSetting.setListeningPreference(
-            DulcetListeningPreference(autoplayEnabled: current.autoplayEnabled, crossfadeSeconds: seconds)
+            DulcetListeningPreference(autoplayEnabled: current.autoplayEnabled, crossfadeSeconds: seconds, dj: current.dj)
         )
+        listening = listeningSetting.listeningPreference
+    }
+
+    /// DJ mode on or off, and its dial. What is playing goes on.
+    public func setDJ(_ dj: DulcetDJ) {
+        guard let listeningSetting, var preference = listening else { return }
+        preference.dj = dj
+        listeningSetting.setListeningPreference(preference)
         listening = listeningSetting.listeningPreference
     }
 

@@ -850,6 +850,7 @@ public struct DulcetNowPlaying: Sendable, Hashable {
     /// The station the queue plays, if it is one (§29.4). Shuffle and Repeat do not apply to it.
     /// The station this queue is, by its source and id together: two sources can share an id.
     public let stationID: DulcetStationKey?
+    public let dj: DulcetDJRow?
 
     public init(
         sessionID: DulcetPlaybackSessionID? = nil,
@@ -875,8 +876,10 @@ public struct DulcetNowPlaying: Sendable, Hashable {
         currentEntryIndex: Int? = nil,
         autoplayActive: Bool = false,
         sleepTimer: DulcetSleepTimerState? = nil,
-        stationID: DulcetStationKey? = nil
+        stationID: DulcetStationKey? = nil,
+        dj: DulcetDJRow? = nil
     ) {
+        self.dj = dj
         self.sessionID = sessionID
         self.current = current
         self.queue = queue

@@ -687,6 +687,8 @@ final class DulcetCoreDownloadQuality: DulcetDownloadQualitySetting {
 final class DulcetCoreListeningSettings: DulcetListeningSetting {
     static let autoplayKey = "dulcet.autoplay"
     static let crossfadeKey = "dulcet.crossfadeSeconds"
+    static let djKey = "dulcet.dj"
+    static let djAmountKey = "dulcet.dj.amount"
 
     private let defaults: UserDefaults
     /// Called after the person changes either setting.
@@ -701,7 +703,9 @@ final class DulcetCoreListeningSettings: DulcetListeningSetting {
             autoplayEnabled: defaults.object(forKey: Self.autoplayKey) as? Bool ?? true,
             crossfadeSeconds: Int(PlaybackCrossfade.shared.decodeSeconds(
                 stored: (defaults.object(forKey: Self.crossfadeKey) as? Int).map { KotlinInt(int: Int32($0)) }
-            ))
+            )),
+            dj: DulcetDJ(isOn: defaults.bool(forKey: Self.djKey),
+                amount: defaults.object(forKey: Self.djAmountKey) as? Int ?? DulcetDJ.usualAmount)
         )
     }
 
@@ -709,6 +713,8 @@ final class DulcetCoreListeningSettings: DulcetListeningSetting {
         guard preference != listeningPreference else { return }
         defaults.set(preference.autoplayEnabled, forKey: Self.autoplayKey)
         defaults.set(preference.crossfadeSeconds, forKey: Self.crossfadeKey)
+        defaults.set(preference.dj.isOn, forKey: Self.djKey)
+        defaults.set(preference.dj.amount, forKey: Self.djAmountKey)
         onChange?()
     }
 }

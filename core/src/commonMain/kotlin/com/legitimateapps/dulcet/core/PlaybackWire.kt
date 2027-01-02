@@ -135,6 +135,8 @@ public data class PlaybackResolveRequest(
     val legacyPreference: LegacyPlaybackPreference,
     val legacyTimeOffset: Duration? = null,
     val atmos: Boolean = false,
+    /** The change into this song that is asked for in its place ([DjChange.id]). */
+    val mix: String? = null,
 ) {
     // Keep the initializer exported to Swift before Atmos was added.
     public constructor(
@@ -149,6 +151,22 @@ public data class PlaybackResolveRequest(
     ) : this(
         playbackSessionId, attemptId, itemId, sourceContainer, supportsTranscodingExtension,
         deviceProfile, legacyPreference, legacyTimeOffset, atmos = false,
+    )
+
+    // And the one before mixes.
+    public constructor(
+        playbackSessionId: PlaybackSessionId,
+        attemptId: AttemptId,
+        itemId: ProviderItemId,
+        sourceContainer: AudioContainer,
+        supportsTranscodingExtension: Boolean,
+        deviceProfile: PlaybackDeviceProfile,
+        legacyPreference: LegacyPlaybackPreference,
+        legacyTimeOffset: Duration?,
+        atmos: Boolean,
+    ) : this(
+        playbackSessionId, attemptId, itemId, sourceContainer, supportsTranscodingExtension,
+        deviceProfile, legacyPreference, legacyTimeOffset, atmos, mix = null,
     )
 
     init {
@@ -278,6 +296,10 @@ internal interface PlaybackEndpointTransport {
         parameters: Map<String, String>,
         options: AuthenticatedEndpointRequestOptions = AuthenticatedEndpointRequestOptions(),
     ): AuthenticatedEndpointResponse
+
+    /** As [get], where a name comes more than once. */
+    suspend fun getRepeated(endpoint: String, parameters: List<Pair<String, String>>): AuthenticatedEndpointResponse =
+        throw UnsupportedOperationException(endpoint)
 
     suspend fun postJson(
         endpoint: String,
@@ -451,7 +473,10 @@ public class PlaybackWireClient private constructor(
     suspend fun resolve(request: PlaybackResolveRequest): PlaybackResolutionResult {
         require(request.itemId.providerInstanceId == account.providerInstanceId)
         return try {
-            if (request.supportsTranscodingExtension) {
+            if (request.mix != null) {
+                // Made for this one place. It is played as it is: any other form of it would begin late.
+                PlaybackResolutionResult.Resolved(directPlan(request, PlaybackDeliveryPath.Legacy, AudioContainer.Flac, atmos = false))
+            } else if (request.supportsTranscodingExtension) {
                 resolveExtension(request)
             } else {
                 PlaybackResolutionResult.Resolved(resolveLegacy(withoutAHintTheSourceMeets(inAFormatAPlayerKnows(request))))
@@ -770,6 +795,27 @@ public class PlaybackWireClient private constructor(
         null
     }
 
+    /**
+     * What the mixer has for [songs], the one playing first. Null where the server has no such thing, or doesn't answer now.
+     * [from] is the first place in the first song at which a change may begin, [gain] how loud that song is played.
+     */
+    internal suspend fun djRow(songs: List<String>, keep: Int, show: Int, from: Duration, gain: Double): DjRow? = try {
+        if (DjRow.VERSION !in extensions.discover()?.get(DjRow.EXTENSION).orEmpty()) null
+        else {
+            val response = transport.getRepeated(DjRow.ENDPOINT, songs.map { "song" to it } + listOf(
+                "keep" to keep.coerceIn(0, 100).toString(), "show" to show.coerceIn(0, 100).toString(),
+                "from" to from.inWholeMilliseconds.coerceAtLeast(0).toString(), "gain" to gain.coerceIn(-60.0, 20.0).toString(),
+            ))
+            val envelope = parseLibraryEnvelope(response.body.decodeToString())
+            (envelope?.takeIf { response.statusCode in 200..299 && it.status == "ok" }?.payload?.get(DjRow.EXTENSION) as? JsonObject)
+                ?.let(DjRow::parse)
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        null
+    }
+
     private fun directPlan(
         request: PlaybackResolveRequest,
         path: PlaybackDeliveryPath,
@@ -787,6 +833,7 @@ public class PlaybackWireClient private constructor(
         parameters = buildMap {
             put("id", request.itemId.rawId)
             if (atmos) put("rendition", "atmos")
+            request.mix?.let { put("mix", it) }
         },
         resolutionRequest = request,
     )
@@ -959,6 +1006,9 @@ internal class KtorPlaybackEndpointTransport(
         parameters: Map<String, String>,
         options: AuthenticatedEndpointRequestOptions,
     ): AuthenticatedEndpointResponse = client.request(endpoint, parameters, options)
+
+    override suspend fun getRepeated(endpoint: String, parameters: List<Pair<String, String>>): AuthenticatedEndpointResponse =
+        client.requestRepeated(endpoint, parameters, formPost = false)
 
     override suspend fun postJson(
         endpoint: String,

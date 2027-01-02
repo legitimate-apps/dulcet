@@ -68,8 +68,12 @@ public struct DulcetUpNextSection: View {
     var lift: DulcetQueueLift?
 #endif
 
+    /// DJ mode: the rows that are mixed into, and for how long.
+    private let joints: [DulcetQueueEntryID: TimeInterval]
+
     public init(nowPlaying: DulcetNowPlaying?, onEdit: @escaping (DulcetQueueEditIntent) -> Void, autoplay: DulcetAutoplayToggle? = nil) {
         self.autoplay = autoplay
+        joints = nowPlaying?.dj?.mixed ?? [:]
         model = DulcetUpNextModel(nowPlaying: nowPlaying)
         self.onEdit = onEdit
     }
@@ -292,6 +296,7 @@ public struct DulcetUpNextSection: View {
             moreIdentifier: "dulcet.upNext.more.\(offset)",
             onActivate: { onEdit(model.jumpIntent(to: entry)) },
             entryID: entry.id,
+            together: joints[entry.id],
             menuActions: {
 #if os(macOS)
                 DulcetMacQueueMenu(entries: chosen.menuEntries(for: entry, in: model), removes: true, onEdit: onEdit)
@@ -423,6 +428,14 @@ private struct DulcetQueueHeader: View {
     let onEdit: (DulcetQueueEditIntent) -> Void
     @State private var confirmingClear = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(DulcetPresentationStore.self) private var store
+    /// Where the finger has the dial.
+    @State private var dialAmount: Int?
+
+    /// Nil where nobody mixes for this server. A station goes its own way.
+    private var dj: DulcetDJ? {
+        store.snapshot.nowPlaying?.dj == nil || model.isStation ? nil : store.listening?.dj
+    }
 
     var body: some View {
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
@@ -437,7 +450,14 @@ private struct DulcetQueueHeader: View {
                         headerActions.fixedSize()
                     }
                 }
+#if !os(tvOS)
+                if let dj, dj.isOn {
+                    DulcetDJDial(dj: dj, shown: $dialAmount, set: store.setDJ)
+                        .transition(.opacity)
+                }
+#endif
             }
+            .animation(.snappy, value: dj?.isOn)
             .textCase(nil)
             .padding(.vertical, DulcetSpacing.xs)
     }
@@ -453,7 +473,8 @@ private struct DulcetQueueHeader: View {
 #else
                 .font(.headline)
 #endif
-            if let line = goesOnByItself ? DulcetQueueStrings.autoPlayingSimilar : model.sourceDisplayName.map(DulcetQueueStrings.playingFrom) {
+            if let line = dj?.isOn == true ? DulcetDJStrings.says(dialAmount ?? dj?.amount ?? 0)
+                : goesOnByItself ? DulcetQueueStrings.autoPlayingSimilar : model.sourceDisplayName.map(DulcetQueueStrings.playingFrom) {
                 Text(line)
                     .font(.caption)
                     .dulcetForeground(.primaryTextOnWindow)
@@ -482,6 +503,7 @@ private struct DulcetQueueHeader: View {
                 EditButton().accessibilityIdentifier("dulcet.upNext.edit")
 #endif
             }
+            if let dj { DulcetDJButton(dj: dj, set: store.setDJ) }
             // A station never runs out, so AutoPlay has nothing to do while one plays.
             if let autoplay, !model.isStation {
                 Button { autoplay.set(!autoplay.isOn) } label: {
