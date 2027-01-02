@@ -76,6 +76,16 @@ struct DulcetDJJoint: View {
         .animation(.snappy, value: together)
         .accessibilityHidden(true)
     }
+
+    /// From the cover's upper edge to the line between two songs. A Mac's row cuts off what stands out of it, so there the
+    /// discs lie in the row's own half of the gap.
+    static func above(rowInset: CGFloat) -> CGFloat {
+#if os(macOS)
+        -(rowInset + DulcetMetrics.queueJointSize) / 2
+#else
+        -rowInset - DulcetMetrics.queueJointSize / 2
+#endif
+    }
 }
 
 extension View {
