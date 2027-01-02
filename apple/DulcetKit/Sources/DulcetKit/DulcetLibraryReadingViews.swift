@@ -2638,6 +2638,9 @@ struct DulcetLargePageTitle: ViewModifier {
             content.dulcetNavigationTitle(title).toolbarTitleDisplayMode(.large)
         } else if isNamedInside {
             content
+        } else if UIDevice.current.userInterfaceIdiom == .phone {
+            // An iPhone's bar shows a name it was asked to remove until the page is first scrolled.
+            content.dulcetDetailNavigationTitle(title, visible: scrolledAway)
         } else if #available(iOS 18.0, *) {
             // Hidden, not empty: the back button and VoiceOver still read the name.
             content.dulcetNavigationTitle(title)
