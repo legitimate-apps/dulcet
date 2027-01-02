@@ -72,17 +72,17 @@ extension DulcetStreamedSongRequest where Otherwise == EmptyView {
 
 /// The service a song is played from, between the player's times.
 struct DulcetStreamedSongMark: View {
-    let song: DulcetStreamedSong
+    let name: String
 
     var body: some View {
-        Label(song.serviceName, systemImage: "music.note")
+        Label(name, systemImage: "music.note")
             .labelStyle(.titleAndIcon)
             .font(.caption.weight(.semibold))
             .lineLimit(1)
             .fixedSize()
             .dulcetForeground(.primaryTextOnWindow)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(song.serviceName)
+            .accessibilityLabel(name)
             .accessibilityIdentifier("dulcet.now-playing.service")
     }
 }

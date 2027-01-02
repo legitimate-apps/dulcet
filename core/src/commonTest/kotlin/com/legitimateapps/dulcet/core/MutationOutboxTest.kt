@@ -324,6 +324,41 @@ class MutationOutboxTest {
     }
 
     @Test
+    fun aRescanCannotGiveAnOfflineHeartToAnotherArtistWithTheSameName() = sessionTest { env ->
+        val session = openGrid(env).session
+        val outcomes = mutableListOf<MutationOutcome>()
+        session.favourites.addOutcomeListener { outcomes += it }
+        session.setOnline(false)
+        session.favourites.setFavourite(LibraryEntityRef(LibraryEntityKind.Artist, "artist-1"), true)
+        env.server.base.lastScan = "2026-09-23T10:00:00Z"
+        env.server.answerInstead = {
+            if (it == "getStarred2") LibraryEndpointResponse(200,
+                """{"subsonic-response":{"status":"ok","starred2":{"artist":[{"id":"new","name":"Artist One"}]}}}""", "")
+            else null
+        }
+        session.setOnline(true)
+        advanceUntilIdle()
+        assertIs<MutationOutcome.NotSaved>(outcomes.single())
+        assertEquals(0L, session.favourites.pendingCount())
+        assertEquals("artist-1", sends(env).single().parameters["artistId"])
+    }
+
+    @Test
+    fun aLostRatingReadAfterARescanKeepsTheChangeUntilTheServerConfirmsIt() = sessionTest { env ->
+        val session = offlineRatingOver(env, base = 3).session
+        env.server.base.lastScan = "2026-09-23T10:00:00Z"
+        env.server.failWithError["getAlbum"] = DomainError.Transport.Timeout
+        session.setOnline(true)
+        advanceUntilIdle()
+        assertEquals(1L, session.favourites.pendingCount())
+        env.server.failWithError.clear()
+        session.reader.reconnect()
+        advanceUntilIdle()
+        assertEquals(0L, session.favourites.pendingCount())
+        assertEquals(5, session.favourites.rating(album4))
+    }
+
+    @Test
     fun conflictRuleDecisionTable() {
         fun change(value: Int, base: Int?, attempted: Set<Int> = emptySet()) =
             PendingMutation(album4, MutationField.Rating, value, base, attempted, failures = 0, localSequence = 10, wallClock = 0)

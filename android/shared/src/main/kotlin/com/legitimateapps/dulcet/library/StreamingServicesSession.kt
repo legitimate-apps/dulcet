@@ -84,6 +84,8 @@ public class StreamingServicesSession internal constructor(
         val sending: Boolean = false,
         /** Why the last try ended. */
         val problem: StreamingProblem? = null,
+        val person: String? = null,
+        val personName: String? = null,
     ) {
         /** Those this person has not connected. */
         val offered: List<String> get() = unconnected(available)
@@ -163,11 +165,12 @@ public class StreamingServicesSession internal constructor(
 
     private fun take(page: StreamingServicesPage?) {
         if (page == null) return
-        rememberStreamingServiceNames(page.about.associate { it.service to it.name })
+        services.providerInstanceId?.let { provider -> rememberStreamingServiceNames(provider, page.about.associate { it.service to it.name }) }
         val before = mutableState.value.connections.filter { it.working }.map { it.id }
         val came = hasRead && page.service.any { it.working && it.id !in before }
         hasRead = true; readAt = SystemClock.elapsedRealtime()
-        mutableState.value = mutableState.value.copy(arrivals = mutableState.value.arrivals + if (came) 1 else 0, connections = page.service, available = page.available, more = page.more, kinds = page.about.associateBy { it.service })
+        mutableState.value = mutableState.value.copy(person = page.person, personName = page.personName,
+            arrivals = mutableState.value.arrivals + if (came) 1 else 0, connections = page.service, available = page.available, more = page.more, kinds = page.about.associateBy { it.service })
         if (page.service.isEmpty()) endArriving() else if (came) awaitNewSongs()
     }
 

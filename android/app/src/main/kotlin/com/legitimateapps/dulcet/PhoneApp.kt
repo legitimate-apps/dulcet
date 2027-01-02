@@ -11,7 +11,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -313,18 +316,29 @@ internal fun PhoneApp(
     LaunchedEffect(routes.lastOrNull(), joining?.song) {
         if (routes.lastOrNull() != sharedAlbum || joining?.song != null) sharedTrack = null
     }
-    // The square of a television: Streaming services when both are at the same server, and the account's page otherwise.
-    LaunchedEffect(link, hint) {
+    var otherPerson by remember(provider) { mutableStateOf<String?>(null) }
+    LaunchedEffect(link, hint, provider) {
         val services = link as? JoinLink.Services ?: return@LaunchedEffect
         val here = serverInstance(context, provider)
         if (services.server != null && services.server == here) {
-            library.streamingServices.opened()
-            hint.connecting = true
-        } else {
-            playerOpen = false
-            if (routes.lastOrNull() != "account") routes += "account"
-        }
+            val session = library.streamingServices
+            if (services.person != null && session.state.value.person == null) session.refreshed()
+            when {
+                services.person == null || services.person == session.state.value.person -> {
+                    session.opened()
+                    hint.connecting = true
+                }
+                session.state.value.person == null -> goTo("account")
+                else -> otherPerson = services.personName ?: services.person
+            }
+        } else goTo("account")
         joining?.link?.value = null
+    }
+    otherPerson?.let { name ->
+        AlertDialog(onDismissRequest = { otherPerson = null },
+            title = { Text(stringResource(SharedR.string.streaming_tv_person, name)) },
+            text = { Text(stringResource(SharedR.string.streaming_tv_sign_in, name)) },
+            confirmButton = { TextButton({ otherPerson = null }) { Text(stringResource(R.string.playlist_edit_close)) } })
     }
     PhoneFrame(account, playbackState, playback, playerOpen, { playerOpen = it },
         places = PlayerPlaces({ goTo("album:$it") }, { goTo("artist:$it") }, createStation),

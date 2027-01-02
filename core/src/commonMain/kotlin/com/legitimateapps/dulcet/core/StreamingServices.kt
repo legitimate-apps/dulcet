@@ -30,6 +30,8 @@ public data class StreamingServicesPage(
     public val more: List<String> = emptyList(),
     /** How each service is shown; empty on a server that leaves that to the app. */
     public val about: List<StreamingServiceKind> = emptyList(),
+    public val person: String? = null,
+    public val personName: String? = null,
 )
 
 /** A streaming service as the server describes it, so that one this app has never heard of can be connected too. */
@@ -91,6 +93,9 @@ public data class StreamingStep(
     public val progress: String? = null,
     public val error: String? = null,
     public val fields: List<StreamingField> = emptyList(),
+    public val shortUrl: String? = null,
+    public val person: String? = null,
+    public val personName: String? = null,
 ) {
     /** Never writes out the token or the address of the page. */
     override fun toString(): String = "StreamingStep($service, $type)"
@@ -114,7 +119,10 @@ public class StreamingFinds(public val brings: Boolean = false, public val song:
 public class StreamingFind(public val id: String, public val title: String, public val artist: String, public val coverArt: String? = null, public val playable: Boolean = false)
 
 /** A song the library lacks, to be looked for at the person's services. [key] is the app's own, to know it again. */
-public class StreamingWanted(public val key: String, public val artist: String, public val title: String, public val isrc: String? = null)
+public class StreamingWanted(
+    public val key: String, public val artist: String, public val title: String, public val isrc: String? = null,
+    public val disc: Int? = null, public val track: Int? = null, public val duration: Int? = null,
+)
 
 /** The album those songs are on: with it a service is asked for the album instead of for each song. */
 public class StreamingWantedAlbum(public val title: String, public val artist: String, public val tracks: Int? = null)
@@ -147,7 +155,16 @@ internal class StreamingServicesSource(private val send: suspend (endpoint: Stri
     /** At most [MOST] songs, in the order they would play. */
     suspend fun find(songs: List<StreamingWanted>, album: StreamingWantedAlbum?): StreamingFound {
         val asked = JsonArray(songs.take(MOST).map { song ->
-            JsonObject(listOfNotNull("key" to song.key, "artist" to song.artist, "title" to song.title, song.isrc?.let { "isrc" to it }).associate { it.first to JsonPrimitive(it.second) })
+            JsonObject(buildMap {
+                put("key", JsonPrimitive(song.key))
+                put("artist", JsonPrimitive(song.artist))
+                put("title", JsonPrimitive(song.title))
+                song.isrc?.let { put("isrc", JsonPrimitive(it)) }
+                put("disc", JsonPrimitive(song.disc))
+                put("track", JsonPrimitive(song.track))
+                put("duration", JsonPrimitive(song.duration))
+                song.duration?.let { put("seconds", JsonPrimitive(it)) }
+            })
         })
         val on = album?.let {
             JsonObject(buildMap { put("title", JsonPrimitive(it.title)); put("artist", JsonPrimitive(it.artist)); it.tracks?.let { count -> put("tracks", JsonPrimitive(count)) } })
@@ -160,10 +177,10 @@ internal class StreamingServicesSource(private val send: suspend (endpoint: Stri
                 val key = ((row as? JsonObject)?.get("key") as? JsonPrimitive)?.content ?: return@mapNotNull null
                 val song = row["song"] as? JsonObject ?: return@mapNotNull null
                 val id = (song["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-                val title = songs.firstOrNull { it.key == key }?.title
+                val title = songs.firstOrNull { it.key == key }?.title ?: return@mapNotNull null
                 // Only what a service plays belongs here; anything else would pass for the library's. Uploads carry
                 // additions such as "(CC-BY)", so it goes by the name the page shows.
-                song.lookupTrack(id).takeIf { it.service != null }?.let { key to if (title.isNullOrBlank()) it else it.copy(title = title) }
+                song.lookupTrack(id).takeIf { it.service != null }?.let { key to if (title.isBlank()) it else it.copy(title = title) }
             },
             waiting = keys("waiting"), missing = keys("missing"),
             albumFound = (answer["albumFound"] as? JsonPrimitive)?.booleanOrNull,

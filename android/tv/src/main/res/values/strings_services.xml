@@ -1,0 +1,9 @@
+<resources>
+    <string name="tv_services_title">Streaming services</string>
+    <string name="tv_services_phone">Use Dulcet on your phone</string>
+    <string name="tv_services_scan">Scan with your phone\'s camera</string>
+    <string name="tv_services_more">More</string>
+    <string name="tv_services_continue">Continue</string>
+    <string name="tv_services_failed">Couldn’t connect</string>
+    <string name="tv_services_for">Connecting %1$s for %2$s</string>
+</resources>

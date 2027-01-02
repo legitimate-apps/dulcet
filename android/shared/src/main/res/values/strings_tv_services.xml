@@ -1,0 +1,4 @@
+<resources>
+    <string name="streaming_tv_person">This TV is signed in as %1$s</string>
+    <string name="streaming_tv_sign_in">Sign in as %1$s on this phone, or connect on the TV.</string>
+</resources>

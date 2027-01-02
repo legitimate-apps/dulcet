@@ -75,6 +75,7 @@ public struct DulcetDiscoverItem: Identifiable, Sendable, Hashable {
     public var artworkId: String?
     public var disc: Int?
     public var position: Int?
+    public var duration: Int?
     public var listenCount: Int64?
     public var primaryType: String?
     public var links: [DulcetDiscoverLink]
@@ -87,7 +88,7 @@ public struct DulcetDiscoverItem: Identifiable, Sendable, Hashable {
     public var artistTarget: DulcetDiscoverTarget?
     /// The album a song was found on.
     public var albumTarget: DulcetDiscoverTarget?
-    public init(id: String, kind: String, target: DulcetDiscoverTarget? = nil, title: String, artist: String? = nil, year: Int? = nil, releaseDate: String? = nil, artworkId: String? = nil, disc: Int? = nil, position: Int? = nil, listenCount: Int64? = nil, primaryType: String? = nil, links: [DulcetDiscoverLink] = [], wishable: Bool = false, availability: DulcetDiscoverAvailability, artistHeld: Bool = false, artistItem: DulcetDiscoverLibraryRef? = nil, artistTarget: DulcetDiscoverTarget? = nil, albumTarget: DulcetDiscoverTarget? = nil) {
+    public init(id: String, kind: String, target: DulcetDiscoverTarget? = nil, title: String, artist: String? = nil, year: Int? = nil, releaseDate: String? = nil, artworkId: String? = nil, disc: Int? = nil, position: Int? = nil, duration: Int? = nil, listenCount: Int64? = nil, primaryType: String? = nil, links: [DulcetDiscoverLink] = [], wishable: Bool = false, availability: DulcetDiscoverAvailability, artistHeld: Bool = false, artistItem: DulcetDiscoverLibraryRef? = nil, artistTarget: DulcetDiscoverTarget? = nil, albumTarget: DulcetDiscoverTarget? = nil) {
         self.id = id
         self.kind = kind
         self.target = target
@@ -98,6 +99,7 @@ public struct DulcetDiscoverItem: Identifiable, Sendable, Hashable {
         self.artworkId = artworkId
         self.disc = disc
         self.position = position
+        self.duration = duration
         self.listenCount = listenCount
         self.primaryType = primaryType
         self.links = links

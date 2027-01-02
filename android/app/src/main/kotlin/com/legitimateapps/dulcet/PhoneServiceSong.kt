@@ -44,10 +44,10 @@ import com.legitimateapps.dulcet.ui.streamingServiceName
 
 /** The service a song is played from, between the player's times. */
 @Composable
-internal fun ServiceMark(service: String) {
+internal fun ServiceMark(service: String, provider: String) {
     Row(Modifier.testTag("player.service"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
         Icon(DulcetIcons.MusicNote, null, Modifier.size(com.legitimateapps.dulcet.ui.textScaledIconSize(DulcetSizes.inlineIcon)))
-        Text(streamingServiceName(service), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(streamingServiceName(service, provider), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 

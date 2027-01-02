@@ -125,7 +125,12 @@ public struct DulcetConnectedAccountSummary: Sendable, Hashable {
     public let serverIdentity: String
     public let canDownload: Bool?
 
-    public init(serverName: String, normalizedServerURL: String, canonicalUsername: String? = nil, serverIdentity: String = "", canDownload: Bool? = nil) {
+    /// Prepended once to what was typed, when it was accepted as a player's key and not as a password.
+    public let passwordPrefix: String
+
+    public init(serverName: String, normalizedServerURL: String, canonicalUsername: String? = nil, serverIdentity: String = "",
+                canDownload: Bool? = nil, passwordPrefix: String = "") {
+        self.passwordPrefix = passwordPrefix
         self.serverName = serverName
         self.normalizedServerURL = normalizedServerURL
         self.canonicalUsername = canonicalUsername
@@ -404,7 +409,6 @@ public struct DulcetStreamedSong: Sendable, Hashable, Codable {
 
     /// The name people know a service by.
     public static func name(of service: String) -> String {
-        if let name = DulcetStreamingKind.name(of: service) { return name }
         return switch service {
         case "apple_music": "Apple Music"
         case "spotify": "Spotify"
@@ -442,6 +446,10 @@ public struct DulcetTrack: Identifiable, Sendable, Hashable {
     public let trackPeak: Double?
     /// Set for a song the server does not have, which a streaming service of this person's plays.
     public let streamed: DulcetStreamedSong?
+    var serviceName: String? {
+        guard let streamed else { return nil }
+        return DulcetStreamingKind.name(of: streamed.service, on: id.providerInstanceID) ?? streamed.serviceName
+    }
 
     public init(
         id: DulcetProviderItemID,

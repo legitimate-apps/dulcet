@@ -331,7 +331,9 @@ fun Application.dulcetModule(ctx: ServerContext) {
     }
     val api = ctx.restApi()
     intercept(ApplicationCallPipeline.Monitoring) { ctx.waiting.during(call) { proceed() } }
+    val players = ctx.serviceSongs.players
     intercept(ApplicationCallPipeline.Plugins) {
+        if (players?.callback(call) == true) return@intercept
         try {
             ctx.connections.receive(call)
             ctx.connections.legacyDiscoveryDocument(call)?.let { document ->
@@ -351,7 +353,8 @@ fun Application.dulcetModule(ctx: ServerContext) {
             if ("text/html" in call.request.headers[io.ktor.http.HttpHeaders.Accept].orEmpty()) StartPage.respond(call)
             else call.respondText("Dulcet Server\n\nIt is running. In the Dulcet app, enter the address of this page as the server address.\n", ContentType.Text.Plain)
         }
-        val prefixes = if (ctx.config.routes.isEmpty()) listOf("") else (ctx.config.routes.map { it.prefix } + ctx.config.legacyOwnershipAnchors.map { java.net.URI(it).rawPath.orEmpty().trimEnd('/') }).distinct()
+        players?.install(this)
+        val prefixes = if (ctx.config.routes.isEmpty()) listOf("") else (ctx.config.routes.map { it.prefix } + listOfNotNull(ctx.config.publicUrl?.let { "" }) + ctx.config.legacyOwnershipAnchors.map { java.net.URI(it).rawPath.orEmpty().trimEnd('/') }).distinct()
         prefixes.forEach { prefix ->
             // Separate subtrees prevent Ktor from merging root/nested path nodes and
             // running another mount's interceptors around this mount's handlers.
@@ -367,7 +370,6 @@ fun Application.dulcetModule(ctx: ServerContext) {
                     proceed()
                 }
                 api.install(this)
-                ctx.serviceSongs.players?.install(this)
                 ctx.serviceSongs.services?.install(this)
                 ctx.dulcetApi.install(this, prefix)
             }

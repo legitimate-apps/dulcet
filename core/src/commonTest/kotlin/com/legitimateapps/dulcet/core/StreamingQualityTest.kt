@@ -70,6 +70,16 @@ class StreamingQualityTest {
     }
 
     @Test
+    fun originalBypassesThePlayersConversion() = runTest {
+        val account = ACCOUNT.copy(normalizedBaseUrl = "https://original.invalid")
+        KnownServers.shared.know(account.normalizedBaseUrl, account.username, ServerIdentityPolicy.identity("gonic"))
+        val client = PlaybackWireClient(account, QualityRecordingTransport())
+        val plan = assertIs<PlaybackResolutionResult.Resolved>(client.resolve(legacyRequest())).plan
+        assertEquals("raw", plan.parameters["format"])
+        assertFalse(plan.isTranscoded())
+    }
+
+    @Test
     fun originalLeavesTheLegacyStreamAsItWas() = runTest {
         val request = legacyRequest()
         assertSame(request, request.withStreamingQuality(StreamingQuality.Original))

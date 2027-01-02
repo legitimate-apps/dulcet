@@ -786,10 +786,17 @@ public class PlaybackWireClient private constructor(
         endpoint = LEGACY_STREAM_ENDPOINT,
         parameters = buildMap {
             put("id", request.itemId.rawId)
-            if (atmos) put("rendition", "atmos")
+            if (atmos) put("rendition", "atmos") else if (asksForOriginal()) put("format", ORIGINAL_FILE_FORMAT)
         },
         resolutionRequest = request,
     )
+
+    // raw has meant no conversion since 1.9, before our 1.16 floor. Keep the default
+    // for unidentified servers and those already serving originals without a hint.
+    private fun asksForOriginal(): Boolean {
+        val type = KnownServers.shared.type(account.normalizedBaseUrl, account.username)
+        return !type.isNullOrBlank() && type != "navidrome" && type !in DULCET_SERVER_TYPES
+    }
 
     private fun resolveLegacy(request: PlaybackResolveRequest): RemotePlaybackWirePlan {
         if (request.atmos) {
@@ -797,6 +804,7 @@ public class PlaybackWireClient private constructor(
         }
         val preference = request.legacyPreference
         val parameters = linkedMapOf("id" to request.itemId.rawId).apply {
+            if (!preference.requestsTranscode && request.legacyTimeOffset == null && asksForOriginal()) put("format", ORIGINAL_FILE_FORMAT)
             preference.format?.let { put("format", it.wireName()) }
             preference.maxBitRateKbps?.let { put("maxBitRate", it.toString()) }
             // Never `estimateContentLength` (spec §12.5, §28 2026-10-04): a cold transcode's

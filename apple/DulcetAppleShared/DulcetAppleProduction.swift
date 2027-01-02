@@ -1085,7 +1085,8 @@ final class DulcetCoreAccountConnector: DulcetAccountConnecting {
                     normalizedServerURL: account.normalizedBaseUrl,
                     canonicalUsername: account.canonicalUsername,
                     serverIdentity: account.serverIdentity,
-                    canDownload: account.downloadRole?.boolValue
+                    canDownload: account.downloadRole?.boolValue,
+                    passwordPrefix: account.passwordPrefix
                 )))
                 return
             }

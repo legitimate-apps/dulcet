@@ -54,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import com.legitimateapps.dulcet.ui.streamingServiceName
 import com.legitimateapps.dulcet.core.StreamingAnswer
 import com.legitimateapps.dulcet.core.StreamingConnection
@@ -87,49 +89,67 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
     val state by services.state.collectAsState()
     LaunchedEffect(services) { services.refresh() }
     var leaving by remember { mutableStateOf<StreamingConnection?>(null) }
+    fun name(service: String) = state.kinds[service]?.name ?: streamingServiceName(service)
+    var query by remember(services) { mutableStateOf("") }
     val step = state.step
     if (step != null) {
         // Even the fields' own state must stay out of the activity bundle.
         CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
-            StreamingStepPage(services, step, state.sending)
+            StreamingStepPage(services, step, name(step.service), state.sending)
         }
         return
     }
     // Leaving the page while a service is still asked for its first step gives that up.
     val leave = { if (state.connecting != null) services.cancel(); back() }
     BackHandler(onBack = leave)
+    val searchable = state.connections.size + state.offered.size + state.offeredBelow.size > 8
+    val text = if (searchable) query.trim() else ""
+    fun matches(id: String) = name(id).contains(text, ignoreCase = true)
+    val connections = state.connections.filter { matches(it.service) }
+    val offers = state.offered.filter(::matches)
+    val more = state.offeredBelow.filter(::matches)
     Scaffold(contentWindowInsets = WindowInsets(0), modifier = Modifier.testTag("account.streaming.page"), topBar = {
-        TopAppBar(title = { Text(stringResource(R.string.streaming_services)) }, navigationIcon = {
-            IconButton(leave, Modifier.testTag("account.streaming.back")) { Icon(DulcetIcons.ArrowBack, stringResource(R.string.action_back)) }
-        })
+        Column {
+            TopAppBar(title = { Text(stringResource(R.string.streaming_services)) }, navigationIcon = {
+                IconButton(leave, Modifier.testTag("account.streaming.back")) { Icon(DulcetIcons.ArrowBack, stringResource(R.string.action_back)) }
+            })
+            if (searchable) {
+                val focus = LocalFocusManager.current
+                PhoneSearchField(query, { query = it }, { focus.clearFocus() }, "streaming.search",
+                    hint = stringResource(R.string.search_title), avatar = false, windowInsets = WindowInsets(0))
+            }
+        }
     }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
-            state.connections.forEachIndexed { index, connection ->
-                ConnectedService(connection, { ServiceIcon(connection.service, state.kinds[connection.service], account) }, busy = state.connecting != null, connecting = state.connecting == connection.service,
+        Column(Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+            if (text.isNotEmpty() && connections.isEmpty() && offers.isEmpty() && more.isEmpty()) {
+                Text(stringResource(R.string.streaming_no_matches), Modifier.padding(DulcetSpacing.pageGutter), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            connections.forEachIndexed { index, connection ->
+                ConnectedService(connection, name(connection.service), { ServiceIcon(connection.service, state.kinds[connection.service], account) }, busy = state.connecting != null, connecting = state.connecting == connection.service,
                     connect = { services.connect(connection.service) },
-                    moveUp = if (index > 0) { { services.move(index, index - 1) } } else null,
-                    moveDown = if (index < state.connections.lastIndex) { { services.move(index, index + 1) } } else null,
+                    moveUp = if (text.isEmpty() && index > 0) { { services.move(index, index - 1) } } else null,
+                    moveDown = if (text.isEmpty() && index < connections.lastIndex) { { services.move(index, index + 1) } } else null,
                     disconnect = if (connection.own) { { leaving = connection } } else null)
             }
-            if (state.connections.isNotEmpty() && state.offered.isNotEmpty()) HorizontalDivider(Modifier.padding(vertical = DulcetSpacing.s))
+            if (connections.isNotEmpty() && offers.isNotEmpty()) HorizontalDivider(Modifier.padding(vertical = DulcetSpacing.s))
             val offer: @Composable (String) -> Unit = { service ->
                 val kind = state.kinds[service]
-                SettingRow(title = streamingServiceName(service),
+                SettingRow(title = name(service),
                     supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.joinToString("\u00A0· "),
                     leading = { ServiceIcon(service, kind, account) }, tag = "streaming.offered.$service",
-                    trailing = { ConnectButton(service, stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service) } })
+                    trailing = { ConnectButton(service, name(service), stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service) } })
             }
-            state.offered.forEach { offer(it) }
-            if (state.offeredBelow.isNotEmpty()) {
+            offers.forEach { offer(it) }
+            if (more.isNotEmpty()) {
                 Text(stringResource(R.string.streaming_more), Modifier.padding(horizontal = DulcetSpacing.pageGutter, vertical = DulcetSpacing.s).semantics { heading() },
                     style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                state.offeredBelow.forEach { offer(it) }
+                more.forEach { offer(it) }
             }
         }
     }
     leaving?.let { connection ->
         AlertDialog(onDismissRequest = { leaving = null }, modifier = Modifier.testTag("streaming.disconnect.ask"),
-            title = { Text(stringResource(R.string.streaming_disconnect_ask, streamingServiceName(connection.service))) },
+            title = { Text(stringResource(R.string.streaming_disconnect_ask, name(connection.service))) },
             confirmButton = {
                 TextButton({ leaving = null; services.disconnect(connection) }) { Text(stringResource(R.string.streaming_disconnect), color = MaterialTheme.colorScheme.error) }
             },
@@ -147,25 +167,31 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
 }
 
 @Composable
-private fun ConnectButton(service: String, label: String, connecting: Boolean, enabled: Boolean, connect: () -> Unit) {
+private fun ConnectButton(service: String, name: String, label: String, connecting: Boolean, enabled: Boolean, connect: () -> Unit) {
     if (connecting) CircularProgressIndicator(Modifier.size(DulcetSizes.icon), strokeWidth = DulcetPlayerSizes.miniProgressThickness)
     else {
-        val spoken = "$label ${streamingServiceName(service)}"
+        val spoken = "$label $name"
         FilledTonalButton(connect, Modifier.testTag("streaming.connect.$service").semantics { contentDescription = spoken }, enabled = enabled) { Text(label) }
     }
 }
 
 @Composable
-private fun ConnectedService(connection: StreamingConnection, icon: @Composable () -> Unit, busy: Boolean, connecting: Boolean, connect: () -> Unit,
+private fun ConnectedService(connection: StreamingConnection, name: String, icon: @Composable () -> Unit, busy: Boolean, connecting: Boolean, connect: () -> Unit,
                              moveUp: (() -> Unit)?, moveDown: (() -> Unit)?, disconnect: (() -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
-    val lost = connection.own && !connection.working
-    SettingRow(title = streamingServiceName(connection.service),
-        supporting = listOfNotNull(connection.account, if (lost) null else stringResource(R.string.streaming_connected)).metadataLine(),
+    val detail = when {
+        connection.working -> listOfNotNull(connection.account, stringResource(R.string.streaming_connected)).metadataLine()
+        connection.own -> connection.account
+        else -> connection.account?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.streaming_shared_by, it) }
+            ?: stringResource(R.string.streaming_ask_sharer)
+    }
+    SettingRow(title = name,
+        supporting = detail,
         leading = icon, tag = "streaming.connected.${connection.service}",
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (lost) ConnectButton(connection.service, stringResource(SharedR.string.library_sign_in_again), connecting, !busy, connect)
+                if (!connection.working && !connection.own) Text(stringResource(R.string.streaming_not_working), color = MaterialTheme.colorScheme.error)
+                if (!connection.working && connection.own) ConnectButton(connection.service, name, stringResource(SharedR.string.library_sign_in_again), connecting, !busy, connect)
                 if (moveUp != null || moveDown != null || disconnect != null) Box(Modifier.trailingOptical()) {
                     IconButton({ menu = true }, Modifier.testTag("streaming.menu.${connection.service}")) {
                         Icon(DulcetIcons.MoreVert, stringResource(R.string.playlist_track_menu))
@@ -184,7 +210,7 @@ private fun ConnectedService(connection: StreamingConnection, icon: @Composable 
         })
 }
 
-/** The service's own mark on its own color: the one this app has, else the server's, else its first letter. */
+/** The service's own mark on its own color: the server's, else the one this app has, else its first letter. */
 @Composable
 private fun ServiceIcon(service: String, kind: StreamingServiceKind?, account: SearchAccount) {
     val mark = when (service) {
@@ -197,18 +223,18 @@ private fun ServiceIcon(service: String, kind: StreamingServiceKind?, account: S
         "soundcloud" -> R.drawable.service_soundcloud
         else -> null
     }
-    val sent = rememberArtwork(account, if (mark == null) kind?.symbol else null, 96, transparent = true)
+    val sent = rememberArtwork(account, kind?.symbol, 96, transparent = true)
     Box(Modifier.size(DulcetSizes.genreTile).background(DulcetServiceColors.of(service, kind?.color), MaterialTheme.shapes.small), contentAlignment = Alignment.Center) {
-        if (mark != null) Icon(painterResource(mark), null, Modifier.size(DulcetSizes.icon), tint = Color.White)
-        else if (sent != null) Icon(sent, null, Modifier.size(DulcetSizes.icon), tint = Color.White)
-        else Text(streamingServiceName(service).take(1), color = Color.White, style = MaterialTheme.typography.titleMedium)
+        if (sent != null) Icon(sent, null, Modifier.size(DulcetSizes.icon), tint = Color.White)
+        else if (mark != null) Icon(painterResource(mark), null, Modifier.size(DulcetSizes.icon), tint = Color.White)
+        else Text((kind?.name ?: streamingServiceName(service)).take(1), color = Color.White, style = MaterialTheme.typography.titleMedium)
     }
 }
 
 /** What a service asks before it is connected: a form, its page, or a moment's wait. Leaving it gives the sign-in up. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun StreamingStepPage(services: StreamingServicesSession, step: StreamingStep, sending: Boolean) {
+private fun StreamingStepPage(services: StreamingServicesSession, step: StreamingStep, name: String, sending: Boolean) {
     BackHandler(onBack = services::cancel)
     val typed = services.typed
     val cookies = step.fields.mapNotNull { field -> field.cookie?.let { ServiceCookie(field.key, it, field.required, field.whole) } }
@@ -216,7 +242,7 @@ private fun StreamingStepPage(services: StreamingServicesSession, step: Streamin
     fun value(field: StreamingField) = typed[field.key] ?: field.text
     val complete = step.fields.all { !it.required || it.type == "note" || !value(it).isNullOrBlank() }
     Scaffold(contentWindowInsets = WindowInsets(0), modifier = Modifier.testTag("streaming.step"), topBar = {
-        TopAppBar(title = { Text(streamingServiceName(step.service)) }, navigationIcon = {
+        TopAppBar(title = { Text(name) }, navigationIcon = {
             IconButton(services::cancel, Modifier.testTag("streaming.step.cancel")) { Icon(DulcetIcons.Close, stringResource(R.string.cancel)) }
         }, actions = {
             if (step.type == "form" && signInUrl == null) TextButton({
@@ -273,41 +299,55 @@ private fun openTab(context: Context, url: String) {
 
 @Composable
 private fun StreamingForm(step: StreamingStep, value: (StreamingField) -> String?, type: (StreamingField, String) -> Unit) {
-    val context = LocalContext.current
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(DulcetSpacing.pageGutter), verticalArrangement = Arrangement.spacedBy(DulcetSpacing.l)) {
         step.title?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
-        // What only a specialist needs stays out unless something is wrong with it.
-        step.fields.filter { !it.advanced || it.error != null }.forEach { field ->
-            val label = field.label ?: field.key
-            val tag = Modifier.testTag("streaming.field.${field.key}")
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
-                when (field.type) {
-                    "note" -> Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    "switch" -> Row(tag.fillMaxWidth().toggleable(value(field) == "true", role = Role.Switch) { type(field, it.toString()) }, verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, Modifier.weight(1f)); Switch(value(field) == "true", null)
-                    }
-                    "choice" -> {
-                        Text(label, style = MaterialTheme.typography.labelLarge)
-                        field.options.forEach { option ->
-                            Row(Modifier.fillMaxWidth().selectable(value(field) == option.text, role = Role.RadioButton) { type(field, option.text) }.padding(vertical = DulcetSpacing.m),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.m)) {
-                                RadioButton(value(field) == option.text, null); Text(option.title ?: option.text)
-                            }
-                        }
-                    }
-                    else -> OutlinedTextField(value(field).orEmpty(), { type(field, it) }, tag.fillMaxWidth(), label = { Text(label) }, singleLine = true, isError = field.error != null,
-                        visualTransformation = if (field.type == "secret") PasswordVisualTransformation() else VisualTransformation.None,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
-                            keyboardType = if (field.type == "secret") KeyboardType.Password else KeyboardType.Text))
-                }
-                field.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                field.link?.let { link -> TextButton({ openTab(context, link) }) { Text(field.linkTitle ?: stringResource(R.string.streaming_help)) } }
-            }
-        }
+        val (options, questions) = step.fields.partition { it.advanced && !it.required && it.error == null }
+        questions.forEach { StreamingQuestion(it, value(it), type) }
         step.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         step.text?.let {
             if (step.fields.all { field -> field.type == "note" }) Text(it)
             else Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
+        if (options.isNotEmpty()) {
+            var expanded by remember(step.fields) { mutableStateOf(false) }
+            TextButton({ expanded = !expanded }) {
+                Text(stringResource(R.string.streaming_more_options))
+                Icon(if (expanded) DulcetIcons.ExpandMore else DulcetIcons.ChevronRight, null)
+            }
+            if (expanded) options.forEach { StreamingQuestion(it, value(it), type) }
+        }
+    }
+}
+
+@Composable
+private fun StreamingQuestion(field: StreamingField, value: String?, type: (StreamingField, String) -> Unit) {
+    val context = LocalContext.current
+    val label = field.label ?: field.key
+    val tag = Modifier.testTag("streaming.field.${field.key}")
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(DulcetSpacing.xs)) {
+        when (field.type) {
+            "note" -> Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            "switch" -> Row(tag.fillMaxWidth().toggleable(value == "true", role = Role.Switch) { type(field, it.toString()) }, verticalAlignment = Alignment.CenterVertically) {
+                Text(label, Modifier.weight(1f)); Switch(value == "true", null)
+            }
+            "choice" -> {
+                Text(label, style = MaterialTheme.typography.labelLarge)
+                field.options.forEach { option ->
+                    Row(Modifier.fillMaxWidth().selectable(value == option.text, role = Role.RadioButton) { type(field, option.text) }.padding(vertical = DulcetSpacing.m),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(DulcetSpacing.m)) {
+                        RadioButton(value == option.text, null); Text(option.title ?: option.text)
+                    }
+                }
+            }
+            else -> OutlinedTextField(value.orEmpty(), { type(field, it) }, tag.fillMaxWidth(), label = { Text(label) }, singleLine = true, isError = field.error != null,
+                visualTransformation = if (field.type == "secret") PasswordVisualTransformation() else VisualTransformation.None,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
+                    keyboardType = if (field.type == "secret") KeyboardType.Password else KeyboardType.Text))
+        }
+        field.help?.takeIf { it.isNotBlank() }?.let {
+            Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        field.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        field.link?.let { link -> TextButton({ openTab(context, link) }) { Text(field.linkTitle ?: stringResource(R.string.streaming_help)) } }
     }
 }

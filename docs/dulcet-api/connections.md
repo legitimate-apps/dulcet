@@ -66,6 +66,11 @@ or a different nested mount on the same authority, cannot expose handlers throug
 Every reachable API handler traverses credential-query rejection, rate limiting and idempotency
 processing exactly once; a mismatched mount is rejected before authentication or writes.
 
+The [streaming sign-in page](../dulcet-server/dulcet-streaming-extension.md) can be opened on a different
+device. Its base is the account’s preferred public HTTPS route, the configured public address or the
+receiving base, in that order. This applies only to the browser pages under `/streaming/`. It changes
+neither the receiving API mount nor the addresses published to the account.
+
 Media grants are relative to the route base as a directory: `dulcet/v1/media/<opaque>` under
 `https://home.example.test/music/`. An absolute resource is allowed only at that exact origin
 and inside the segment-bounded base. `/music2` is outside `/music`. Plans, artwork, grants and

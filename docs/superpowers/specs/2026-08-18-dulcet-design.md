@@ -9082,6 +9082,17 @@ album added together keep their disc and track order. `getArtists` gives the new
 the account's play history for the artist. `getPlaylists` gives the last play that Home goes by.
 See `docs/dulcet-server/dulcet-album-sort-extension.md` and `docs/dulcet-server/dulcet-song-sort-extension.md`.
 
+**2026-12-25 · Connecting a streaming service from a television (§29.4.2).** The
+[`dulcetStreaming` v1 extension](../../dulcet-server/dulcet-streaming-extension.md) keeps the existing
+steps and fields. Show `shortUrl` for browser, cookie and linked paste steps. Poll while showing the
+code and redraw a changed address without moving focus. The server renews it after five minutes,
+and each ticket lasts at most ten minutes on its original step. With `homeOnly: true` say “Your phone
+needs to be on the same Wi-Fi.” The page names the service and `personName`, including the username in
+parentheses for duplicate names. Compare `person` IDs on the same server. For `about[].needsApp: true`,
+the page opens the phone app named by `connectDulcetStreaming`’s optional `app` (`dulcet-dev` or the
+default `dulcet`). A connection’s `label` is separate from `account`. Only `sharedBy` names a known
+person. Older servers can omit all these additions.
+
 **2026-12-25 — A song the server lacks plays from the listener's streaming service (§14.1, §18.1, §29.4.2).** With a service
 connected, a tap on such a song in Search, in a chart, in a playlist from outside or on an album's page plays it, and the arrow
 beside it still asks the server's owner for it. Without one, or where the service lacks the song, the tap does what it did. An

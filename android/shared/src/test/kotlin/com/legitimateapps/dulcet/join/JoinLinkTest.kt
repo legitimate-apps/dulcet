@@ -18,6 +18,8 @@ class JoinLinkTest {
         for (same in listOf("dulcet://services/#s=7c3262bc-01", "dulcet-dev://services#s=7c3262bc-01", "https://getdulcet.com/services/#s=7c3262bc-01")) {
             assertEquals(JoinLink.Services("7c3262bc-01"), JoinLink.read(same), same)
         }
+        assertEquals(JoinLink.Services("home", "42", "A+B & C"), JoinLink.read("dulcet://services/#s=home&person=42&personName=A%2BB%20%26%20C"))
+        assertNull(JoinLink.read("dulcet://services/#s=home&person=&personName=A"))
         for (bare in listOf("dulcet://services/", "dulcet://services/#s=a%2Fb")) assertEquals(JoinLink.Services(null), JoinLink.read(bare), bare)
         for (other in listOf(null, "", "https://getdulcet.com.example.org/join/#q1.A", "http://getdulcet.com/join/#q1.A", "https://me@getdulcet.com/join/#q1.A",
             "https://getdulcet.com/song/#v=1", "https://getdulcet.com/server/#u=http%3A%2F%2Fnas", "dulcet://server/#u=nas", "dulcet://server/#u=javascript%3A1",
