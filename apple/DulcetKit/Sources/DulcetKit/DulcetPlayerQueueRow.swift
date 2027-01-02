@@ -12,6 +12,8 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
     let activationIdentifier: String
     let moreIdentifier: String
     let onActivate: () -> Void
+    /// iPhone and iPad: a touch only marks the row, and its play button plays it.
+    var entryID: DulcetQueueEntryID? = nil
     @ViewBuilder let menuActions: () -> MenuActions
     @ViewBuilder let editingActions: () -> EditingActions
     /// Up Next's grabber, at the trailing edge where the system player's queue has it.
@@ -23,6 +25,9 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var hovered = false
     @FocusState private var menuFocused: Bool
+#if os(iOS)
+    @Environment(DulcetQueueMark.self) private var mark: DulcetQueueMark?
+#endif
 
     var body: some View {
         Group {
@@ -45,7 +50,11 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
                             Text(track.duration.dulcetDuration).font(.caption).dulcetForeground(.primaryTextOnWindow)
                         }
 #endif
+#if os(iOS)
+                        if isMarked { playButton } else { more }
+#else
                         more
+#endif
                     }
                 }
             } else {
@@ -78,7 +87,9 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
 #else
                         // Its menu holds what a tap and a swipe do; a long press still opens it.
                         if track.streamed == nil { more }
-                        if let reorderHandle { reorderHandle }
+#if os(iOS)
+                        if isMarked { playButton } else if let reorderHandle { reorderHandle }
+#endif
 #endif
                     }
                 }
@@ -97,6 +108,9 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
             }
         }
 #else
+#if os(iOS)
+        .dulcetQueueMarkSurface(isMarked)
+#endif
         // The Mac's list opens the menu, for every row chosen in it.
         .contextMenu { actions }
 #endif
@@ -112,6 +126,17 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
         var row = self
         row.surface = surface
         return row
+    }
+#endif
+
+#if os(iOS)
+    private var isMarked: Bool { !isEditing && mark?.isOn(entryID) == true }
+
+    private var playButton: some View {
+        DulcetQueuePlayButton(title: track.title, identifier: activationIdentifier + ".play") {
+            mark?.clear()
+            onActivate()
+        }
     }
 #endif
 
@@ -170,12 +195,18 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
             .accessibilityHint(DulcetStrings.play)
             .accessibilityValue(compact ? albumLine ?? String() : String())
             .accessibilityIdentifier(activationIdentifier)
+#elseif os(iOS)
+        Button {
+            if let mark, let entryID { mark.tap(entryID) } else { onActivate() }
+        } label: { words }
+            .buttonStyle(.plain)
+            .accessibilityValue(spokenDetails)
+            // VoiceOver's double tap is meant, and the row was read out before it.
+            .accessibilityAction { onActivate() }
+            .accessibilityIdentifier(activationIdentifier)
 #else
         Button(action: onActivate) { words }
             .buttonStyle(.plain)
-#if os(iOS)
-            .accessibilityValue(spokenDetails)
-#endif
             .accessibilityIdentifier(activationIdentifier)
 #endif
     }
@@ -255,6 +286,69 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
     }
 #endif
 }
+
+#if os(iOS)
+/// The one row of the queue a touch has marked. The song that plays goes on: only the play button
+/// in the marked row changes it, and after a few seconds without it the row is as it was.
+@MainActor @Observable
+final class DulcetQueueMark {
+    private var entry: DulcetQueueEntryID?
+    @ObservationIgnored private var end: Task<Void, Never>?
+
+    func isOn(_ id: DulcetQueueEntryID?) -> Bool { id != nil && id == entry }
+
+    func tap(_ id: DulcetQueueEntryID) {
+        guard id != entry else { return clear() }
+        set(id)
+        end = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { self?.clear() }
+        }
+    }
+
+    func clear() { set(nil) }
+
+    private func set(_ id: DulcetQueueEntryID?) {
+        end?.cancel()
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .snappy(duration: 0.2)) { entry = id }
+    }
+}
+
+/// Stands where the marked row's handle was, so nothing else in the row moves.
+struct DulcetQueuePlayButton: View {
+    let title: String
+    let identifier: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "play.circle.fill")
+                .font(.title)
+                .dulcetForeground(.primaryTextOnWindow)
+                .frame(minWidth: DulcetMetrics.minimumTouchTarget, minHeight: DulcetMetrics.minimumTouchTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .transition(.opacity)
+        .accessibilityLabel(DulcetStrings.readerRowAccessibility(DulcetStrings.play, title))
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+extension View {
+    /// What a marked row stands on.
+    func dulcetQueueMarkSurface(_ isMarked: Bool) -> some View {
+        background {
+            if isMarked {
+                RoundedRectangle(cornerRadius: DulcetMetrics.liftedRowCornerRadius, style: .continuous)
+                    .fill(.quaternary)
+                    .padding(.horizontal, -DulcetUpNextList.rowInset / 2)
+                    .padding(.vertical, -DulcetSpacing.xxs)
+            }
+        }
+    }
+}
+#endif
 
 /// Queue covers use the shared fetch/cache pipeline with a neutral loading and failure surface.
 struct DulcetPlayerQueueArtwork: View {
