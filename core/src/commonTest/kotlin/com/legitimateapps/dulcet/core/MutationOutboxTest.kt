@@ -600,10 +600,10 @@ class MutationOutboxTest {
         opened.session.setOnline(false)
 
         assertEquals(MutationRecord.Unchanged, favourites.setFavourite(album4, false))
-        assertEquals(MutationOutcome.Saved(album4, MutationField.Starred, 0, sent = false), outcomes.removeLast())
+        assertEquals(MutationOutcome.Saved(album4, MutationField.Starred, 0, sent = false), outcomes.removeAt(outcomes.lastIndex))
 
         assertEquals(MutationRecord.Pending, favourites.setFavourite(album4, true))
         assertEquals(MutationRecord.CompactedAway, favourites.setFavourite(album4, false))
-        assertEquals(MutationOutcome.Saved(album4, MutationField.Starred, 0, sent = false), outcomes.removeLast())
+        assertEquals(MutationOutcome.Saved(album4, MutationField.Starred, 0, sent = false), outcomes.removeAt(outcomes.lastIndex))
     }
 }
