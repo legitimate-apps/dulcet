@@ -301,6 +301,10 @@ private struct DulcetServiceHintSheet: ViewModifier {
     private var hint: DulcetServiceHint { store.serviceHint }
     let isActive: Bool
 
+    private var confirmName: String {
+        hint.confirmAccount?.personName ?? store.librarySession?.account?.username ?? ""
+    }
+
     private var isPresented: Binding<Bool> {
         Binding(get: { isActive && hint.isConnecting == true }, set: { if !$0 { hint.isConnecting = false } })
     }
@@ -327,7 +331,7 @@ private struct DulcetServiceHintSheet: ViewModifier {
 #endif
             }
         }
-        .alert(DulcetStrings.streamingConfirmAccount(hint.confirmAccount?.personName ?? store.librarySession?.account?.username ?? ""),
+        .alert(DulcetStrings.streamingConfirmAccount(confirmName),
                isPresented: Binding(get: { isActive && hint.confirmAccount != nil }, set: { if !$0 { hint.confirmAccount = nil } }),
                presenting: hint.confirmAccount) { services in
             Button(DulcetStrings.streamingContinue) {
