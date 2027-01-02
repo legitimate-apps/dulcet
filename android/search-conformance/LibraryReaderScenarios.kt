@@ -39,6 +39,7 @@ import com.legitimateapps.dulcet.core.AndroidLibrarySearchRowSource
 import com.legitimateapps.dulcet.core.AndroidLibrarySearchScope
 import com.legitimateapps.dulcet.core.AndroidLibrarySeenCounts
 import com.legitimateapps.dulcet.core.AndroidLibraryUnavailableReason
+import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.core.AndroidPlaybackState
 import com.legitimateapps.dulcet.core.AndroidPlaylistOutcome
 import com.legitimateapps.dulcet.core.DomainError
@@ -58,6 +59,19 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.test.fail
+
+fun ActivityScenario<*>.bindPlayback(service: PlaybackService): AndroidPlaybackController {
+    val app = service.application
+    val intent = Intent(app, PlaybackService::class.java).setAction(PlaybackService.LOCAL_BIND)
+    val binder = checkNotNull(service.onBind(intent)) { "setup: no local binder" }
+    shadowOf(app).setComponentNameAndServiceForBindServiceForIntent(
+        intent, ComponentName(app, PlaybackService::class.java), binder,
+    )
+    // The screen binds when it starts, before the test has installed this service.
+    moveToState(Lifecycle.State.CREATED)
+    moveToState(Lifecycle.State.RESUMED)
+    return service.awaitController()
+}
 
 /** How a platform's UI is driven; everything else in a scenario is shared, so phone and TV prove the same thing. */
 interface ReaderAppUi {
@@ -694,19 +708,9 @@ class LibraryReaderScenarios<A : ComponentActivity>(
      * the selected one. [afterPlay] then checks what the platform does next.
      */
     fun aTrackSelectedPlaysTheAlbumFromThatTrack(afterPlay: () -> Unit) {
-        val app = RuntimeEnvironment.getApplication()
         val service = Robolectric.buildService(PlaybackService::class.java).create()
         try {
-            val binder = checkNotNull(service.get().onBind(Intent(PlaybackService.LOCAL_BIND))) { "setup: no local binder" }
-            shadowOf(app).setComponentNameAndServiceForBindServiceForIntent(
-                Intent(app, PlaybackService::class.java).setAction(PlaybackService.LOCAL_BIND),
-                ComponentName(app, PlaybackService::class.java),
-                binder,
-            )
-            // The screen binds the service when it starts; it started before the binding existed.
-            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-            val playback = checkNotNull(service.get().playback) { "setup: the service has no controller" }
+            val playback = compose.activityRule.scenario.bindPlayback(service.get())
             assertTrue(playback.state.value.queue.isEmpty(), "setup: nothing is queued yet")
 
             ui.openLibrary()
@@ -1345,19 +1349,10 @@ class LibraryReaderScenarios<A : ComponentActivity>(
 
     private var playbackService: PlaybackService? = null
 
-    private fun <T> withPlaybackService(block: (com.legitimateapps.dulcet.core.AndroidPlaybackController) -> T): T {
-        val app = RuntimeEnvironment.getApplication()
+    private fun <T> withPlaybackService(block: (AndroidPlaybackController) -> T): T {
         val service = Robolectric.buildService(PlaybackService::class.java).create()
         try {
-            val binder = checkNotNull(service.get().onBind(Intent(PlaybackService.LOCAL_BIND))) { "setup: no local binder" }
-            shadowOf(app).setComponentNameAndServiceForBindServiceForIntent(
-                Intent(app, PlaybackService::class.java).setAction(PlaybackService.LOCAL_BIND),
-                ComponentName(app, PlaybackService::class.java),
-                binder,
-            )
-            compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-            compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
-            val playback = checkNotNull(service.get().playback) { "setup: the service has no controller" }
+            val playback = compose.activityRule.scenario.bindPlayback(service.get())
             playbackService = service.get()
             return block(playback)
         } finally {
@@ -1866,8 +1861,8 @@ class LibraryReaderScenarios<A : ComponentActivity>(
     /**
      * A window whose answers carry no `X-Total-Count` has an unknown total (§16.12). The control first:
      * with the header, the grid scrolled to its end knows the total and completes on it. Then, on a
-     * fresh install, with the forwarder withholding the header the server sends: every publication's
-     * total is unknown, and the window is complete only once an empty page past the end confirms it.
+     * fresh install, with the forwarder withholding the header the server sends: the total is unknown
+     * and the window incomplete until an empty page past the end confirms both.
      */
     fun conf82AWindowWithoutXTotalCountHasAnUnknownTotalAndConfirmsItsEnd() = withWindowPages {
         fun scrollToTheEnd(grid: String, rows: Int) {
@@ -1902,14 +1897,15 @@ class LibraryReaderScenarios<A : ComponentActivity>(
             assertTrue(reads.all { it.headerWithheld && it.serverTotalCount == ids.size.toString() },
                 "setup: the server sent X-Total-Count and the forwarder withheld it: ${reads.map { it.serverTotalCount to it.headerWithheld }}")
             val unknown = frames(grid).filter { it.itemCount > 0 }
-            assertTrue(unknown.all { it.total == null }, "no header, no total: ${unknown.map { it.total }}")
+            assertTrue(unknown.any { it.total == null } && unknown.all { it.total == null || it.total == ids.size && it.coverage == AndroidLibraryCoverage.Complete },
+                "no header, no total before the end is confirmed: ${unknown.map { it.total to it.coverage }}")
             assertEquals(ids, last(grid).itemRawIds)
             val confirming = reads.filter { it.offset() == ids.size }
             assertEquals(1, confirming.size, "the end is confirmed by one read past it: ${reads.map { it.offset() }}")
             assertTrue(confirming.single().answered && confirming.single().status == 200)
             assertNoCredentialLeak()
             println("CONF-82 OBSERVED $platform no-total page=$WINDOW_PAGE control-reads=$controlReads control-total=${ids.size} " +
-                "no-header-reads=${reads.map { it.offset() }} no-header-total=null confirming-read-offset=${ids.size}")
+                "no-header-reads=${reads.map { it.offset() }} no-header-total=null-until-confirmed confirming-read-offset=${ids.size}")
         } finally {
             proxy.withoutHeader(null)
         }

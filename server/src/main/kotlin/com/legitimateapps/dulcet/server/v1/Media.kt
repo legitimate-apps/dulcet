@@ -5,6 +5,10 @@ import com.legitimateapps.dulcet.server.media.RequestFiles.Art
 import com.legitimateapps.dulcet.server.ServerContext
 import com.legitimateapps.dulcet.server.auth.PasswordVault
 import com.legitimateapps.dulcet.server.media.Artwork
+import com.legitimateapps.dulcet.server.media.OutputFormat
+import com.legitimateapps.dulcet.server.media.SourceIdentity
+import com.legitimateapps.dulcet.server.media.TranscodeBusyException
+import com.legitimateapps.dulcet.server.media.transcodePath
 import com.legitimateapps.dulcet.server.musicFile
 import io.ktor.http.*
 import io.ktor.http.content.OutgoingContent
@@ -158,7 +162,7 @@ class ApiMedia(private val ctx:ServerContext) {
     /** Until when the address of a picture given out lately is good, because the row that says so waits until nobody is writing. */
     private val granted:MutableMap<List<Any>,Long> = java.util.Collections.synchronizedMap(Bounded(50_000))
     internal fun forgetGrants() { granted.clear() }
-    private fun grant(p:Principal,kind:String,id:String,size:Int=0):Pair<String,Long> {
+    private fun grant(p:Principal,kind:String,id:String,size:Int=0,output:JsonObject?=null):Pair<String,Long> {
         val now=System.currentTimeMillis()
         val maximum=ctx.db.read { single("WITH RECURSIVE parents(id,parent_id,expires) AS (SELECT id,parent_id,expires FROM api_grant WHERE id=? UNION ALL SELECT g.id,g.parent_id,g.expires FROM api_grant g JOIN parents p ON g.id=p.parent_id) SELECT MIN(expires) AS deadline FROM parents",p.tokenId) { it.longOrNull("deadline") } } ?: Long.MAX_VALUE
         fun Db.Session.saved()=long("SELECT expires FROM api_artwork_grant WHERE parent=? AND user_id=? AND id=? AND size=?",p.tokenId,p.user.id,id,size).takeIf { it>now }
@@ -169,10 +173,11 @@ class ApiMedia(private val ctx:ServerContext) {
             }
         } else minOf(now+ctx.testing.mediaTtlSeconds*1000,maximum)
         val payload=j("instance" to ctx.journal.instanceId,"parent" to p.tokenId,"user" to p.user.id,"kind" to kind,"id" to id,"size" to size,"expires" to expires)
-        val encoded=Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toString().toByteArray())
+        val signed=if(output==null) payload else JsonObject(payload+("output" to output))
+        val encoded=Base64.getUrlEncoder().withoutPadding().encodeToString(signed.toString().toByteArray())
         return "$encoded.${Base64.getUrlEncoder().withoutPadding().encodeToString(sign(encoded.toByteArray()))}" to expires
     }
-    private fun requiredScope(kind:String)=when(kind) {"artwork"->"catalog:read";"original"->"media:read";else->throw ApiProblem(403,"media-grant-expired")}
+    private fun requiredScope(kind:String)=when(kind) {"artwork"->"catalog:read";"original","transcode"->"media:read";else->throw ApiProblem(403,"media-grant-expired")}
     private fun activeGrant(parent:String,kind:String):Boolean=requiredScope(kind) in (ctx.apiAuth.currentScopes(parent) ?: emptySet())
     private fun decode(grant:String):JsonObject {
         try {
@@ -235,16 +240,71 @@ class ApiMedia(private val ctx:ServerContext) {
             if(start<0) throw ApiProblem(400,"invalid-request")
             val direct=profile["directPlay"] as? JsonArray ?: throw ApiProblem(400,"invalid-request")
             val source=source(id,p.user.id);val audio=source.format
-            val compatible=direct.any { raw -> val fmt=raw.jsonObject;fmt["container"]?.jsonPrimitive?.content==audio["container"]!!.jsonPrimitive.content && fmt["codec"]?.jsonPrimitive?.content==audio["codec"]!!.jsonPrimitive.content && listOf("maxSampleRate" to "sampleRate","maxBitDepth" to "bitDepth","maxChannels" to "channels").all { (max,source) -> val cap=fmt[max]?.jsonPrimitive?.intOrNull;val value=audio[source]?.jsonPrimitive?.intOrNull;cap==null || value==null || value<=cap } }
+            val duration=audio.getValue("duration").jsonPrimitive.long
+            if(start>0 && start>=duration) throw ApiProblem(422,"no-compatible-format")
             val cap=profile["maxBitrate"]?.jsonPrimitive?.longOrNull
-            if(!compatible || (cap!=null && audio["bitrate"]!!.jsonPrimitive.long>cap) || start>0) throw ApiProblem(422,"no-compatible-format","No compatible direct-play format; transcoding is not enabled for this API profile")
-            val (token,expires)=grant(p,"original",id)
+            val reasons=direct.map { raw ->
+                val fmt=raw.jsonObject
+                when {
+                    fmt["container"]!=audio["container"] -> listOf("containerNotSupported")
+                    fmt["codec"]!=audio["codec"] -> listOf("codecNotSupported")
+                    else -> listOf("sampleRate","bitDepth","channels").mapNotNull { field ->
+                        val limit=fmt["max"+field.replaceFirstChar { it.uppercase() }]?.jsonPrimitive?.intOrNull
+                        if(limit!=null && (audio[field]?.jsonPrimitive?.intOrNull ?: 0)>limit) "${field}AboveLimit" else null
+                    }
+                }
+            }.minByOrNull { it.size }.orEmpty().toMutableList()
+            if(direct.isEmpty()) reasons.add("containerNotSupported")
+            if(cap!=null && audio.getValue("bitrate").jsonPrimitive.long>cap) reasons.add("bitrateAboveLimit")
+            if(start>0) reasons.add("startOffset")
+            val output=if(reasons.isEmpty()) null else {
+                (profile["transcodeTargets"] as? JsonArray).orEmpty().firstNotNullOfOrNull { target ->
+                    chooseOutput(target.jsonObject,audio,cap,start)
+                } ?: throw ApiProblem(422,"no-compatible-format")
+            }
+            val (token,expires)=grant(p,if(output==null) "original" else "transcode",id,output=output)
+            val plan=j("id" to UUID.randomUUID().toString(),"trackId" to id,"url" to "dulcet/v1/media/$token","expiresAt" to iso(expires),
+                "durationMs" to duration,"streamDurationMs" to duration-start,"lengthExact" to (output==null),"byteRanges" to true)
+            val stream=if(output==null) j("mode" to "direct","mimeType" to source.mime,"container" to audio["container"],
+                "codec" to audio["codec"],"bitrate" to audio["bitrate"],"offsetMs" to 0,"contentLength" to source.size)
+            else JsonObject(output+j("mode" to "transcode","reasons" to reasons,"contentLength" to null))
             call.header(HttpHeaders.CacheControl,"no-store")
-            call.send(j("id" to UUID.randomUUID().toString(),"trackId" to id,"mode" to "direct","url" to "dulcet/v1/media/$token","expiresAt" to iso(expires),"mimeType" to source.mime,"container" to audio["container"],"codec" to audio["codec"],"bitrate" to audio["bitrate"],"offsetMs" to 0,"durationMs" to audio["duration"],"streamDurationMs" to audio["duration"],"contentLength" to source.size,"lengthExact" to true,"byteRanges" to true))
+            call.send(JsonObject(plan+stream))
         }
         plain.get("/media/{grant}") { serveGrant(call) }
         plain.head("/media/{grant}") { serveGrant(call) }
     }
+    private fun chooseOutput(target:JsonObject,audio:JsonObject,cap:Long?,start:Long):JsonObject? {
+        val format=OutputFormat.forProfile(target["container"]?.jsonPrimitive?.content ?: return null,
+            target["codec"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: return null) ?: return null
+        val channels=minOf(2,audio["channels"]?.jsonPrimitive?.intOrNull ?: 2,target["maxChannels"]?.jsonPrimitive?.intOrNull ?: 2)
+        val maxRate=target["maxSampleRate"]?.jsonPrimitive?.intOrNull ?: Int.MAX_VALUE
+        val sourceRate=audio["sampleRate"]?.jsonPrimitive?.intOrNull ?: 44_100
+        val depth=target["maxBitDepth"]?.jsonPrimitive?.intOrNull ?: 24
+        if(channels<1 || depth<1 || (cap!=null && cap<8_000)) return null
+        val rate=when(format) {
+            OutputFormat.OPUS -> if(maxRate>=48_000) 48_000 else return null
+            OutputFormat.FLAC -> if(maxRate>=8_000 && depth>=16 && cap==null) minOf(sourceRate,maxRate,192_000) else return null
+            else -> listOf(48_000,44_100,32_000,24_000,22_050,16_000,12_000,11_025,8_000)
+                .firstOrNull { it<=maxRate && it<=sourceRate } ?: return null
+        }
+        val limit=minOf(256L,(cap ?: 256_000)/1000).toInt()
+        val bitrate=when(format) {
+            OutputFormat.FLAC -> null
+            OutputFormat.MP3 -> {
+                val rates=if(rate>=32_000) com.legitimateapps.dulcet.server.media.Mp3Layout.rates else listOf(8,16,24,32,40,48,56,64,80,96,112,128,144,160)
+                rates.lastOrNull { it<=limit } ?: return null
+            }
+            else -> limit.takeIf { it>=8 } ?: return null
+        }
+        return buildJsonObject {
+            put("container",format.container);put("codec",format.codec);put("mimeType",format.contentType);put("offsetMs",start)
+            if(bitrate!=null) put("bitrate",bitrate*1000)
+            put("channels",channels);put("sampleRate",rate)
+            if(format==OutputFormat.FLAC && depth<24) put("bitDepth",16)
+        }
+    }
+
     private suspend fun serveGrant(call:ApplicationCall) {
         val (value,file)=withCovers { ctx.db.read {
             val value=decode(call.parameters["grant"]!!);val id=value["id"]!!.jsonPrimitive.content;val user=value["user"]!!.jsonPrimitive.content
@@ -252,7 +312,36 @@ class ApiMedia(private val ctx:ServerContext) {
         } }
         val parent=value["parent"]!!.jsonPrimitive.content;val kind=value["kind"]!!.jsonPrimitive.content
         val stillIn={ activeGrant(parent,kind) }
-        file.second?.let { serveFile(call,it.path,ContentType.parse(it.mime),songs=ctx.wholeSongs,stillIn=stillIn) } ?: serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
+        val song=file.second
+        when {
+            song==null -> serveArt(call,value["id"]!!.jsonPrimitive.content,value["size"]!!.jsonPrimitive.int,file.first!!)
+            kind=="transcode" -> serveConversion(call,song.path,value.getValue("output").jsonObject,stillIn)
+            else -> serveFile(call,song.path,ContentType.parse(song.mime),songs=ctx.wholeSongs,stillIn=stillIn)
+        }
+    }
+
+    private suspend fun serveConversion(call:ApplicationCall,path:Path,output:JsonObject,stillIn:()->Boolean):Unit = withContext(Dispatchers.IO) {
+        val format=OutputFormat.forProfile(output.getValue("container").jsonPrimitive.content,output.getValue("codec").jsonPrimitive.content)!!
+        val kbps=(output["bitrate"]?.jsonPrimitive?.int ?: 0)/1000
+        val channels=output.getValue("channels").jsonPrimitive.int
+        val rate=output.getValue("sampleRate").jsonPrimitive.int
+        val bits=output["bitDepth"]?.jsonPrimitive?.int
+        val start=output.getValue("offsetMs").jsonPrimitive.long
+        val identity=SourceIdentity.read(path)
+        val target=transcodePath(ctx.transcodeCache,path,"${identity.stamp}|$start|$rate|$bits",format,kbps,channels,null,0).path
+        Files.createDirectories(target.parent)
+        try {
+            ctx.transcoder.convert(path,target,format,kbps,channels,startMs=start,sampleRate=rate,bitDepth=bits,identity=identity) {
+                ctx.wholeSongs.Conversion(path).apply { start() }
+            }
+        } catch(_:TranscodeBusyException) {
+            call.response.headers.append(HttpHeaders.RetryAfter,"1")
+            throw ApiProblem(429,"rate-limited")
+        } catch(_:java.util.concurrent.TimeoutException) { throw ApiProblem(504,"server-error") }
+        if(!stillIn()) throw ApiProblem(403,"media-grant-expired")
+        if(!ctx.mp3Cache.serveCached(target) {
+            serveFile(call,target,ContentType.parse(format.contentType),cached=it,stillIn=stillIn)
+        }) throw ApiProblem(500,"server-error")
     }
     /** The folders that the covers are from which [userId] is shown on this playlist. */
     private fun Db.Session.playlistFolders(playlistId:String,userId:String):String {
@@ -326,13 +415,14 @@ class ApiMedia(private val ctx:ServerContext) {
         }
     }
 }
-private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,cache:String="private, no-store",songs:com.legitimateapps.dulcet.server.media.WholeSongs?=null,bytes:ByteArray?=null,stillIn:()->Boolean={ true }) {
+private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,cache:String="private, no-store",songs:com.legitimateapps.dulcet.server.media.WholeSongs?=null,bytes:ByteArray?=null,cached:FileChannel?=null,stillIn:()->Boolean={ true }) {
     // By a song's mark a download that was cut off goes on where it stopped, and starts anew when the file has changed since.
     val identity=songs?.let { com.legitimateapps.dulcet.server.media.SourceIdentity.read(path) }
-    val length=bytes?.size?.toLong() ?: identity?.size ?: Files.size(path)
-    val goesOn=identity==null || (call.request.headers[HttpHeaders.IfRange] ?: identity.tag)==identity.tag
+    val length=bytes?.size?.toLong() ?: identity?.size ?: cached?.size() ?: Files.size(path)
+    val tag=identity?.tag ?: cached?.let { "\"${path.fileName}-$length\"" }
+    val goesOn=tag==null || (call.request.headers[HttpHeaders.IfRange] ?: tag)==tag
     val range=call.request.headers[HttpHeaders.Range]?.takeIf { goesOn }?.let { com.legitimateapps.dulcet.server.api.parseRange(it,length) }
-    if(identity!=null) call.response.headers.append(HttpHeaders.ETag,identity.tag)
+    if(tag!=null) call.response.headers.append(HttpHeaders.ETag,tag)
     call.response.headers.append(HttpHeaders.AcceptRanges,"bytes")
     call.response.headers.append(HttpHeaders.CacheControl,cache)
     if(range!=null && (range.first<0 || range.first>=length || range.last<range.first)) {
@@ -364,7 +454,7 @@ private suspend fun serveFile(call:ApplicationCall,path:Path,type:ContentType,ca
                     val n=readAt(ByteBuffer.wrap(buffer,0,minOf(left,buffer.size.toLong()).toInt()),start+count-left);if(n<0)break;channel.writeFully(buffer,0,n);left-=n
                 }
             }
-            if(songs!=null) songs.open(path).use { copy(it::read) } else FileChannel.open(path).use { copy(it::read) }
+            if(cached!=null) copy(cached::read) else if(songs!=null) songs.open(path).use { copy(it::read) } else FileChannel.open(path).use { copy(it::read) }
         }
     })
 }

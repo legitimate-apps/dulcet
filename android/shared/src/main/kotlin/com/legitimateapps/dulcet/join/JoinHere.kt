@@ -3,6 +3,7 @@ package com.legitimateapps.dulcet.join
 import android.app.UiModeManager
 import android.content.Context
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import com.legitimateapps.dulcet.AccountCredentialStore
@@ -33,6 +34,13 @@ suspend fun serverInstance(context: Context, provider: String): String? = withCo
         val parts = org.json.JSONArray(store.acceptedServerIdentity(account))
         if (parts.length() == 2) (parts.get(1) as? String)?.takeIf { it.isNotEmpty() } else null
     }.getOrNull()
+}
+
+fun servicesLink(scheme: String, server: String, person: String?, name: String?): String? {
+    val base = "$scheme://services/#s=$server"
+    val bound = if (person.isNullOrEmpty()) base else "$base&person=${Uri.encode(person)}"
+    val named = if (bound == base || name.isNullOrEmpty()) bound else "$bound&personName=${Uri.encode(name)}"
+    return (if (named.length <= 600) named else bound).takeIf { (JoinLink.read(it) as? JoinLink.Services)?.server == server }
 }
 
 /** What others hear of this device: its model. Never the system's device name, which often holds a person's. */

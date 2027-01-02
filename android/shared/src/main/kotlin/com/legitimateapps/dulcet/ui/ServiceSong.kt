@@ -26,6 +26,7 @@ import com.legitimateapps.dulcet.core.DiscoverItem
 import com.legitimateapps.dulcet.core.DiscoverKind
 import com.legitimateapps.dulcet.core.DiscoverPublication
 import com.legitimateapps.dulcet.core.DiscoverTarget
+import com.legitimateapps.dulcet.core.StreamingConnection
 import com.legitimateapps.dulcet.core.WishFilter
 import com.legitimateapps.dulcet.core.WishRow
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
@@ -33,12 +34,19 @@ import com.legitimateapps.dulcet.shared.R
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 
+@Composable
+public fun StreamingConnection.details(): List<String> {
+    val credit = sharedBy?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.streaming_shared_by, it) }
+    val help = if (own || credit != null) null else stringResource(if (working) R.string.streaming_shared else R.string.streaming_ask_sharer)
+    return listOfNotNull(label, account, credit, help).filter { it.isNotBlank() }.distinct()
+}
+
 /** The names servers gave, for the songs in the player and in Up Next, which name only the service. */
-private val serverNames = mutableStateMapOf<String, String>()
-internal fun rememberStreamingServiceNames(names: Map<String, String>) { serverNames.putAll(names) }
+private val serverNames = mutableStateMapOf<String, Map<String, String>>()
+internal fun rememberStreamingServiceNames(provider: String, names: Map<String, String>) { serverNames[provider] = names }
 
 /** A streaming service's name as it writes it itself; an id nobody named reads as words. */
-public fun streamingServiceName(id: String): String = serverNames[id] ?: when (id) {
+public fun streamingServiceName(id: String, provider: String? = null): String = provider?.let { serverNames[it]?.get(id) } ?: when (id) {
     "apple_music" -> "Apple Music"
     "spotify" -> "Spotify"
     "tidal" -> "TIDAL"
@@ -51,7 +59,8 @@ public fun streamingServiceName(id: String): String = serverNames[id] ?: when (i
 
 @Composable
 public fun playbackFailureMessage(state: AndroidPlaybackState): String {
-    val service = state.queue.getOrNull(state.currentIndex ?: -1)?.track?.service
+    val track = state.queue.getOrNull(state.currentIndex ?: -1)?.track
+    val service = track?.service
         ?: return stringResource(R.string.now_playing_failed)
     val message = when ((state.error as? DomainError.Server.Unknown)?.code) {
         91 -> R.string.service_playback_unavailable
@@ -61,13 +70,13 @@ public fun playbackFailureMessage(state: AndroidPlaybackState): String {
         95 -> R.string.service_playback_account
         else -> return stringResource(R.string.now_playing_failed)
     }
-    return stringResource(message, streamingServiceName(service))
+    return stringResource(message, streamingServiceName(service, track.providerInstanceId))
 }
 
 /** The first services by name, and whether there are more; null without any. */
 @Composable
-public fun serviceNames(services: List<String>, most: Int): String? {
-    val names = services.take(most).map(::streamingServiceName).ifEmpty { return null }.joinToString(", ")
+public fun serviceNames(services: List<String>, most: Int, provider: String? = null): String? {
+    val names = services.take(most).map { streamingServiceName(it, provider) }.ifEmpty { return null }.joinToString(", ")
     return if (services.size > most) stringResource(R.string.streaming_hint_more, names) else names
 }
 

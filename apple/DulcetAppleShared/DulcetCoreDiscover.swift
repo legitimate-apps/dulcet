@@ -69,6 +69,7 @@ extension DulcetDiscoverItem {
             artworkId: v.artworkId,
             disc: v.disc?.intValue,
             position: v.position?.intValue,
+            duration: v.duration?.intValue,
             listenCount: v.listenCount?.int64Value,
             primaryType: v.primaryType,
             links: (0..<v.linkCount).compactMap { v.linkAt(index: $0) }.map { DulcetDiscoverLink(copy: $0) },

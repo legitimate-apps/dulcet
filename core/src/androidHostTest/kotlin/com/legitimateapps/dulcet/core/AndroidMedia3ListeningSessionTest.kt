@@ -134,6 +134,7 @@ class AndroidMedia3ListeningSessionTest {
         }).use { f ->
             f.play("one")
             assertEquals(1, calls)
+            f.awaitAutoplay { !shadowOf(Looper.getMainLooper()).nextScheduledTaskTime.isZero }
             repeat(3) { f.controller.rememberTracks(listOf(track("known$it"))) }
             shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(4_999))
             assertEquals(1, calls, "Publication and timers must respect retry quiet time")
@@ -191,6 +192,7 @@ class AndroidMedia3ListeningSessionTest {
             assertTrue(f.controller.refreshAccount(PlaybackEndpointAccount("provider", "http://127.0.0.1:4533", "fixture", "new-password", true)))
             assertEquals(2, calls, "New credentials own the second request")
             oldReply.resumeWith(Result.failure(LibraryRequestFailure(DomainError.Auth.InvalidCredentials)))
+            f.awaitAutoplay { !shadowOf(Looper.getMainLooper()).nextScheduledTaskTime.isZero }
             shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(5))
             assertEquals(3, calls, "An old refusal cannot postpone the replacement's retry")
             assertEquals(listOf("one", "recovered", "tail"), f.controller.state.value.queue.map { it.track.rawId })
@@ -207,6 +209,7 @@ class AndroidMedia3ListeningSessionTest {
             f.controller.setAutoplay(true)
             assertEquals(0, calls)
             f.controller.setNetworkAvailable(true)
+            f.awaitAutoplay { calls >= 1 }
             assertEquals(1, calls, "Connectivity itself services the waiting request")
             assertEquals(listOf("one", "auto", "tail"), f.controller.state.value.queue.map { it.track.rawId })
         }
@@ -366,6 +369,17 @@ class AndroidMedia3ListeningSessionTest {
         fun progress(seconds: Int) {
             probe.position = 0; probe.state = androidx.media3.common.Player.STATE_READY; probe.events()
             repeat(seconds * 2) { probe.position += 500; shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(500)) }
+        }
+        fun awaitAutoplay(timeoutMillis: Long = 5_000, done: () -> Boolean = { true }) {
+            val field = AndroidPlaybackController::class.java.getDeclaredField("autoplayJob").apply { isAccessible = true }
+            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+            while (System.nanoTime() < deadline) {
+                val active = field.get(controller) as? Job
+                shadowOf(Looper.getMainLooper()).idle()
+                if (active == null && (field.get(controller) as? Job) == null && done()) return
+                Thread.sleep(10)
+            }
+            shadowOf(Looper.getMainLooper()).idle()
         }
         override fun close() { controller.close(); store.close(); context.deleteDatabase(name) }
     }

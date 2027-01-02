@@ -134,31 +134,32 @@ public interface DownloadRequests {
 }
 
 /** Production requests, on the saved account's controller. */
-public class AccountDownloadRequests private constructor(private val context: Context) : DownloadRequests {
+public class AccountDownloadRequests private constructor(private val context: Context, private val accountId: String) : DownloadRequests {
+    private val credentials = AndroidAccountCredentialStore(context)
+    private fun currentAccount() = credentials.activeAccountId() == accountId
+    private fun controller() = AndroidDownloads.controller(context, accountId)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    public var canDownload: Boolean by mutableStateOf(true)
+        private set
     private val mutableStatuses = MutableStateFlow<Map<String, AndroidDownloadStatus>>(emptyMap())
     private val mutableRevision = MutableStateFlow(0L)
     private val mutableLacksSpace = MutableStateFlow(false)
     override val statuses: StateFlow<Map<String, AndroidDownloadStatus>> = mutableStatuses
     override val revision: StateFlow<Long> = mutableRevision
     override val lacksSpace: StateFlow<Boolean> = mutableLacksSpace
-    @Volatile private var following: AndroidDownloadController? = null
-
-    /** Follows the saved account's controller; called when a screen shows downloads. */
-    internal suspend fun attach() {
-        val controller = withContext(Dispatchers.IO) { AndroidDownloads.controller(context) }
-        if (controller == null) { mutableStatuses.value = emptyMap(); mutableLacksSpace.value = false; return }
-        if (following === controller) return
-        following = controller
-        scope.launch { controller.statuses.collect { if (following === controller) mutableStatuses.value = it } }
-        scope.launch { controller.revision.collect { if (following === controller) mutableRevision.value = it } }
-        scope.launch { controller.lacksSpace.collect { if (following === controller) mutableLacksSpace.value = it } }
+    private suspend fun attach() = kotlinx.coroutines.coroutineScope {
+        val controller = withContext(Dispatchers.IO) { controller() } ?: return@coroutineScope
+        launch { controller.canDownload.collect { canDownload = it } }
+        launch { controller.statuses.collect { mutableStatuses.value = it } }
+        launch { controller.revision.collect { mutableRevision.value = it } }
+        launch { controller.lacksSpace.collect { mutableLacksSpace.value = it } }
+        Unit
     }
 
     override fun download(tracks: List<AndroidLibraryItem.Track>) {
         val items = tracks.mapNotNull { it.downloadItem() }
         if (items.isEmpty()) return
-        scope.launch { AndroidDownloads.controller(context)?.download(items) }
+        forCurrentAccount { current -> download(items, downloadNow = false, stillCurrent = current) }
     }
 
     override fun downloadNow(tracks: List<AndroidLibraryItem.Track>) {
@@ -168,22 +169,17 @@ public class AccountDownloadRequests private constructor(private val context: Co
     }
 
     private fun forCurrentAccount(action: suspend AndroidDownloadController.(() -> Boolean) -> Unit) {
-        val store = AndroidAccountCredentialStore(context)
-        val id = store.activeAccountId() ?: return
-        scope.launch {
-            val controller = AndroidDownloads.controller(context) ?: return@launch
-            if (controller.providerInstanceId == id) controller.action { store.activeAccountId() == id }
-        }
+        scope.launch { controller()?.action(::currentAccount) }
     }
 
     override fun remove(rawIds: Collection<String>) {
         if (rawIds.isEmpty()) return
         val ids = rawIds.toList()
-        scope.launch {
-            val outcome = AndroidDownloads.controller(context)?.remove(ids) ?: return@launch
+        forCurrentAccount { current ->
+            val outcome = remove(ids, current)
             if (outcome.removedRawIds.isEmpty() &&
                 outcome.deferredProtectedRawIds.isEmpty() &&
-                outcome.retainedByAutomaticRawIds.isNotEmpty()
+                outcome.retainedByAutomaticRawIds.isNotEmpty() && current()
             ) {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(context, R.string.download_kept_by_automatic, Toast.LENGTH_LONG).show()
@@ -194,7 +190,7 @@ public class AccountDownloadRequests private constructor(private val context: Co
 
     override fun setPlaylistDownload(playlistId: String, wanted: Boolean) {
         if (playlistId.isBlank()) return
-        scope.launch { AndroidDownloads.controller(context)?.setPlaylistDownload(playlistId, wanted) }
+        forCurrentAccount { current -> setPlaylistDownload(playlistId, wanted, current) }
     }
 
     override fun downloadPlaylistNow(playlistId: String) {
@@ -203,13 +199,24 @@ public class AccountDownloadRequests private constructor(private val context: Co
     }
 
     override suspend fun playlistDownloadSummary(playlistId: String): PlaylistDownloadSummary? =
-        withContext(Dispatchers.IO) { AndroidDownloads.controller(context)?.playlistDownloadSummary(playlistId) }
+        withContext(Dispatchers.IO) { controller()?.playlistDownloadSummary(playlistId) }
 
     public companion object {
-        @Volatile private var instance: AccountDownloadRequests? = null
-        public fun of(context: Context): AccountDownloadRequests = synchronized(this) {
-            val application = context.applicationContext
-            instance?.takeIf { it.context === application } ?: AccountDownloadRequests(application).also { instance = it }
+        public val Local: ProvidableCompositionLocal<AccountDownloadRequests?> = compositionLocalOf { null }
+
+        @Composable
+        public fun rememberFor(accountId: String): AccountDownloadRequests {
+            val context = LocalContext.current.applicationContext
+            val requests = remember(context, accountId) { AccountDownloadRequests(context, accountId) }
+            LaunchedEffect(requests) { requests.attach() }
+            return requests
+        }
+
+        @Composable
+        public fun current(): AccountDownloadRequests {
+            Local.current?.let { return it }
+            val context = LocalContext.current
+            return rememberFor(remember(context) { AndroidAccountCredentialStore(context).activeAccountId().orEmpty() })
         }
     }
 }
@@ -220,26 +227,12 @@ public class AccountDownloadRequests private constructor(private val context: Co
  */
 @Composable
 public fun rememberDownloadStatuses(requests: DownloadRequests? = null): Map<String, AndroidDownloadStatus> {
-    val context = LocalContext.current
-    val source = requests ?: remember(context) { AccountDownloadRequests.of(context) }
-    if (source is AccountDownloadRequests) LaunchedEffect(source) { source.attach() }
+    val source = requests ?: AccountDownloadRequests.current()
     val statuses by source.statuses.collectAsState()
     return if (LocalCanDownload.current) statuses else remember(statuses) { statuses.filterValues { it.playsOffline } }
 }
 
 public val LocalCanDownload: ProvidableCompositionLocal<Boolean> = compositionLocalOf { true }
-
-@Composable
-public fun rememberCanDownload(accountId: String): Boolean {
-    val context = LocalContext.current
-    var controller by remember(accountId) { mutableStateOf(AndroidDownloads.existingController(accountId)) }
-    LaunchedEffect(accountId) {
-        controller = withContext(Dispatchers.IO) {
-            AndroidDownloads.controller(context)?.takeIf { it.providerInstanceId == accountId }
-        }
-    }
-    return controller?.canDownload?.collectAsState()?.value ?: true
-}
 
 /** One playlist's live download summary, updated whenever downloads or the playlist change. */
 @Composable
@@ -248,9 +241,7 @@ public fun rememberPlaylistDownload(
     key: Any? = null,
     requests: DownloadRequests? = null,
 ): PlaylistDownloadSummary? {
-    val context = LocalContext.current
-    val source = requests ?: remember(context) { AccountDownloadRequests.of(context) }
-    if (source is AccountDownloadRequests) LaunchedEffect(source) { source.attach() }
+    val source = requests ?: AccountDownloadRequests.current()
     val revision by source.revision.collectAsState()
     var summary by remember(playlistId, source) { mutableStateOf<PlaylistDownloadSummary?>(null) }
     LaunchedEffect(playlistId, source, revision, key) {
@@ -261,15 +252,13 @@ public fun rememberPlaylistDownload(
 
 @Composable
 public fun rememberLacksDownloadSpace(requests: DownloadRequests? = null): Boolean {
-    val context = LocalContext.current
-    val source = requests ?: remember(context) { AccountDownloadRequests.of(context) }
-    if (source is AccountDownloadRequests) LaunchedEffect(source) { source.attach() }
+    val source = requests ?: AccountDownloadRequests.current()
     return LocalCanDownload.current && source.lacksSpace.collectAsState().value
 }
 
 /** Rechecks disk room every minute while waiting for space in the foreground; never wakes in the background. */
 @Composable
-public fun DownloadSpaceRecheck(accountId: String) {
+public fun DownloadSpaceRecheck(accountId: String, requests: DownloadRequests) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var started by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     var resumes by remember(lifecycle) { mutableStateOf(0) }
@@ -281,7 +270,7 @@ public fun DownloadSpaceRecheck(accountId: String) {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    if (!started || !rememberLacksDownloadSpace()) return
+    if (!started || !rememberLacksDownloadSpace(requests)) return
     LaunchedEffect(accountId, resumes) {
         if (resumes > 0) withContext(Dispatchers.IO) { AndroidDownloads.existingController(accountId)?.scheduleNext() }
         while (true) {

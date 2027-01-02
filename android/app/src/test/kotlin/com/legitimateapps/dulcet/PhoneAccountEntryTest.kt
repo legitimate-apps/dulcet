@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import com.legitimateapps.dulcet.search.conformance.awaitEntry
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -23,13 +24,13 @@ class PhoneAccountEntryTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test fun theSearchRootKeepsTheAccountEntry() {
-        compose.onNodeWithTag("search.open").performClick()
+        compose.awaitEntry("search.open").performClick()
         compose.onNodeWithTag("account.open").assertIsDisplayed().performClick()
         compose.onNodeWithTag("account.page").assertIsDisplayed()
     }
 
     @Test fun theSignedInPhoneAppOffersTheAccountAndItsSignOut() {
-        compose.onNodeWithTag("search.open").assertIsDisplayed()
+        compose.awaitEntry("search.open").assertIsDisplayed()
         compose.onNodeWithTag("account.open").performClick()
         compose.onNodeWithTag("account.page").assertIsDisplayed()
         compose.onNodeWithText("credential-user-canary").assertIsDisplayed()

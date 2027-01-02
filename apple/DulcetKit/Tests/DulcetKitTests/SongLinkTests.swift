@@ -3,6 +3,19 @@ import Testing
 @testable import DulcetKit
 
 struct SongLinkTests {
+    @Test func collectionsTravelOnlyInTheFragment() throws {
+        let group = "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae"
+        let album = try #require(DulcetSongLink(title: "A+B", artists: ["One", "Two"], kind: .album,
+                                                collectionID: "a/3", year: 2020, songCount: 8, releaseGroupID: group))
+        let list = try #require(DulcetSongLink(title: "A&B", artists: [], kind: .playlist,
+                                               collectionID: "p", songCount: 0, owner: "The DJ"))
+        let web = "https://getdulcet.com/song/#v=2&k="
+        #expect(album.url(fromDevelopmentApp: false).absoluteString == web + "album&t=A%2BB&a=One&a=Two&y=2020&n=8&i=a%2F3&m=" + group)
+        #expect(list.url(fromDevelopmentApp: false).absoluteString == web + "playlist&t=A%26B&o=The%20DJ&n=0&i=p")
+        for link in [album, list] { #expect(DulcetSongLink(url: link.url) == link) }
+        #expect(DulcetSongLink(url: try #require(URL(string: web + "playlist&t=A"))) == nil)
+    }
+
     @Test func aSongComesBackAsItWasSent() throws {
         let sent = try #require(DulcetSongLink(
             title: "Rock & Roll + 100% #1?", artists: ["Beyoncé", "Sigur Rós"], album: "愛 = 🎵", seconds: 215,

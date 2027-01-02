@@ -617,7 +617,7 @@ class PlaylistEditingFifthReviewTest {
         runCurrent()
         assertEquals(1, updates, "fixture: the rename met its 429 while the favourites flush ran")
         assertEquals(1, stars, "the favourites flush sent $stars stars inside the server's Retry-After: 60")
-        assertEquals(1L, session.favourites.pendingCount())
+        assertEquals(2L, session.favourites.pendingCount(), "one unsent, one sent and not yet checked against the catalog")
         advanceTimeBy(60_000); runCurrent()
         assertEquals(2, stars, "sent when the wait ended")
     }

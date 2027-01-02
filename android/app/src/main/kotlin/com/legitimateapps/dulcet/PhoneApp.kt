@@ -11,14 +11,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import com.legitimateapps.dulcet.downloads.AccountDownloadRequests
 import com.legitimateapps.dulcet.downloads.LocalCanDownload
-import com.legitimateapps.dulcet.downloads.rememberCanDownload
 import androidx.compose.runtime.LaunchedEffect
 import com.legitimateapps.dulcet.join.JoinLink
 import com.legitimateapps.dulcet.join.serverInstance
@@ -93,16 +96,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 /** Play and show-player requests delivered to the activity by intent. Consumed once each. */
 internal class PhonePlaybackRequests {
-    val pending = MutableStateFlow<PlayRequest?>(null)
     val show = MutableStateFlow(0)
 
-    fun accept(intent: Intent?) {
+    fun accept(intent: Intent?): PlayRequest? {
         // The launcher activity is exported; the playback alias is not. An explicit intent from
         // another application can name the activity but never the alias, so only the alias counts.
-        if (intent?.component?.className != PLAYBACK_ENTRY_ALIAS) return
+        if (intent?.component?.className != PLAYBACK_ENTRY_ALIAS) return null
         val request = PlaybackIntents.playRequest(intent)
-        if (request != null) pending.value = request.takeUnless { intent.getBooleanExtra(PlaybackIntents.ALREADY_REQUESTED, false) }
-        if (request != null || intent?.action == PlaybackIntents.ACTION_SHOW_NOW_PLAYING) show.value += 1
+        if (request != null || intent.action == PlaybackIntents.ACTION_SHOW_NOW_PLAYING) show.value += 1
+        return request?.takeUnless { intent.getBooleanExtra(PlaybackIntents.ALREADY_REQUESTED, false) }
     }
 }
 
@@ -153,7 +155,8 @@ internal fun PhoneApp(
             } catch (_: Throwable) { }
         }
     }
-    com.legitimateapps.dulcet.downloads.DownloadSpaceRecheck(account.providerInstanceId)
+    val accountDownloads = AccountDownloadRequests.rememberFor(account.providerInstanceId)
+    com.legitimateapps.dulcet.downloads.DownloadSpaceRecheck(account.providerInstanceId, accountDownloads)
     val library = remember(account, streamingOwner) { LibrarySession(context, account, foreground, restoredAccount, streamingOwner) }
     // My Library (spec §29.4): with `dulcetLibrary` advertised, Library is the account's own library
     // over the server's; without it, Library is the server's one list.
@@ -175,12 +178,6 @@ internal fun PhoneApp(
     val seenArrivals = remember(account) { mutableSetOf<String>() }
     LaunchedEffect(arrivals, split) {
         if (split && seenArrivals.addAll(arrivals)) myLibrarySession.refresh()
-    }
-    val pending by requests.pending.collectAsState()
-    LaunchedEffect(pending) {
-        val request = pending ?: return@LaunchedEffect
-        requests.pending.value = null
-        plays.play(request.provider, request.title) { it.playSong(request.provider, request.rawId, request.title) }
     }
     val showRequests by requests.show.collectAsState()
     LaunchedEffect(showRequests) { if (showRequests > 0) playerOpen = true }
@@ -303,28 +300,49 @@ internal fun PhoneApp(
     var sharedAlbum by rememberSaveable { mutableStateOf<String?>(null) }
     var sharedTrack by rememberSaveable { mutableStateOf<String?>(null) }
     joining?.song?.let { song ->
-        OpenSongLink(song, account, dependencies, library, close = { joining.song = null }) { album, track ->
+        OpenSongLink(song, account, dependencies, library, actions, close = { joining.song = null }) { page, track ->
             joining.song = null
-            sharedAlbum = "album:$album"
+            sharedAlbum = page
             sharedTrack = track
-            goTo("album:$album")
+            goTo(page)
         }
     }
     LaunchedEffect(routes.lastOrNull(), joining?.song) {
         if (routes.lastOrNull() != sharedAlbum || joining?.song != null) sharedTrack = null
     }
-    // The square of a television: Streaming services when both are at the same server, and the account's page otherwise.
-    LaunchedEffect(link, hint) {
+    var confirmAccount by remember(library) { mutableStateOf<String?>(null) }
+    var otherPerson by remember(provider) { mutableStateOf<String?>(null) }
+    LaunchedEffect(link, hint, provider) {
         val services = link as? JoinLink.Services ?: return@LaunchedEffect
         val here = serverInstance(context, provider)
         if (services.server != null && services.server == here) {
-            library.streamingServices.opened()
-            hint.connecting = true
-        } else {
-            playerOpen = false
-            if (routes.lastOrNull() != "account") routes += "account"
-        }
+            val session = library.streamingServices
+            confirmAccount = null
+            otherPerson = null
+            if (session.state.value.person == null) session.refreshed()
+            when {
+                services.person == null -> confirmAccount = session.state.value.personName ?: account.username
+                services.person == session.state.value.person -> {
+                    session.opened()
+                    hint.connecting = true
+                }
+                session.state.value.person == null -> goTo("account")
+                else -> otherPerson = services.personName ?: services.person
+            }
+        } else goTo("account")
         joining?.link?.value = null
+    }
+    confirmAccount?.let { name ->
+        AlertDialog(onDismissRequest = { confirmAccount = null },
+            title = { Text(stringResource(SharedR.string.streaming_confirm_account, name)) },
+            confirmButton = { TextButton({ confirmAccount = null; hint.connecting = true }) { Text(stringResource(R.string.streaming_continue)) } },
+            dismissButton = { TextButton({ confirmAccount = null }) { Text(stringResource(R.string.cancel)) } })
+    }
+    otherPerson?.let { name ->
+        AlertDialog(onDismissRequest = { otherPerson = null },
+            title = { Text(stringResource(SharedR.string.streaming_tv_person, name)) },
+            text = { Text(stringResource(SharedR.string.streaming_tv_sign_in, name)) },
+            confirmButton = { TextButton({ otherPerson = null }) { Text(stringResource(R.string.playlist_edit_close)) } })
     }
     PhoneFrame(account, playbackState, playback, playerOpen, { playerOpen = it },
         places = PlayerPlaces({ goTo("album:$it") }, { goTo("artist:$it") }, createStation),
@@ -376,9 +394,11 @@ internal fun PhoneApp(
         // The library's own state — which view, how far scrolled — is kept while a page is pushed
         // over it, so Back from a playlist returns to the playlists, not to the home rows.
         val saved = rememberSaveableStateHolder()
-        CompositionLocalProvider(LocalCanDownload provides rememberCanDownload(account.providerInstanceId),
+        CompositionLocalProvider(LocalCanDownload provides accountDownloads.canDownload,
+            AccountDownloadRequests.Local provides accountDownloads,
             LocalOpenAccount provides { routes += "account" }, LocalPlaylistEditing provides { playlistEditing = it },
             LocalCreateStation provides createStation,
+            LocalShareCount provides rememberShareCount(library),
             LocalDiscoverItem provides openDiscoverItem,
             LocalPlayingPage provides playingPage(playbackState, playback)) {
         when {

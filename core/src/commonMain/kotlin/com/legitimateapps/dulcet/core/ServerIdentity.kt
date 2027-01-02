@@ -31,7 +31,9 @@ public object ServerIdentityPolicy {
     internal fun requiresDiscovery(previous: String, serverType: String): Boolean =
         decode(previous)?.let { it.first == serverType.trim().lowercase() && it.second.isNotEmpty() } == true
 
-    internal fun isDulcetServer(identity: String): Boolean = decode(identity)?.first in DULCET_SERVER_TYPES
+    internal fun type(identity: String): String? = decode(identity)?.first
+
+    internal fun isDulcetServer(identity: String): Boolean = type(identity) in DULCET_SERVER_TYPES
 
     private fun decode(value: String): Pair<String, String>? = try {
         val parts = Json.parseToJsonElement(value).jsonArray

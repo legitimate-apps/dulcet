@@ -14,10 +14,25 @@ internal data class SongLink private constructor(
     val seconds: Int?,
     val songId: String?,
     val recordingId: String?,
+    val kind: Kind = Kind.Song,
+    val collectionId: String? = null,
+    val year: Int? = null,
+    val songCount: Int? = null,
+    val owner: String? = null,
+    val releaseGroupId: String? = null,
 ) {
+    enum class Kind { Song, Album, Playlist }
+
     fun url(development: Boolean): String = buildString {
-        append("$WEB/#v=1&t=").append(encoded(title))
+        append("$WEB/#")
+        append(if (kind == Kind.Song) "v=1" else "v=2&k=" + kind.name.lowercase())
+        append("&t=").append(encoded(title))
         for (artist in artists) append("&a=").append(encoded(artist))
+        owner?.let { append("&o=").append(encoded(it)) }
+        year?.let { append("&y=").append(it) }
+        songCount?.let { append("&n=").append(it) }
+        collectionId?.let { append("&i=").append(encoded(it)) }
+        releaseGroupId?.let { append("&m=").append(it) }
         album?.let { append("&l=").append(encoded(it)) }
         seconds?.let { append("&d=").append(it) }
         songId?.let { append("&i=").append(encoded(it)) }
@@ -35,7 +50,21 @@ internal data class SongLink private constructor(
             val name = shown(title) ?: return null
             return SongLink(name, artists.mapNotNull(::shown).take(5), album?.let(::shown),
                 seconds?.takeIf { it in 1..86_400 }, songId?.takeIf { it.isNotEmpty() && it == prefix(it) },
-                recordingId?.lowercase()?.takeIf { runCatching { UUID.fromString(it).toString() == it }.getOrDefault(false) })
+                uuid(recordingId))
+        }
+
+        private fun uuid(value: String?) = value?.lowercase()?.takeIf {
+            runCatching { UUID.fromString(it).toString() == it }.getOrDefault(false)
+        }
+
+        fun collection(kind: Kind, title: String, id: String?, songCount: Int?, artists: List<String> = emptyList(),
+                       year: Int? = null, releaseGroupId: String? = null, owner: String? = null): SongLink? {
+            if (kind == Kind.Song || id.isNullOrBlank() || id != prefix(id) || id.any { it.isISOControl() }) return null
+            val album = kind == Kind.Album
+            return of(title, if (album) artists else emptyList())?.copy(
+                kind = kind, collectionId = id, songCount = songCount?.takeIf { it >= 0 },
+                year = year?.takeIf { album && it in 1..9999 }, releaseGroupId = if (album) uuid(releaseGroupId) else null,
+                owner = if (album) null else owner?.let(::shown))
         }
 
         fun read(link: String?): SongLink? {
@@ -53,6 +82,15 @@ internal data class SongLink private constructor(
                 if ('\uFFFD' in value) null else pair.substringBefore('=') to value
             }.groupBy({ it.first }, { it.second })
             fun first(key: String) = values[key]?.firstOrNull()
+            if (first("v") == "2") {
+                val kind = when (first("k")) {
+                    "album" -> Kind.Album
+                    "playlist" -> Kind.Playlist
+                    else -> return null
+                }
+                return collection(kind, first("t") ?: return null, first("i"), first("n")?.toIntOrNull(),
+                    values["a"].orEmpty(), first("y")?.toIntOrNull(), first("m"), first("o"))
+            }
             if (first("v") != "1") return null
             return of(first("t") ?: return null, values["a"].orEmpty(), first("l"), first("d")?.toIntOrNull(), first("i"), first("m"))
         }

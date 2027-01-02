@@ -872,6 +872,11 @@ struct DulcetAccountConnectionView: View {
                 connectionsFormSection
                 DulcetDeviceRows(store: store)
                 Section {
+                    if let services = store.librarySession?.streamingServices, services.isOffered {
+                        NavigationLink { DulcetTVConnectService().environment(store) }
+                        label: { Label(DulcetStrings.streamingServices, systemImage: "music.note") }
+                            .accessibilityIdentifier("dulcet.account.streaming")
+                    }
                     NavigationLink { DulcetPlaybackSettingsPage(store: store) }
                     label: { Label(DulcetStrings.playbackSettings, systemImage: "play.circle") }
                         .accessibilityIdentifier("dulcet.account.playback")
@@ -897,6 +902,7 @@ struct DulcetAccountConnectionView: View {
         .frame(maxWidth: .infinity)
         }
         .focusScope(accountFocusScope)
+        .task(id: store.librarySession?.readerGeneration) { await store.librarySession?.streamingServices?.refresh() }
         .background(DulcetTVStationaryTabBar())
         .accessibilityIdentifier("dulcet.account.settingsForm")
 #elseif os(macOS)
@@ -907,7 +913,11 @@ struct DulcetAccountConnectionView: View {
         } else {
             VStack(spacing: 0) {
                 nativeAccountForm
-                if !store.snapshot.accountConnection.isConnected, !store.isDemoGuest { macPrimaryActionBar }
+                if !store.snapshot.accountConnection.isConnected, !store.isDemoGuest {
+                    // The form scrolls behind the line, not into the button.
+                    Divider()
+                    macPrimaryActionBar.padding(.top, DulcetSpacing.sm)
+                }
                 if isSignedOut { DulcetDemoButton(store: store, note: DulcetStrings.demoNote).padding(.bottom, DulcetSpacing.md) }
             }
         }

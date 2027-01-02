@@ -201,5 +201,6 @@ internal fun parseDiscoverItem(body: JsonObject, provider: String): DiscoverItem
         body.discoverFlag("wishable") == true && target != null,parseDiscoverAvailability(body.discoverObj("availability"),provider),
         body.discoverFlag("artistHeld") == true,(body["artistItem"] as? JsonObject)?.let { parseDiscoverRef(it,provider) },
         if (kind != DiscoverKind.Artist.wire) parseDiscoverTarget(body,DiscoverKind.Artist.wire) else null,
-        if (kind == DiscoverKind.Song.wire) parseDiscoverTarget(body,DiscoverKind.Album.wire) else null)
+        if (kind == DiscoverKind.Song.wire) parseDiscoverTarget(body,DiscoverKind.Album.wire) else null,
+        (body["duration"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 })
 }

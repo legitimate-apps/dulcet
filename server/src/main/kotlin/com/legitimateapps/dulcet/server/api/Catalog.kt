@@ -12,6 +12,9 @@ class Catalog(private val db: Db, private val access: com.legitimateapps.dulcet.
     /** The version of an artist's Connections photo by its id here and its MusicBrainz id (see [com.legitimateapps.dulcet.server.integrations.Integrations.artistImageVersion]); null when there is none. */
     @Volatile var artistImageVersion: (String, String?) -> String? = { _, _ -> null }
 
+    /** Whether there is a photo of the artist, and not only a cover to stand in for one. */
+    fun hasArtistPhoto(id: String, musicBrainzId: String?): Boolean = artistImageVersion(id, musicBrainzId?.takeIf(String::isNotBlank)) != null
+
     /** An artist's `coverArt` id: `ar-<id>`, plus `_<version>` once a Connections photo is known, so the id changes
      * when the picture behind it does (as Navidrome's `ar-<id>_<updated>` does). [Artwork] accepts both forms. */
     fun artistCoverArt(id: String, musicBrainzId: String?): String =

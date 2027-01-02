@@ -27,6 +27,9 @@ class AndroidEmulatorOfflineLibraryProofTest {
                 ActivityScenario.launch<MainActivity>(intent)
             },
             turnAutomaticOffInSettings = {
+                await("Account button") {
+                    compose.onAllNodes(androidx.compose.ui.test.hasTestTag("account.open")).fetchSemanticsNodes().isNotEmpty()
+                }
                 compose.onNodeWithTag("account.open").performClick()
                 await("Account page") {
                     compose.onAllNodes(androidx.compose.ui.test.hasTestTag("account.storage")).fetchSemanticsNodes().isNotEmpty()

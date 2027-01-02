@@ -84,7 +84,11 @@ public class StreamingServicesSession internal constructor(
         val sending: Boolean = false,
         /** Why the last try ended. */
         val problem: StreamingProblem? = null,
+        val person: String? = null,
+        val personName: String? = null,
     ) {
+        val canPlay: Boolean get() = connections.any { it.working }
+        val isOffered: Boolean get() = available.isNotEmpty() || more.isNotEmpty() || connections.isNotEmpty()
         /** Those this person has not connected. */
         val offered: List<String> get() = unconnected(available)
         /** Those nobody has tried yet, for a place of their own. */
@@ -126,10 +130,10 @@ public class StreamingServicesSession internal constructor(
         if (it.page == null) mutableState.value = mutableState.value.copy(problem = StreamingProblem.Unreachable) else take(it.page)
     }
 
-    public fun connect(service: String) {
+    public fun connect(service: String, app: String = "dulcet") {
         if (mutableState.value.connecting != null) return
         mutableState.value = mutableState.value.copy(connecting = service, problem = null)
-        run(starting = true) { services.connect(service, it) }
+        run(starting = true) { services.connect(service, app, it) }
     }
 
     public fun answer(answers: List<StreamingAnswer>) {
@@ -163,12 +167,13 @@ public class StreamingServicesSession internal constructor(
 
     private fun take(page: StreamingServicesPage?) {
         if (page == null) return
-        rememberStreamingServiceNames(page.about.associate { it.service to it.name })
+        services.providerInstanceId?.let { provider -> rememberStreamingServiceNames(provider, page.about.associate { it.service to it.name }) }
         val before = mutableState.value.connections.filter { it.working }.map { it.id }
         val came = hasRead && page.service.any { it.working && it.id !in before }
         hasRead = true; readAt = SystemClock.elapsedRealtime()
-        mutableState.value = mutableState.value.copy(arrivals = mutableState.value.arrivals + if (came) 1 else 0, connections = page.service, available = page.available, more = page.more, kinds = page.about.associateBy { it.service })
-        if (page.service.isEmpty()) endArriving() else if (came) awaitNewSongs()
+        mutableState.value = mutableState.value.copy(person = page.person, personName = page.personName,
+            arrivals = mutableState.value.arrivals + if (came) 1 else 0, connections = page.service, available = page.available, more = page.more, kinds = page.about.associateBy { it.service })
+        if (!mutableState.value.canPlay) endArriving() else if (came) awaitNewSongs()
     }
 
     private suspend fun read(starting: Boolean = false, call: ((AndroidStreamingStepOutcome) -> Unit) -> Unit): StreamingStep? =
@@ -197,12 +202,8 @@ public class StreamingServicesSession internal constructor(
                     if (mutableState.value.step == null || missed >= 5) { giveUp(StreamingProblem.Unreachable); return@launch }
                 }
                 val id = mutableState.value.step?.id ?: return@launch
-                // Keep the form intact while checking whether another device took over.
-                val editing = now?.type == "form"
-                do {
-                    delay(if (editing) 6_000 else STEP_READ_MILLIS)
-                    next = read { services.step(id, it) }
-                } while (editing && next != null && next.type != "failed" && next.type != "done")
+                delay(if (now?.type == "form") 6_000 else STEP_READ_MILLIS)
+                next = read { services.step(id, it) }
             }
         }
     }

@@ -827,7 +827,8 @@ extension DulcetPresentationStore {
                 self.playReaderTracks(tracks, shuffle: true, sourceKind: .library, sourceID: nil, sourceName: sourceName)
                 guard !tracks.isEmpty else { return }
                 self.queueFeeder.begin(.songs(list), named: sourceName, queued: tracks,
-                                       endingAt: .init(passed: top.passed, offset: top.nextOffset, of: list, in: session), in: session)
+                                       endingAt: .init(passed: top.passed, offset: top.nextOffset, of: list, in: session),
+                                       shuffled: true, in: session)
                 return
             }
             var read: [Int: [DulcetTrack]] = [:]
@@ -872,8 +873,12 @@ extension DulcetPresentationStore {
     /// Songs from its first, wherever the list has been moved to.
     func playSongs(from model: DulcetLibraryWindowModel, sourceName: String) {
         guard let window = model.window else { return }
+        playSongs(of: model.query, shown: window, sourceName: sourceName)
+    }
+
+    func playSongs(of list: DulcetLibraryQuery, shown window: DulcetLibraryWindow, sourceName: String) {
         let stillWanted = beginReaderPlay()
-        readTop(of: model.query, shown: window, count: 500) { [weak self] top in
+        readTop(of: list, shown: window, count: 500) { [weak self] top in
             guard stillWanted() else { return }
             let tracks = top.items.compactMap(\.playableTrack).filter { $0.availability == .playable }
             guard let first = tracks.first else {
@@ -884,7 +889,35 @@ extension DulcetPresentationStore {
                 }
                 return
             }
-            self?.playSong(first, inSongs: tracks, isChosen: false, from: .songs(model.query), sourceName: sourceName) { _ in (top.passed, top.nextOffset) }
+            self?.playSong(first, inSongs: tracks, isChosen: false, from: .songs(list), sourceName: sourceName) { _ in (top.passed, top.nextOffset) }
+        }
+    }
+
+    /// Songs from all over a list the page may have read only the beginning of. The rest of it follows, shuffled too.
+    func shuffleSongs(of list: DulcetLibraryQuery, shown window: DulcetLibraryWindow, sourceName: String) {
+        guard let session = librarySession else { return }
+        let stillWanted = beginReaderPlay()
+        let place = DulcetQueueFeeder.Place(of: list, in: session)
+        func start(_ items: [DulcetReaderItem]) {
+            guard stillWanted() else { return }
+            var seen = Set<String>()
+            let tracks = items.filter { seen.insert($0.id.rawID).inserted }.compactMap(\.playableTrack).filter { $0.availability == .playable }
+            playReaderTracks(tracks, shuffle: true, sourceKind: .library, sourceID: nil, sourceName: sourceName)
+            queueFeeder.begin(.songs(list), named: sourceName, queued: tracks, endingAt: place, shuffled: true, in: session)
+        }
+        let total = window.header?.songCount ?? window.total ?? 0
+        guard let reader = session.reader, session.serverAnswers, total > window.items.count else { return start(window.items) }
+        let stretch = 100, stretches = min(5, (total + stretch - 1) / stretch)
+        var read: [[DulcetReaderItem]] = []
+        for number in 0..<stretches {
+            // One from each part of the list, so that a small one is read whole.
+            let part = total / stretches * number, room = max(0, total / stretches - stretch)
+            reader.readOn(list, after: [], offset: part + Int.random(in: 0...room), count: stretch, sort: place.sort, filter: place.filter) { run in
+                read.append(run?.items ?? [])
+                guard read.count == stretches else { return }
+                let songs = read.flatMap { $0 }
+                start(songs.isEmpty ? window.items : songs)
+            }
         }
     }
 
@@ -1317,6 +1350,11 @@ struct DulcetReaderTile: View {
 
     private var destination: DulcetReaderRoute? { opens ?? item.route }
 
+    /// Downloaded's albums play and queue what is on the device, as the page they open does.
+    private var songs: DulcetLibraryQuery? {
+        if case let .downloadedAlbum(id) = opens { .downloadedAlbum(rawID: id.rawID) } else { nil }
+    }
+
     @State private var menuOpen = false
     /// Which tile this is, for the page that grows out of it: the same album can stand in several places.
     @State private var zoomID = UUID()
@@ -1335,26 +1373,26 @@ struct DulcetReaderTile: View {
 #if os(tvOS)
         if showsTVActionsMenu {
             VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
-                styledAction.dulcetReaderItemContextMenu(item)
+                styledAction.dulcetReaderItemContextMenu(item, songs: songs)
                 // Full-grid holds are unreliable on tvOS. Keep a normal focusable
                 // launcher while Select on the artwork continues to open its detail.
                 Button { presentsTVActions = true } label: {
                     Text(DulcetStrings.more).lineLimit(1)
                 }
                 .confirmationDialog(item.displayTitle, isPresented: $presentsTVActions) {
-                    DulcetReaderItemMenuItems(item: item)
+                    DulcetReaderItemMenuItems(item: item, songs: songs)
                 }
                 .accessibilityLabel(DulcetStrings.readerRowAccessibility(DulcetStrings.more, item.displayTitle))
                 .accessibilityIdentifier("dulcet.library.item.more.\(item.id.rawID)")
             }
             .frame(width: width, alignment: .leading)
         } else {
-            styledAction.dulcetReaderItemContextMenu(item)
+            styledAction.dulcetReaderItemContextMenu(item, songs: songs)
         }
 #else
         styledAction
-            .dulcetReaderItemContextMenu(item) { menuOpen = $0 }
-            .dulcetReaderQueueDragSource(item)
+            .dulcetReaderItemContextMenu(item, songs: songs) { menuOpen = $0 }
+            .dulcetReaderQueueDragSource(item, songs: songs)
             .overlay(alignment: .topLeading) {
                 if drawsLibraryButtonOnCover, let target = item.favouriteTarget {
                     DulcetMyLibraryButton(target: target, style: .cover, itemTitle: item.displayTitle)
@@ -1766,6 +1804,9 @@ struct DulcetReaderTrackRow: View {
     var showsAdder = false
     /// The row's collection origin, captured in both menu and drag queue actions.
     var queueAddition: DulcetQueueAddition? = nil
+    /// Set where the list knows better than by the song alone, which it may hold twice. Asked by the row, so
+    /// that a change of songs draws the rows and not their page.
+    var isPlayingOne: (() -> Bool?)? = nil
 #if os(macOS)
     /// Set in a list that chooses its rows itself, and has their clicks, keys and menu.
     var macList: DulcetMacListRow? = nil
@@ -1919,7 +1960,7 @@ struct DulcetReaderTrackRow: View {
             offline: item.isUnavailableOffline,
             // The number column marks the current song in a numbered listing, the artwork in
             // any other, as Music's do.
-            isCurrent: store.isNowPlaying(track),
+            isCurrent: isPlayingOne?() ?? store.isNowPlaying(track),
             showsArtwork: showsArtwork,
             showsIndex: showsIndex,
             albumArtists: albumArtists,
@@ -1959,9 +2000,13 @@ extension View {
     /// playlist or an artist. On tvOS the menu opens on a press and hold of the remote's clickpad.
     func dulcetReaderItemContextMenu(
         _ item: DulcetReaderItem,
+        songs: DulcetLibraryQuery? = nil,
         onMenuOpenChange: ((Bool) -> Void)? = nil
     ) -> some View {
-        modifier(DulcetReaderItemContextMenu(item: item, onMenuOpenChange: onMenuOpenChange))
+        modifier(DulcetReaderItemContextMenu(item: item, songs: songs, onMenuOpenChange: onMenuOpenChange))
+#if !os(tvOS)
+            .dulcetSongShareHost()
+#endif
     }
 }
 
@@ -1975,14 +2020,15 @@ extension View {
     /// Lets an album or a playlist be dragged onto the queue (§3.1), whole and in the order the
     /// reader lists it, and on the Mac an album onto a playlist in the sidebar. Any other kind of
     /// item is left as it is.
-    func dulcetReaderQueueDragSource(_ item: DulcetReaderItem) -> some View {
-        modifier(DulcetReaderQueueDragSource(item: item))
+    func dulcetReaderQueueDragSource(_ item: DulcetReaderItem, songs: DulcetLibraryQuery? = nil) -> some View {
+        modifier(DulcetReaderQueueDragSource(item: item, songs: songs))
     }
 }
 
 private struct DulcetReaderQueueDragSource: ViewModifier {
     @Environment(DulcetPresentationStore.self) private var store
     let item: DulcetReaderItem
+    var songs: DulcetLibraryQuery?
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -2003,7 +2049,7 @@ private struct DulcetReaderQueueDragSource: ViewModifier {
                 artwork: item.artwork,
                 title: item.displayTitle
             ) { completion in
-                store.resolveReaderAddition(of: item, completion: completion)
+                store.resolveReaderAddition(of: item, songs: songs, completion: completion)
             }
         } else {
             content
@@ -2016,6 +2062,8 @@ private struct DulcetReaderItemContextMenu: ViewModifier {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(DulcetPresentationStore.self) private var store
     let item: DulcetReaderItem
+    /// The page's list where it leaves songs out: what Play and the queue take.
+    var songs: DulcetLibraryQuery?
     /// Told when the menu opens and closes, so a row can dress its own lifted preview.
     var onMenuOpenChange: ((Bool) -> Void)?
 
@@ -2053,7 +2101,7 @@ private struct DulcetReaderItemContextMenu: ViewModifier {
 #endif
     }
 
-    private var menuItems: some View { DulcetReaderItemMenuItems(item: item).dulcetMenuGlyphs() }
+    private var menuItems: some View { DulcetReaderItemMenuItems(item: item, songs: songs).dulcetMenuGlyphs() }
 }
 
 struct DulcetReaderItemMenuItems: View {
@@ -2062,6 +2110,10 @@ struct DulcetReaderItemMenuItems: View {
     let item: DulcetReaderItem
     /// False on a playlist's own page and in the sidebar, whose menus carry their own Rename and Delete.
     var offersPlaylistChanges = true
+#if !os(tvOS)
+    var complete: DulcetDiscoverDestination?
+    var count: Int?
+#endif
     /// Known tracks when shown on an album's own detail page, for exact Download / Remove Download state.
     var albumTracks: [DulcetTrack]? = nil
     /// The page's list where it leaves songs out, as Downloaded's does: what Play and the queue take.
@@ -2121,7 +2173,7 @@ struct DulcetReaderItemMenuItems: View {
                 Button(DulcetStrings.shuffle, systemImage: "shuffle") { store.resolveAndPlay(item, shuffle: true, songs: songs) }
             }
             Menu { secondaryMenuItems } label: { Label(DulcetStrings.more, systemImage: "ellipsis.circle") }
-        } else { fullMenuItems }
+        } else if item.kind == .album { albumMenuItems } else { fullMenuItems }
 #elseif os(macOS)
         if item.kind == .artist {
             Section(item.displayTitle) { fullMenuItems }
@@ -2136,6 +2188,12 @@ struct DulcetReaderItemMenuItems: View {
     /// Offline, an album or playlist with nothing on this device cannot play: its menu hides play
     /// and queue actions instead of dimming them (§16.14).
     private var offersPlayActions: Bool { item.trackListQuery != nil && !item.isUnavailableOffline }
+
+    @ViewBuilder private var share: some View {
+#if !os(tvOS)
+        DulcetShareCollectionMenuItem(item: item, complete: complete, count: count)
+#endif
+    }
 
     @ViewBuilder private var secondaryMenuItems: some View {
         if store.queueEditingEnabled, offersPlayActions {
@@ -2166,11 +2224,60 @@ struct DulcetReaderItemMenuItems: View {
         }
         DulcetPlaylistLibraryMenuItems(item: item)
         DulcetPlaylistDownloadMenuItem(item: item)
+        share
         if item.kind == .album, let artistID = item.artistID {
             Button(DulcetStrings.goToArtist, systemImage: "music.mic") { store.showReaderPage(.artist(artistID)) }
         }
         DulcetPlaylistItemMenuItems(item: item, offersChanges: offersPlaylistChanges)
     }
+
+#if os(iOS)
+    /// As a song's menu and Music's album menu: three icons in one row, then what plays, where it leads and where it is kept.
+    @ViewBuilder private var albumMenuItems: some View {
+        ControlGroup {
+            if albumHasWaitingForWiFi || albumOffersDownload {
+                Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
+                    store.resolveAndDownload(item, knownTracks: albumTracks, downloadNow: albumHasWaitingForWiFi)
+                }
+                .accessibilityIdentifier("dulcet.album.download")
+            } else if albumOffersRemoveDownload {
+                removeDownload(DulcetStrings.remove)
+            }
+            if let target = item.favouriteTarget { DulcetFavouriteMenuItem(target: target, published: item.isFavourite, short: true) }
+            DulcetShareCollectionMenuItem(item: item, complete: complete, count: count, short: true)
+        }
+        if offersPlayActions {
+            Section {
+                Button(DulcetStrings.play, systemImage: "play") { store.resolveAndPlay(item, shuffle: false, songs: songs) }
+                Button(DulcetStrings.shuffle, systemImage: "shuffle") { store.resolveAndPlay(item, shuffle: true, songs: songs) }
+                if store.queueEditingEnabled {
+                    Button(DulcetStrings.playNext, systemImage: "text.line.first.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: true, songs: songs) }
+                    Button(DulcetStrings.addToQueue, systemImage: "text.line.last.and.arrowtriangle.forward") { store.resolveAndQueue(item, next: false, songs: songs) }
+                }
+            }
+        }
+        if let artistID = item.artistID {
+            Section {
+                Button { store.showReaderPage(.artist(artistID)) } label: {
+                    DulcetPlaceLabel(title: DulcetStrings.goToArtist, name: item.artistName, symbol: "music.mic")
+                }
+            }
+        }
+        Section {
+            DulcetPlaylistItemMenuItems(item: item, offersChanges: offersPlaylistChanges)
+            if let target = item.favouriteTarget { DulcetMyLibraryButton(target: target, menu: true) }
+            DulcetLibraryPinControl(item: item, menu: true)
+            // Part of it is here: the icon offers the rest.
+            if albumOffersRemoveDownload, albumHasWaitingForWiFi || albumOffersDownload { removeDownload(DulcetStrings.removeDownload) }
+        }
+    }
+
+    private func removeDownload(_ title: String) -> some View {
+        Button(title, systemImage: "minus.circle", role: .destructive) { store.resolveAndRemoveDownload(item, knownTracks: albumTracks) }
+            .accessibilityLabel(DulcetStrings.removeDownload)
+            .accessibilityIdentifier("dulcet.album.remove-download")
+    }
+#endif
 
     /// Grouped as Music's album menu is, a divider between each: play, queue, keep and mark
     /// (pin, library, favorite, download), then go elsewhere (artist, playlists).
@@ -2223,6 +2330,7 @@ struct DulcetReaderItemMenuItems: View {
             DulcetPlaylistDownloadMenuItem(item: item)
         }
         Section {
+            share
             if item.kind == .album, let artistID = item.artistID {
                 Button(DulcetStrings.goToArtist, systemImage: "music.mic") {
                     store.showReaderPage(.artist(artistID))
@@ -2513,18 +2621,26 @@ struct DulcetLargePageTitle: ViewModifier {
 
 #if os(iOS)
     /// An iPad's bar shows an opened page's name small and centred whatever is asked of it, so the
-    /// page draws the name itself (``DulcetLibraryLineRow``).
-    static var standsInPage: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    /// page draws the name itself (``DulcetLibraryLineRow``). So does an iPhone's page whose name is too long for
+    /// the bar, which would cut it off: "Because You Play Cha…".
+    @MainActor static func standsInPage(_ title: String) -> Bool {
+        guard UIDevice.current.userInterfaceIdiom != .pad else { return true }
+        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .largeTitle).pointSize, weight: .bold)
+        return (title as NSString).size(withAttributes: [.font: font]).width > UIScreen.main.bounds.width - 2 * DulcetSpacing.md
+    }
 #endif
 
     @ViewBuilder func body(content: Content) -> some View {
 #if os(iOS)
         if page == nil {
             content.dulcetNavigationTitle(title)
-        } else if !Self.standsInPage {
+        } else if !Self.standsInPage(title) {
             content.dulcetNavigationTitle(title).toolbarTitleDisplayMode(.large)
         } else if isNamedInside {
             content
+        } else if UIDevice.current.userInterfaceIdiom == .phone {
+            // An iPhone's bar shows a name it was asked to remove until the page is first scrolled.
+            content.dulcetDetailNavigationTitle(title, visible: scrolledAway)
         } else if #available(iOS 18.0, *) {
             // Hidden, not empty: the back button and VoiceOver still read the name.
             content.dulcetNavigationTitle(title)
@@ -3599,11 +3715,12 @@ struct DulcetReaderTrackListPage: View {
     private func moreMenu(_ item: DulcetReaderItem, _ window: DulcetLibraryWindow?) -> some View {
         DulcetPageMoreMenu(identifier: "dulcet.\(kind.rawValue).more") {
             DulcetReaderItemMenuItems(
-                item: item,
+                item: item, complete: complete, count: showCompleteAlbum == nil ? window?.total : nil,
                 albumTracks: kind == .album ? window?.items.compactMap(\.downloadableTrack) : nil,
                 songs: showCompleteAlbum == nil ? nil : query
             )
         }
+        .dulcetSongShareHost()
     }
 #endif
 
@@ -3655,9 +3772,9 @@ struct DulcetReaderTrackListPage: View {
     private func listActions(_ window: DulcetLibraryWindow) -> some View {
         let playable = window.playableTracks
         return DulcetListPlayActions(identifier: "dulcet.genre", shuffleName: "shuffle", isEnabled: !playable.isEmpty) {
-            store.playReaderTracks(playable, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
+            store.playSongs(of: query, shown: window, sourceName: title(window))
         } shuffle: {
-            store.playReaderTracks(playable, shuffle: true, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
+            store.shuffleSongs(of: query, shown: window, sourceName: title(window))
         }
     }
 
@@ -3774,6 +3891,7 @@ struct DulcetReaderTrackListPage: View {
             showCompleteAlbum != nil ? (row.item.trackNumber ?? row.index + 1) : window.leadingOffset + row.index + 1
         }
         let play = { (track: DulcetTrack) in
+            if kind == .genre { return store.playSong(track, in: window, of: query, sourceName: title(window)) }
             store.playReaderTracks(playable, startingAt: track, sourceKind: sourceKind, sourceID: id, sourceName: title(window))
         }
 #if os(macOS)

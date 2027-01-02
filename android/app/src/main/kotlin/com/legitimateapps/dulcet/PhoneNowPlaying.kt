@@ -116,6 +116,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.semantics.onClick
+import kotlinx.coroutines.delay
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -833,7 +839,7 @@ private fun Scrubber(state: AndroidPlaybackState, playback: AndroidPlaybackContr
         Text(formatDuration(shown), style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).testTag("player.position"))
-        state.queue.getOrNull(state.currentIndex ?: -1)?.track?.service?.let { ServiceMark(it) }
+        state.queue.getOrNull(state.currentIndex ?: -1)?.track?.let { track -> track.service?.let { ServiceMark(it, track.providerInstanceId) } }
         Text(duration?.let { "-" + formatDuration(it - shown) } ?: "", style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.End, modifier = Modifier.weight(1f))
@@ -900,6 +906,9 @@ private fun UpNextSheet(account: SearchAccount, state: AndroidPlaybackState, pla
     }
 }
 
+/** How long a touched Up Next row keeps its play button. */
+private const val QUEUE_MARK_MILLIS = 6_000L
+
 /** The live drag of an Up Next row: the entry dragged, how far, and the queue position it holds now. */
 private class UpNextDragState {
     var activeId by mutableStateOf<String?>(null)
@@ -916,7 +925,8 @@ private class UpNextDragState {
 
 /**
  * The queue: what played, the playing entry above the Up Next header, then Up Next itself. A tap
- * plays an entry. Each entry after the playing one reorders from its drag handle, and has a menu
+ * only marks an entry, and its play button plays it: a touch meant for scrolling or for the handle
+ * must not end the song. TalkBack's double tap and Play in the menu play at once. Each entry after the playing one reorders from its drag handle, and has a menu
  * that moves it up or down within Up Next or removes it — the same three are accessibility actions
  * on the row, since a menu behind a button is one more step for TalkBack. The playing entry and
  * those before it offer no edits: removing the playing one is refused by the queue (spec §14.1),
@@ -949,6 +959,8 @@ internal fun UpNextList(
     val moveDown = stringResource(SharedR.string.queue_move_down)
     val remove = stringResource(SharedR.string.queue_remove)
     val drag = remember { UpNextDragState() }
+    var marked by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(marked) { if (marked != null) { delay(QUEUE_MARK_MILLIS); marked = null } }
     drag.firstUpcoming = firstUpcoming
     drag.ids = state.queue.map { it.queueEntryId }
     val hasAutoplayRows = state.queue.any { it.isAutoplay }
@@ -968,7 +980,9 @@ internal fun UpNextList(
             }
             if (current) NowPlayingQueueRow(account, state, entry, position, request)
             else QueueEntryRow(account, entry, position, past, upcoming, canMoveUp, canMoveDown, drag, actions,
-                moveUp, moveDown, remove, request) { answered(it) }
+                moveUp, moveDown, remove, request, marked = marked == entry.queueEntryId,
+                mark = { marked = entry.queueEntryId.takeIf { it != marked } },
+                play = { marked = null; actions.jumpTo(entry.queueEntryId) }) { answered(it) }
         }
         if (firstUpcoming >= state.queue.size) {
             item { UpNextHeader(state.station?.title, showClear = false) {} }
@@ -1082,9 +1096,16 @@ private fun QueueEntryRow(
     moveDown: String,
     remove: String,
     request: @Composable (AndroidTrack, String) -> Unit,
+    marked: Boolean,
+    mark: () -> Unit,
+    play: () -> Unit,
     answered: (Boolean) -> Unit,
 ) {
     val id = entry.queueEntryId
+    val playLabel = stringResource(R.string.action_play)
+    val container by animateColorAsState(
+        if (marked) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0f),
+        label = "up next mark")
     ListItem(
         headlineContent = {
             WrappedTitleText(entry.track.title.ifBlank { stringResource(R.string.now_playing_loading) }, maxLines = if (isLargeText()) 2 else 1)
@@ -1098,13 +1119,19 @@ private fun QueueEntryRow(
                     UpNextEntryMenu("player.upnext.$position", entry.track,
                         onMoveUp = if (canMoveUp) { { answered(actions.moveEntry(id, position - 1)) } } else null,
                         onMoveDown = if (canMoveDown) { { answered(actions.moveEntry(id, position + 1)) } } else null,
-                        onRemove = { answered(actions.removeEntry(id)) })
-                    QueueDragHandle(id, position, drag, actions)
+                        onRemove = { answered(actions.removeEntry(id)) }, onPlay = play)
+                }
+                AnimatedContent(marked, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "up next play") { shown ->
+                    if (shown) {
+                        IconButton(onClick = play, modifier = Modifier.testTag("player.upnext.$position.play")) {
+                            Icon(DulcetIcons.Play, playLabel, Modifier.size(DulcetSizes.icon), tint = MaterialTheme.colorScheme.primary)
+                        }
+                    } else if (upcoming) QueueDragHandle(id, position, drag, actions)
                 }
             }
         } },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier.centredSlots().clickable { actions.jumpTo(id) }
+        colors = ListItemDefaults.colors(containerColor = container),
+        modifier = Modifier.centredSlots().semantics { onClick(playLabel) { play(); true } }.clickable(onClick = mark)
             .onGloballyPositioned { if (it.size.height > 0) drag.rowHeightPx = it.size.height.toFloat() }
             .zIndex(if (drag.activeId == id) 1f else 0f)
             .graphicsLayer { translationY = if (drag.activeId == id) drag.offset else 0f }
@@ -1177,13 +1204,19 @@ internal fun upNextMenuContainer(scheme: ColorScheme): Color =
     if (scheme.surface.luminance() < 0.5f) scheme.surfaceContainerHigh else scheme.surfaceContainer
 
 @Composable
-private fun UpNextEntryMenu(tag: String, track: AndroidTrack, onMoveUp: (() -> Unit)?, onMoveDown: (() -> Unit)?, onRemove: () -> Unit) {
+private fun UpNextEntryMenu(tag: String, track: AndroidTrack, onMoveUp: (() -> Unit)?, onMoveDown: (() -> Unit)?, onRemove: () -> Unit, onPlay: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }, modifier = Modifier.testTag("$tag.menu")) {
             Icon(DulcetIcons.MoreVert, stringResource(SharedR.string.queue_entry_options))
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = upNextMenuContainer(MaterialTheme.colorScheme)) {
+            PhoneMenuItem(
+                text = { Text(stringResource(R.string.action_play)) },
+                leadingIcon = { Icon(DulcetIcons.Play, null) },
+                onClick = { open = false; onPlay() },
+                modifier = Modifier.testTag("$tag.menu.play"),
+            )
             ShareSongItem("$tag.menu", track.songToShare(), track.artworkKey) { open = false }
             if (onMoveUp != null) PhoneMenuItem(
                 text = { Text(stringResource(SharedR.string.queue_move_up)) },

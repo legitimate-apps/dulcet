@@ -10,6 +10,13 @@ import Foundation
 /// A link comes from outside. Reading one never plays, adds or contacts anything, and its texts are cut to
 /// length and freed of characters that could make them read as something else.
 public struct DulcetSongLink: Equatable, Hashable, Sendable {
+    public enum Kind: String, Sendable { case song, album, playlist }
+    public let kind: Kind
+    public let collectionID: String?
+    public let year: Int?
+    public let songCount: Int?
+    public let owner: String?
+    public let releaseGroupID: String?
     public let title: String
     public let artists: [String]
     public let album: String?
@@ -31,10 +38,31 @@ public struct DulcetSongLink: Equatable, Hashable, Sendable {
     static let longestLink = 8_000
 
     public init?(title: String, artists: [String], album: String? = nil, seconds: Int? = nil,
-                 songID: String? = nil, recordingID: String? = nil) {
+                 songID: String? = nil, recordingID: String? = nil, kind: Kind = .song,
+                 collectionID: String? = nil, year: Int? = nil, songCount: Int? = nil,
+                 owner: String? = nil, releaseGroupID: String? = nil) {
+        self.kind = kind
+        if kind == .song {
+            self.collectionID = nil
+        } else {
+            guard let collectionID, !collectionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  collectionID.count <= Self.longestText, collectionID.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+            self.collectionID = collectionID
+        }
+        self.year = kind == .album ? year.flatMap { (1...9999).contains($0) ? $0 : nil } : nil
+        self.songCount = kind == .song ? nil : songCount.flatMap { (0...Int(Int32.max)).contains($0) ? $0 : nil }
+        self.owner = kind == .playlist ? owner.flatMap(Self.shown) : nil
+        self.releaseGroupID = kind == .album ? releaseGroupID.flatMap(UUID.init(uuidString:))?.uuidString.lowercased() : nil
         guard let title = Self.shown(title) else { return nil }
         self.title = title
-        self.artists = Array(artists.compactMap(Self.shown).prefix(Self.mostArtists))
+        self.artists = kind == .playlist ? [] : Array(artists.compactMap(Self.shown).prefix(Self.mostArtists))
+        guard kind == .song else {
+            self.album = nil
+            self.seconds = nil
+            self.songID = nil
+            self.recordingID = nil
+            return
+        }
         self.album = album.flatMap(Self.shown)
         self.seconds = seconds.flatMap { (1...86_400).contains($0) ? $0 : nil }
         // An id cut short would be another id.
@@ -59,7 +87,15 @@ public struct DulcetSongLink: Equatable, Hashable, Sendable {
             guard parts.count == 2, let value = String(parts[1]).removingPercentEncoding else { continue }
             values[String(parts[0]), default: []].append(value)
         }
-        guard values["v"]?.first == "1", let title = values["t"]?.first else { return nil }
+        guard let title = values["t"]?.first else { return nil }
+        if values["v"]?.first == "2" {
+            guard let kind = values["k"]?.first.flatMap(Kind.init(rawValue:)), kind != .song else { return nil }
+            self.init(title: title, artists: values["a"] ?? [], kind: kind, collectionID: values["i"]?.first,
+                      year: values["y"]?.first.flatMap { Int($0) }, songCount: values["n"]?.first.flatMap { Int($0) },
+                      owner: values["o"]?.first, releaseGroupID: values["m"]?.first)
+            return
+        }
+        guard values["v"]?.first == "1" else { return nil }
         self.init(title: title, artists: values["a"] ?? [], album: values["l"]?.first,
                   seconds: values["d"]?.first.flatMap { Int($0) }, songID: values["i"]?.first,
                   recordingID: values["m"]?.first)
@@ -75,7 +111,14 @@ public struct DulcetSongLink: Equatable, Hashable, Sendable {
 
     /// The development app says so in its links, so that the web page's button opens that one. Reading a link ignores it.
     func url(fromDevelopmentApp: Bool) -> URL {
-        var values = [("v", "1"), ("t", title)] + artists.map { ("a", $0) }
+        var values = kind == .song ? [("v", "1")] : [("v", "2"), ("k", kind.rawValue)]
+        values.append(("t", title))
+        values += artists.map { ("a", $0) }
+        if let owner { values.append(("o", owner)) }
+        if let year { values.append(("y", String(year))) }
+        if let songCount { values.append(("n", String(songCount))) }
+        if let collectionID { values.append(("i", collectionID)) }
+        if let releaseGroupID { values.append(("m", releaseGroupID)) }
         if let album { values.append(("l", album)) }
         if let seconds { values.append(("d", String(seconds))) }
         if let songID { values.append(("i", songID)) }

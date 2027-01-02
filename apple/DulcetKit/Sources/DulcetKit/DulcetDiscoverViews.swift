@@ -222,8 +222,13 @@ struct DulcetDiscoverDetailView: View {
 
     /// How many of the album's songs play, here or from a streaming service; nil while none comes from a service.
     private var songsPlaying: Int? {
-        guard let service, let songs = detail.album?.tracks.items, songs.contains(where: { service.track($0) != nil }) else { return nil }
-        return songs.count { model.references(for: $0).first != nil || service.track($0) != nil }
+        guard let songs = detail.album?.tracks.items else { return nil }
+        let count = streamedTracks(songs).compactMap { $0 }.count
+        return count == 0 ? nil : count + songs.count { !model.references(for: $0).isEmpty }
+    }
+
+    private func streamedTracks(_ songs: [DulcetDiscoverItem]) -> [DulcetTrack?] {
+        albumRecordings(songs.map { model.references(for: $0).isEmpty ? service?.track($0) : nil })
     }
 
     /// Asked for once, when the page has its songs, some of them aren't here and a service is connected.
@@ -258,7 +263,7 @@ struct DulcetDiscoverDetailView: View {
                 let ref = model.references(for: song).first
                 return DulcetOutsideSong(item: song, ref: ref, track: ref.flatMap { own[$0.id] })
             },
-            from: song.flatMap { song in songs.firstIndex { $0.id == song.id } } ?? 0, on: (item, songCount), shuffle: shuffle,
+            from: song.flatMap { song in songs.firstIndex(of: song) } ?? 0, on: (item, songCount), shuffle: shuffle,
             sourceKind: ref == nil ? .library : .album, sourceID: ref.map { .init(providerInstanceID: $0.providerInstanceId, rawID: $0.id) },
             name: item.title, otherwise: lacks)
     }
@@ -410,9 +415,10 @@ struct DulcetDiscoverDetailView: View {
     /// Numbered like an album in the library. A song the server has plays; the others are grey, as nothing happens on a tap.
     private func songs(_ album: DulcetDiscoverAlbum) -> some View {
         let songs = album.tracks.items
+        let recordings = streamedTracks(songs)
         let discs = Set(songs.map { $0.disc ?? 1 }).count > 1
         return LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+            ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
                 let startsDisc = index == 0 || songs[index - 1].disc != song.disc
                 if discs, startsDisc {
                     Text(DulcetStrings.discTitle(song.disc ?? 1))
@@ -421,10 +427,10 @@ struct DulcetDiscoverDetailView: View {
                         .accessibilityAddTraits(.isHeader)
                 }
                 let held = model.references(for: song).first
-                let streamed = held == nil ? service?.track(song) : nil
+                let streamed = recordings[index]
                 let row = DulcetDiscoverSongRow(number: song.position ?? index + 1, title: song.title,
                     artist: song.artist == album.item.artist ? nil : song.artist, isMissing: held == nil && streamed == nil,
-                    isPlaying: held == nil && presentationStore?.isPlayingOutside(song) == true, isLooking: service?.looking == song.id)
+                    isPlaying: streamed != nil && presentationStore?.isPlayingOutside(song) == true, isLooking: service?.looking == song.id)
                     .accessibilityElement(children: .ignore)
                     .accessibilityIdentifier("discover.item.\(song.id)")
                     .accessibilityLabel(DulcetStrings.readerRowAccessibility(song.title, DulcetDiscoverItemPresentation(item: song).availabilityText))
@@ -433,7 +439,7 @@ struct DulcetDiscoverDetailView: View {
                         DulcetDiscoverHeldSong(ref: held, own: library?.items.first { $0.id.rawID == held.id }, isRead: library != nil,
                                                number: song.position ?? index + 1, albumArtist: album.item.artist, plain: row) { if lacking.isEmpty { play(held) } else { playAll(from: song) } }
                     } else {
-                        missing(song, on: album.item, row: row)
+                        missing(song, on: album.item, track: streamed, row: row)
                     }
                 }
                 .dulcetSongRowSeparator(above: !startsDisc, songRowShowingIndex: true, artwork: false)
@@ -453,7 +459,7 @@ struct DulcetDiscoverDetailView: View {
     /// A song the server doesn't have. It can be asked for by itself, unless the whole album already was, and with a
     /// streaming service it plays.
     @ViewBuilder
-    private func missing(_ song: DulcetDiscoverItem, on album: DulcetDiscoverItem, row: some View) -> some View {
+    private func missing(_ song: DulcetDiscoverItem, on album: DulcetDiscoverItem, track: DulcetTrack?, row: some View) -> some View {
         // Where the text is largest, the buttons of the rows around it stand at the top.
         let edge: VerticalAlignment = dynamicTypeSize.isAccessibilitySize ? .top : .center
         let isAsked = model.isWaiting(for: song) || model.row(for: song)?.wish?.state == "unavailable"
@@ -468,7 +474,7 @@ struct DulcetDiscoverDetailView: View {
             }
         }
         .contextMenu {
-            if let presentationStore, let track = service?.track(song) {
+            if let presentationStore, let track {
                 DulcetQueueInsertionMenuItems(addition: .track(track, in: presentationStore), unavailableOffline: false)
             }
         }

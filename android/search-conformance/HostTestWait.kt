@@ -1,9 +1,14 @@
 package com.legitimateapps.dulcet.search.conformance
 
 import android.os.Looper
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
 import com.legitimateapps.dulcet.core.AndroidLibraryReader
+import com.legitimateapps.dulcet.core.AndroidPlaybackController
 import com.legitimateapps.dulcet.playback.PlaybackService
+import kotlinx.coroutines.launch
 import java.lang.management.ManagementFactory
 import java.time.Duration
 import org.robolectric.Shadows.shadowOf
@@ -57,6 +62,12 @@ fun waitOnMain(
     }
 }
 
+/** The saved account opens off the main thread, including after activity recreation. */
+fun ComposeTestRule.awaitEntry(tag: String): SemanticsNodeInteraction {
+    waitOnMain(tag, compose = this) { onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+    return onNodeWithTag(tag)
+}
+
 /** Keeps the main looper and Compose running for [durationMillis] of real time for quiet-window checks. */
 fun settleOnMain(
     durationMillis: Long,
@@ -87,9 +98,36 @@ fun PlaybackService.deliverStarts() {
 // Android numbers the starts of a service.
 private var startId = 0
 
+/** Finishes queued playback storage writes before a test deletes its database. */
+fun drainPlaybackStorage(timeoutMillis: Long = 10_000) {
+    val done = kotlinx.coroutines.CompletableDeferred<Boolean>()
+    val waiter = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+        try { done.complete(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.drain()) }
+        catch (failure: Throwable) { done.completeExceptionally(failure) }
+    }
+    try {
+        waitOnMain("playback storage to drain", timeoutMillis = timeoutMillis, pollMillis = 5) { done.isCompleted }
+    } finally {
+        waiter.cancel()
+    }
+}
+
 /** Closes the process library reader and waits in real time while pumping the main looper. */
 fun closeLibraryReader(timeoutMillis: Long = 60_000) {
     var closed = false
     AndroidLibraryReader.closeCurrent { closed = true }
     waitOnMain("library reader to close", timeoutMillis = timeoutMillis, pollMillis = 5) { closed }
+    drainPlaybackStorage()
+}
+
+/** Observe the local bind without starting another account read on its behalf. */
+fun PlaybackService.awaitController(): AndroidPlaybackController {
+    waitOnMain("the bound controller") { playback != null }
+    return checkNotNull(playback)
+}
+
+fun PlaybackService.ensurePlayback(): AndroidPlaybackController? {
+    val loading = preparePlayback()
+    waitOnMain("the saved playback account") { loading.isCompleted }
+    return kotlinx.coroutines.runBlocking { loading.await() }
 }

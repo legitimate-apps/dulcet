@@ -15,24 +15,45 @@ enum DulcetStrings {
     static let serviceHintConnectShort = text("streaming.hint.connectShort", "Connect")
     static func serviceHintWith(_ services: String) -> String { formatted("streaming.hint.with", "with %@", services) }
     /// The first services by name, and whether there are more; nil without any.
-    static func serviceNames(_ services: [String], most: Int) -> String? {
-        let names = services.prefix(most).map(DulcetStreamedSong.name(of:))
+    static func serviceNames(_ services: [String], most: Int, kinds: [String: DulcetStreamingKind] = [:]) -> String? {
+        let names = services.prefix(most).map { kinds[$0]?.name ?? DulcetStreamedSong.name(of: $0) }
         guard !names.isEmpty else { return nil }
         return services.count > most ? formatted("streaming.hint.more", "%@ and more", names.joined(separator: ", ")) : names.formatted(.list(type: .and))
+    }
+    static let streamingEnded = text("streaming.ended", "Sign-in ended before you could connect.")
+    static let streamingNeedsApp = text("streaming.needsApp", "Needs Dulcet on your phone")
+    static let streamingUsePhone = text("streaming.usePhone", "Use Dulcet on your phone")
+    static let streamingHomeOnly = text("streaming.homeOnly", "Your phone needs to be on the same Wi-Fi.")
+    static let streamingScan = text("streaming.scan", "Scan with your phone’s camera")
+    static func streamingFor(_ service: String, _ person: String) -> String {
+        formatted("streaming.for", "Connecting %@ for %@", service, person)
     }
     static let streamingWithPhone = text("streaming.withPhone", "Connect with your phone")
     static let streamingOnPhone = text("streaming.onPhone", "or in Dulcet on your phone: Account › Streaming Services")
     static let streamingSquare = text("streaming.square", "Square code that opens Streaming Services in Dulcet on your phone")
     static let serviceHintStations = text("streaming.hint.stations", "Hear new songs on your stations")
     static let streamingServices = text("settings.streaming", "Streaming Services")
+    static let streamingNotWorking = text("streaming.notWorking", "Not working")
+    static func streamingSharedBy(_ name: String) -> String { formatted("streaming.sharedBy", "Shared by %@", name) }
+    static let streamingShared = text("streaming.shared", "Shared on this server")
+    static let streamingOwnAccount = text("streaming.ownAccount", "Use your own account")
+    static let streamingAskSharer = text("streaming.askSharer", "Ask the person who runs your server to sign in again.")
     static let streamingNotConnected = text("streaming.notConnected", "Not Connected")
     static let streamingDisconnect = text("streaming.disconnect", "Disconnect")
     static func streamingDisconnectAsk(_ service: String) -> String { formatted("streaming.disconnect.ask", "Disconnect %@?", service) }
     static let streamingSignInAgain = text("streaming.signInAgain", "Sign In Again")
+    static let streamingMoreOptions = text("streaming.moreOptions", "More Options")
     static let streamingMore = text("streaming.more", "More")
     static let streamingUntested = text("streaming.untested", "Untested")
     static let streamingHelp = text("streaming.help", "Help")
     static let streamingContinue = text("streaming.continue", "Continue")
+    static func streamingConfirmAccount(_ name: String) -> String {
+        formatted("streaming.confirmAccount", "Signed in as %@ on this phone. Is that the account on the TV?", name)
+    }
+    static func streamingOtherPerson(_ name: String?) -> String { formatted("streaming.otherPerson", "This TV is signed in as %@", name ?? "") }
+    static func streamingOtherPersonHelp(_ name: String?) -> String {
+        formatted("streaming.otherPerson.help", "Sign in as %@ on this phone, or connect on the TV.", name ?? "")
+    }
     static func streamingConnect(_ service: String) -> String { formatted("streaming.connect", "Connect %@", service) }
     static let serverSettings = text("settings.server", "Server")
     static let serverRequests = text("server.requests", "Requests")
@@ -301,17 +322,17 @@ enum DulcetStrings {
     #if os(macOS)
     static let downloadStoppedNotice = text(
         "download.stopped.retryLimit.mac",
-        "Download stopped after repeated failures. Click the song to try again."
+        "Download stopped after repeated failures. To try again, choose Retry Download in the song's menu."
     )
     #elseif os(tvOS)
     static let downloadStoppedNotice = text(
         "download.stopped.retryLimit.tv",
-        "Download stopped after repeated failures. Select the song to try again."
+        "Download stopped after repeated failures. To try again, choose Retry Download in the song's menu."
     )
     #else
     static let downloadStoppedNotice = text(
         "download.stopped.retryLimit",
-        "Download stopped after repeated failures. Tap the song to try again."
+        "Download stopped after repeated failures. To try again, choose Retry Download in the song's menu."
     )
     #endif
     static let playbackRetryStoppedShort = text(
@@ -523,6 +544,10 @@ enum DulcetStrings {
     static let playNext = text("action.playNext", "Play Next")
     static let addToQueue = text("action.addToQueue", "Add to Queue")
     static let goToLibrary = text("action.goToLibrary", "Go to Library")
+    static let albumLinkMissing = text("album.link.missing", "This album isn’t in your music")
+    static let playlistLinkMissing = text("playlist.link.missing", "This playlist isn’t available")
+    static let shareAlbum = text("action.shareAlbum", "Share Album")
+    static let sharePlaylist = text("action.sharePlaylist", "Share Playlist")
     static let shareSong = text("action.shareSong", "Share Song")
     /// A sent song as its link's preview names it.
     static func songShareTitle(_ title: String, artists: [String]) -> String {

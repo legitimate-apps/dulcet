@@ -9,23 +9,27 @@ import android.graphics.BitmapFactory
 import kotlinx.coroutines.*
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicLong
 
 /** Only display metadata, shared inside this application's sandbox. */
 internal object PlaybackWidgetState {
     private const val PREFS = "dulcet.widget"
     private const val ART_FILE = "dulcet-widget-art.jpg"
-    private val artworkGeneration = AtomicLong(0)
-    @Volatile private var lastArtHash: Int? = null
-    internal var artworkDispatcher: CoroutineDispatcher = Dispatchers.IO
-    private val scope = CoroutineScope(SupervisorJob())
+    private var lastArtHash: Int? = null
+    private val dispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+
+    suspend fun drain() = withContext(dispatcher) { Unit }
 
     fun publish(context: Context, title: String, subtitle: String, playing: Boolean, hasSession: Boolean = false, needsReconnect: Boolean = false) {
         val app = context.applicationContext
+        scope.launch { publishOffMain(app, title, subtitle, playing, hasSession, needsReconnect) }
+    }
+
+    private fun publishOffMain(app: Context, title: String, subtitle: String, playing: Boolean, hasSession: Boolean, needsReconnect: Boolean) {
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("title", title.ifBlank { "Dulcet" }).putString("subtitle", subtitle)
             .putBoolean("playing", playing).putBoolean("hasSession", hasSession).putBoolean("needsReconnect", needsReconnect).apply()
-        if (!hasSession) { artworkGeneration.incrementAndGet(); lastArtHash = null; File(app.filesDir, ART_FILE).delete() }
+        if (!hasSession) { lastArtHash = null; File(app.filesDir, ART_FILE).delete() }
         update(app)
     }
 
@@ -33,30 +37,30 @@ internal object PlaybackWidgetState {
 
     fun markStopped(context: Context) {
         val app = context.applicationContext
-        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("hasSession", false)) return
-        prefs.edit().putBoolean("playing", false).apply()
-        update(app)
+        scope.launch {
+            val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("hasSession", false)) return@launch
+            prefs.edit().putBoolean("playing", false).apply()
+            update(app)
+        }
     }
 
     /** Metadata already validated by the media session; encode a small private widget cover off main. */
     fun artwork(context: Context, bytes: ByteArray?) {
         val app = context.applicationContext
-        val hash = bytes?.contentHashCode()
-        if (bytes != null && hash == lastArtHash && File(app.filesDir, ART_FILE).isFile) return
-        val gen = artworkGeneration.incrementAndGet()
         val payload = bytes?.copyOf()
-        scope.launch(artworkDispatcher) { writeArtworkOffMain(app, payload, hash, gen) }
+        scope.launch { writeArtworkOffMain(app, payload) }
     }
 
-    private fun writeArtworkOffMain(context: Context, bytes: ByteArray?, hash: Int?, gen: Long) {
+    private fun writeArtworkOffMain(context: Context, bytes: ByteArray?) {
         val file = File(context.filesDir, ART_FILE)
+        val hash = bytes?.contentHashCode()
+        if (bytes != null && hash == lastArtHash && file.isFile) return
         val tmp = File(context.filesDir, "$ART_FILE.tmp")
         fun clearArt() {
             tmp.delete()
-            if (artworkGeneration.get() == gen) { lastArtHash = null; file.delete(); update(context) }
+            lastArtHash = null; file.delete(); update(context)
         }
-        if (artworkGeneration.get() != gen) return
         val bitmap = bytes?.let {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(it, 0, it.size, bounds)
@@ -70,9 +74,9 @@ internal object PlaybackWidgetState {
         val small = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true) else bitmap
         val ok = try {
             tmp.outputStream().use { small.compress(Bitmap.CompressFormat.JPEG, 80, it) }
-            artworkGeneration.get() == gen && tmp.renameTo(file)
+            tmp.renameTo(file)
         } catch (_: IOException) { false } finally { if (small !== bitmap) small.recycle(); bitmap.recycle() }
-        if (ok) { lastArtHash = hash; if (artworkGeneration.get() == gen) update(context) } else clearArt()
+        if (ok) { lastArtHash = hash; update(context) } else clearArt()
     }
 
     private fun update(context: Context) {

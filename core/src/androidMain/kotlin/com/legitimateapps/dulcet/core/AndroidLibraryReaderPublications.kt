@@ -236,6 +236,8 @@ public sealed interface AndroidLibraryItem {
         /** May put it in the Server Library, or take it out if it is there. */
         val mayPublish: Boolean = false,
         val mayDelete: Boolean = false,
+        /** Includes the maker. */
+        val people: Int = 0,
     ) : AndroidLibraryItem
 
     public data class Genre(override val rawId: String) : AndroidLibraryItem
@@ -277,6 +279,7 @@ public data class AndroidLibraryPublication(
     val songsOrder: AndroidSongsOrder? = null,
     /** Lists of the person's playlists only: their folders, null where the server keeps none (§29.9). */
     val playlistFolders: PlaylistFolderTree? = null,
+    val atEnd: Boolean = false,
 )
 
 /**
@@ -491,6 +494,7 @@ internal fun LibraryPublication.toAndroid(sequence: Int): AndroidLibraryPublicat
     coverage = coverage?.toAndroid(),
     total = total,
     leadingOffset = leadingOffset,
+    atEnd = atEnd,
     header = header?.toAndroid(),
     items = items.androidRows(),
     itemsState = when (itemsState) {
@@ -575,7 +579,7 @@ internal fun LibraryItem.toAndroid(): AndroidLibraryItem = when (this) {
         rawId, name, songCount, durationMilliseconds, owner, artworkKey,
         comment = comment, isPublic = isPublic, editable = editable, pendingChanges = pendingChanges, local = local, smart = smart,
         ownerName = ownerName, own = own, inMyLibrary = inMyLibrary, inServerLibrary = inServerLibrary, keepable = keepable,
-        mayRename = mayRename, mayPublish = mayPublish, mayDelete = mayDelete,
+        mayRename = mayRename, mayPublish = mayPublish, mayDelete = mayDelete, people = people ?: 0,
     )
     is LibraryItem.Genre -> AndroidLibraryItem.Genre(rawId)
 }

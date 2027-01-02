@@ -85,7 +85,7 @@ public class ServiceHint internal constructor(private val services: StreamingSer
         }
     }
 
-    private fun wanted() = services.state.value.let { it.available.isNotEmpty() && it.connections.isEmpty() }
+    private fun wanted() = services.state.value.let { it.isOffered && !it.canPlay }
 
     private fun show() {
         if (!brings || !inFront || !wanted() || !due()) return

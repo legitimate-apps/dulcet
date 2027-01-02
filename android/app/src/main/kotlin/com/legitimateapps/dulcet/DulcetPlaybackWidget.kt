@@ -11,7 +11,7 @@ import android.os.Looper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.DpSize
@@ -93,8 +93,10 @@ class DulcetPlaybackWidget : GlanceAppWidgetReceiver() {
             runCatching {
                 val controller = future.get()
                 if (play) controller.play()
-                else if (controller.playWhenReady) controller.pause()
-                else PlaybackService.showWidgetPaused(appContext)
+                else {
+                    controller.pause()
+                    PlaybackService.showWidgetPaused(appContext)
+                }
             }
             // Media3 takes foreground ownership asynchronously as playback starts.
             main.postDelayed({ finish() }, 2000)
@@ -146,9 +148,14 @@ internal class DulcetGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val appContext = context.applicationContext
+        suspend fun read() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            DulcetWidgetSnapshot.read(appContext)
+        }
+        val first = revision.value
+        val initial = read()
         provideContent {
             val current by revision.collectAsState()
-            val snapshot = remember(current) { DulcetWidgetSnapshot.read(appContext) }
+            val snapshot by produceState(initial, current) { if (current != first) value = read() }
             val open = appContext.let {
                 actionStartActivity(if (snapshot.hasSession) PlaybackIntents.showNowPlaying(it)
                     else it.packageManager.getLaunchIntentForPackage(it.packageName) ?: Intent(it, MainActivity::class.java))

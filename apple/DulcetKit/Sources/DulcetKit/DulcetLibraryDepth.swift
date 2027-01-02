@@ -315,12 +315,13 @@ struct DulcetLibrarySongsPage: View {
 #endif
 
     private func list(_ model: DulcetLibraryWindowModel) -> some View {
-            let showsIndex = !downloaded && DulcetCatalogIndex.isAvailable(for: .songs, songsSort: songsSort(model))
+            let sort = songsSort(model)
+            let showsIndex = !downloaded && DulcetCatalogIndex.isAvailable(for: .songs, songsSort: sort)
             return DulcetReaderListPage(
                 title: title,
                 freshness: model.window?.freshness,
                 windowModel: model,
-                order: "\(songsSort(model)) \(store.librarySession?.libraryDepth.filters["songs"] ?? "all")",
+                order: "\(sort) \(store.librarySession?.libraryDepth.filters["songs"] ?? "all")",
                 catalogIndexModel: showsIndex ? model : nil,
                 tvControls: tvControls(model)
             ) { _ in
@@ -367,8 +368,9 @@ struct DulcetLibrarySongsPage: View {
     @ViewBuilder
     private func songRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
 #if os(iOS)
-        let lettered = !downloaded && DulcetCatalogIndex.isAvailable(for: .songs, songsSort: songsSort(model))
-        ForEach(DulcetLetteredRow.rows(window.items, lettered: lettered)) { row in
+        let sort = songsSort(model)
+        let lettered = !downloaded && DulcetCatalogIndex.isAvailable(for: .songs, songsSort: sort)
+        ForEach(DulcetLetteredRow.rows(window.items, lettered: lettered, byArtist: sort.lowercased() == "artist")) { row in
             switch row {
             case let .heading(letter, over: item):
                 DulcetLetterHeading(letter: letter).id(DulcetLetteredRow.HeadingID(item: item))

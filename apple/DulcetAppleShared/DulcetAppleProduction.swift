@@ -1085,7 +1085,8 @@ final class DulcetCoreAccountConnector: DulcetAccountConnecting {
                     normalizedServerURL: account.normalizedBaseUrl,
                     canonicalUsername: account.canonicalUsername,
                     serverIdentity: account.serverIdentity,
-                    canDownload: account.downloadRole?.boolValue
+                    canDownload: account.downloadRole?.boolValue,
+                    passwordPrefix: account.passwordPrefix
                 )))
                 return
             }
@@ -1456,6 +1457,7 @@ final class DulcetCoreLibraryReader: DulcetLibraryReading {
             coverage: publication.coverage,
             total: publication.total?.intValue,
             leadingOffset: Int(publication.leadingOffset),
+            atEnd: publication.atEnd,
             header: publication.header.flatMap(copy(_:)),
             items: items ?? publication.items.compactMap(copy(_:)),
             itemsState: publication.itemsState,

@@ -24,20 +24,26 @@ public suspend fun releasePlaybackForSignOut(context: Context): Boolean {
     // Counted before the bind, so a service this bind creates builds no controller (see onBind).
     PlaybackService.releaseBindings.incrementAndGet()
     return try {
-        bindAndRelease(context)
+        withTimeoutOrNull(RELEASE_TIMEOUT) {
+            val service = bindAndRelease(context) ?: return@withTimeoutOrNull false
+            service.awaitReleased()
+            if (!com.legitimateapps.dulcet.core.AndroidPlaybackStorage.drain()) return@withTimeoutOrNull false
+            PlaybackWidgetState.drain()
+            true
+        } ?: false
     } finally {
         PlaybackService.releaseBindings.decrementAndGet()
     }
 }
 
-private suspend fun bindAndRelease(context: Context): Boolean = withTimeoutOrNull(RELEASE_TIMEOUT) {
+private suspend fun bindAndRelease(context: Context): PlaybackService? =
     suspendCancellableCoroutine { continuation ->
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                 val service = (binder as? PlaybackService.LocalBinder)?.service
                 service?.releasePlayback()
                 runCatching { context.unbindService(this) }
-                if (continuation.isActive) continuation.resume(service != null)
+                if (continuation.isActive) continuation.resume(service)
             }
             override fun onServiceDisconnected(name: ComponentName?) = Unit
         }
@@ -45,11 +51,10 @@ private suspend fun bindAndRelease(context: Context): Boolean = withTimeoutOrNul
             .setAction(PlaybackService.LOCAL_BIND), connection, Context.BIND_AUTO_CREATE)
         if (!bound) {
             runCatching { context.unbindService(connection) }
-            continuation.resume(false)
+            continuation.resume(null)
         } else {
             continuation.invokeOnCancellation { runCatching { context.unbindService(connection) } }
         }
     }
-} ?: false
 
 private val RELEASE_TIMEOUT = 10.seconds

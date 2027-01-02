@@ -260,9 +260,6 @@ internal fun AlbumsGrid(account: SearchAccount, session: LibrarySession, actions
                     )
                     if (current != null) {
                         LibraryListStatus(current, "library.albums", session::retry, filters, showFailure = !hasLibraryConnectionFailure(session))
-                        if (current.growsAtEnd()) TextButton(onClick = surface::loadMore, modifier = Modifier.padding(start = 4.dp).testTag("library.albums.loadMore")) {
-                            Text(stringResource(SharedR.string.library_load_more))
-                        }
                     }
                 }
             }
@@ -271,6 +268,14 @@ internal fun AlbumsGrid(account: SearchAccount, session: LibrarySession, actions
                 if (isLargeText() && item is AndroidLibraryItem.Album) {
                     RankedAlbumRow(account, item, null, Modifier.bleedKeyline().testTag(tag)) { actions.openAlbum(item.rawId) }
                 } else AlbumCard(account, item, Modifier.testTag(tag), library = libraryAction(myLibrary, item, tag)) { actions.openAlbum(item.rawId) }
+            }
+            // The next albums come by themselves near the end. This is for when they haven't.
+            if (items.isNotEmpty() && current?.growsAtEnd() == true) item(span = { GridItemSpan(maxLineSpan) }) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    TextButton(onClick = surface::loadMore, modifier = Modifier.testTag("library.albums.loadMore")) {
+                        Text(stringResource(SharedR.string.library_load_more))
+                    }
+                }
             }
         }
     }
@@ -709,7 +714,7 @@ internal fun AlbumScreen(
         openAlbum(rawId, downloadedOnly = onlyDownloaded)
     }
     val context = LocalContext.current
-    val requests = downloadRequests ?: remember(context) { AccountDownloadRequests.of(context) }
+    val requests = downloadRequests ?: AccountDownloadRequests.current()
     val downloads = rememberDownloadStatuses(requests)
     val publication by surface.state.collectAsState()
     val observation by session.observation.collectAsState()
@@ -767,6 +772,7 @@ internal fun AlbumScreen(
                             onClick = { open = false; actions.addToPlaylist(PlaylistAddition.Album(album.rawId, album.title,
                                 shown.items.filterIsInstance<AndroidLibraryItem.Track>().map { it.rawId })) }, modifier = Modifier.testTag("album.addToPlaylist"))
                     }
+                    ShareSongItem("album", album.collectionToShare(songCount), album.artworkKey) { open = false }
                     HorizontalDivider()
                     val albumTracks = shown.items.filterIsInstance<AndroidLibraryItem.Track>()
                     val state = AlbumDownloads.of(albumTracks, downloads)
@@ -1316,12 +1322,13 @@ internal fun AlbumCard(
         listOfNotNull(album.artistName.takeUnless { omitArtist }, displayReleaseYear(album.year, album.originalReleaseDate))
             .metadataLine().takeIf { it.isNotBlank() }
     }
+    val share = item.collectionToShare()
     AlbumCardVisual(
         title = title,
         subtitle = subtitle,
         modifier = modifier,
         artwork = { Artwork(account, artwork, title, null, Modifier.fillMaxWidth().aspectRatio(1f), artworkEntity) },
-        menuItems = if (library == null && favourite == null) null else ({ closeMenu: () -> Unit ->
+        menuItems = if (library == null && favourite == null && share == null) null else ({ closeMenu: () -> Unit ->
             favourite?.let {
                 PhoneMenuItem(
                     text = { Text(stringResource(if (it.favourite) R.string.library_favorite_remove else R.string.library_favorite_add)) },
@@ -1338,6 +1345,7 @@ internal fun AlbumCard(
                     modifier = Modifier.testTag(membership.tag + ".library"),
                 )
             }
+            ShareSongItem("library.card", share, artwork, closeMenu)
         }),
         moreTag = favourite?.let { it.tag + ".menu" },
         corner = library?.takeIf { it.onCover }?.let { { CoverMembershipButton(it) } },

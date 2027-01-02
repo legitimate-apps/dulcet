@@ -126,6 +126,21 @@ class MobileSearchFailureTest {
         presenter.close()
     }
 
+    /** What the core said about the empty field, or about fewer letters, is no answer to what stands there now. */
+    @Test fun theAnswerToFewerLettersSaysNothingAboutMore() {
+        val source = ScriptedSource()
+        val presenter = open(source)
+        type(presenter, source, "", AndroidLibrarySearchScope.DeviceWhileServerPending)
+        compose.runOnUiThread { presenter.updateQuery("echo") }
+        compose.waitForIdle()
+        compose.onNodeWithTag("search.empty").assertDoesNotExist()
+        compose.onNodeWithTag("search.loading").assertExists()
+
+        type(presenter, source, "e", AndroidLibrarySearchScope.DeviceOffline(AndroidLibrarySeenCounts(0, 0, 0)))
+        compose.onNodeWithTag("search.empty.offline").assertDoesNotExist()
+        presenter.close()
+    }
+
     /** A reader that failed (its setup, say) is a failure with a Try Again that reaches the reader. */
     @Test fun aReaderFailureWithNothingOnTheDeviceIsAFailureWithTryAgain() {
         val source = ScriptedSource()

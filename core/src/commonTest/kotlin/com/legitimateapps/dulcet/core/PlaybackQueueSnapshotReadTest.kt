@@ -243,6 +243,58 @@ class PlaybackQueueSnapshotReadTest {
         }
     }
 
+    @Test
+    fun delayedOwnerEditsReplayFromTheSameOrderAfterRollback() {
+        val driver = QueueReadCountingDriver(createTestDriver())
+        try {
+            val database = DulcetDatabaseStore.open(driver).database
+            val server = ServerId("a")
+            val writes = mutableListOf<() -> Unit>()
+            val store = PersistentQueueStore(database)
+            store.prepare(server) { writes.add(it) }
+            val disk = PersistentQueueStore(database)
+            var identity = 0
+            val controller = PlaybackQueueController(store, PersistentResumePositionStore(database),
+                PlaybackIdentitySource { prefix -> "$prefix:${identity++}" }, Random(7))
+            driver.queueReads = 0
+            val started = controller.replaceAndStart(request("a", listOf("a", "b", "c", "d"))).snapshot
+            controller.setShuffle(true)
+            controller.enqueue(insertion("a", listOf("x", "y"), QueueInsertionMode.PlayNext))
+            controller.next()
+            val inserted = store.load(server)
+            val throughSkip = writes.size
+            val ids = inserted.entries.map { it.queueEntryId }
+            controller.move(ids.last(), 2)
+            controller.moveAll(setOf(ids[2], ids[3]), beforeEntryId = null)
+            controller.removeAll(setOf(ids[0], ids[4]))
+            val edited = store.load(server)
+            val throughRemoval = writes.size
+            controller.setShuffle(false)
+            val restored = store.load(server)
+            assertEquals(0, driver.queueReads)
+            assertEquals("x", restored.entries[assertNotNull(restored.currentIndex)].providerItemId.rawId)
+            assertEquals(listOf("x", "y") + started.entries.drop(1).filterNot { it.queueEntryId == ids[4] }
+                .map { it.itemId.rawId }, restored.entries.map { it.providerItemId.rawId })
+
+            // Save through the skip. The next three edits must be retryable as one transaction.
+            writes.take(throughSkip).forEach { it() }
+            assertEquals(inserted, disk.loadActive())
+            val edits = writes.subList(throughSkip, throughRemoval)
+            database.transaction {
+                edits.forEach { it() }
+                assertEquals(edited, disk.loadActive())
+                rollback()
+            }
+            assertEquals(inserted, disk.loadActive())
+            database.transaction { edits.forEach { it() } }
+            assertEquals(edited, disk.loadActive())
+            writes.drop(throughRemoval).forEach { it() }
+            assertEquals(restored, disk.loadActive())
+        } finally {
+            driver.close()
+        }
+    }
+
     private class Fixture {
         val driver = QueueReadCountingDriver(createTestDriver())
         private val database = DulcetDatabaseStore.open(driver).database

@@ -157,7 +157,7 @@ internal class RadioSource(
         val station = { name: String -> RadioStation(name, name, "genre", StationSource.Genre.storageValue) }
         // The list at the foot holds genres a station can play for a while, as the server's does.
         return genres.take(SHELF).map { station(it.first) } to
-            genres.drop(SHELF).filter { it.second >= MORE_GENRE_SONGS }.map { station(it.first) }.sortedBy { it.title.lowercase() }
+            genres.drop(SHELF).filter { it.second >= MORE_GENRE_SONGS }.map { station(it.first) }
     }
 
     /** OpenSubsonic has no count by decade, so each is asked for as many songs as a station needs. */
@@ -221,8 +221,10 @@ internal class RadioSource(
         val artist = optional("getArtist", mapOf("id" to artistId))
             ?.let { parseLibraryEnvelope(it)?.payload?.get("artist") as? JsonObject }
         val name = artist?.text("name")
-        val top = name?.let { optional("getTopSongs", mapOf("artist" to it, "count" to "50")) }
-            ?.let { songObjects(it, "topSongs") }.orEmpty().tracks()
+        val byId = 1 in optional("getOpenSubsonicExtensions")?.let { parseOpenSubsonicExtensionVersions(it, TOP_SONGS_BY_ID) }.orEmpty()
+        val key = if (byId) "id" to artistId else name?.let { "artist" to it }
+        val top = key?.let { optional("getTopSongs", mapOf(it, "count" to "50")) }
+            ?.let { songObjects(it, "topSongs") }.orEmpty().filter { byId || it.creditsArtist(artistId) }.tracks()
         val own = top.ifEmpty { albumSongs(artist) }.longOnes().distinctBy { it.id }
         val similar = optional("getSimilarSongs2", mapOf("id" to artistId, "count" to "${count * RANDOM_FACTOR}"))
             ?.let { songObjects(it, "similarSongs2") }.orEmpty().tracks()

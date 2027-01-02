@@ -49,6 +49,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
@@ -83,7 +85,10 @@ import kotlinx.coroutines.flow.first
 import com.legitimateapps.dulcet.shared.R as SharedR
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: AccountConnectViewModel by viewModels()
+    // The library's own factory keeps the first application it ever saw; a test has a new one each time.
+    private val viewModel: AccountConnectViewModel by viewModels {
+        viewModelFactory { initializer { AccountConnectViewModel(application) } }
+    }
     private val searchDependencies: SearchHostDependencies by lazy {
         (application as? SearchHostDependencyOwner)?.searchHostDependencies
             ?: ProductionSearchHostDependencies
@@ -96,7 +101,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // A recreated activity has already acted on its launch intent; only a fresh one reads it.
         if (savedInstanceState == null) {
-            requests.accept(intent)
+            requests.accept(intent)?.start(this)
             follow(intent)
         }
         setContent {
@@ -111,7 +116,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        requests.accept(intent)
+        requests.accept(intent)?.start(this)
         follow(intent)
     }
 
@@ -159,9 +164,14 @@ internal fun AccountConnectScreen(
     }
     val signOutCallbacks = remember(viewModel) { viewModel.signOut.callbacks() }
     val context = LocalContext.current
-    // Re-read on every sign-out step too: a finished sign-out may leave the form state unchanged.
-    val storedAccount = remember(state, signOut, adding) {
-        runCatching { searchDependencies.loadAccount(context) }.getOrNull()
+    val loaded by viewModel.accounts.collectAsStateWithLifecycle()
+    val accounts = loaded ?: return
+    val storedAccount = remember(accounts, searchDependencies) {
+        runCatching {
+            if (searchDependencies === ProductionSearchHostDependencies) accounts.active?.let {
+                com.legitimateapps.dulcet.search.SearchAccount(it.id, it.serverUrl, it.username, it.password, it.allowLocalHttp)
+            } else searchDependencies.loadAccount(context)
+        }.getOrNull()
     }
     SignOutDialogs(signOut, signOutCallbacks)
     val joining = LocalJoining.current
@@ -172,20 +182,20 @@ internal fun AccountConnectScreen(
     }
     if (joining != null) JoinLinked(joining, viewModel, storedAccount?.normalizedBaseUrl, adding)
     if (storedAccount != null && !adding) {
-        val actions = remember(storedAccount) {
+        val actions = remember(storedAccount, accounts) {
             AccountActions(
                 serverName = runCatching { java.net.URI(storedAccount.normalizedBaseUrl).host }.getOrNull()
                     ?.takeIf { it.isNotBlank() } ?: storedAccount.normalizedBaseUrl,
                 username = storedAccount.username,
                 activeServerId = storedAccount.providerInstanceId,
                 requestSignOut = viewModel.signOut::request,
-                savedServers = viewModel.savedAccounts(), selectServer = viewModel::switchServer,
+                savedServers = accounts.servers, selectServer = viewModel::switchServer,
                 addServer = viewModel::addServer,
                 signInAgain = viewModel::signInAgain,
             )
         }
         CompositionLocalProvider(LocalAccountActions provides actions) {
-            androidx.compose.runtime.key(storedAccount.providerInstanceId) {
+            androidx.compose.runtime.key(accounts) {
                 PhoneApp(storedAccount, searchDependencies, requests, restoredAccount = true, streamingOwner = viewModel.streaming)
             }
         }
@@ -202,7 +212,7 @@ internal fun AccountConnectScreen(
     // Back to the account that is still here, as Cancel does.
     androidx.activity.compose.BackHandler(enabled = adding, onBack = viewModel::cancelAdding)
     // A saved account whose record cannot be read never reaches the app, so it is signed out from here.
-    val unreadable = remember(state.status, signOut) { viewModel.signOut.unreadableAccountId() != null }
+    val unreadable = accounts.unreadable
     AccountConnectContent(
         state = state,
         onServerUrlChanged = viewModel::updateServerUrl,

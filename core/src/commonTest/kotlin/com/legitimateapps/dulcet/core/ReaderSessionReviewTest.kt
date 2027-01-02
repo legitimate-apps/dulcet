@@ -133,11 +133,11 @@ class ReaderSessionReviewTest {
     }
 
     /**
-     * With no total to go by, a rebase whose anchor page comes back empty re-anchors on the top:
-     * the list keeps only rows the server has just returned.
+     * A list that shrank above the anchor re-anchors on the last page that is left, where the person
+     * was, and keeps only rows the server has just returned.
      */
     @Test
-    fun aRebasePastTheEndWithNoTotalReAnchorsOnTheTop() = sessionTest { env ->
+    fun aRebasePastTheEndReAnchorsOnTheLastPageThatIsLeft() = sessionTest { env ->
         env.server.base.sendTotalCount = false
         val session = env.session()
         session.reader.connect()
@@ -150,7 +150,7 @@ class ReaderSessionReviewTest {
         handle.setViewport(190, 199)
         handle.loadMore()
         advanceUntilIdle()
-        assertEquals(null, pubs.last.total, "fixture: the server sends no total")
+        assertEquals(pubs.last.items.size, pubs.last.total, "the server sends no total: an empty page says where the end is")
         assertTrue(pubs.last.items.size > 200, "fixture: the list is loaded past 200 (${pubs.last.items.size})")
         handle.setViewport(pubs.last.items.size - 5, pubs.last.items.size - 1)
         env.server.base.albums.subList(150, env.server.base.albums.size).clear()
@@ -159,7 +159,7 @@ class ReaderSessionReviewTest {
         advanceUntilIdle()
         val onServer = env.server.base.albums.map { it.id }.toSet()
         assertEquals(LibraryFreshness.Live, pubs.last.freshness)
-        assertEquals((0 until 100).map(::albumId), pubs.last.items.map { it.rawId }, "not re-anchored on the top")
+        assertEquals((100 until 150).map(::albumId), pubs.last.items.map { it.rawId }, "not re-anchored on the last page")
         assertTrue(env.cache().listMembers(ListRequestSpec.of(grid).listKey).all { it.member.rawId in onServer })
         handle.close()
     }

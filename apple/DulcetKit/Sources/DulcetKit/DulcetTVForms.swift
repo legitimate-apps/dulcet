@@ -190,7 +190,8 @@ struct DulcetTVFormPage<Content: View>: View {
             VStack(alignment: .leading, spacing: DulcetSpacing.lg) {
                 content()
             }
-            .frame(width: Self.columnWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: Self.columnWidth)
             .padding(.vertical, DulcetSpacing.md)
             .frame(maxWidth: .infinity)
         }

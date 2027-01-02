@@ -254,7 +254,13 @@ public enum DulcetListenMatch {
 
     /// Whether `track`, looked up by the entry's own id on the same server, is that song.
     public static func confirms(_ track: DulcetTrack, _ entry: DulcetListenEntry) -> Bool {
-        plain(track.title) == plain(entry.title) && sharesArtist(track, entry)
+        confirms(title: track.title, artists: track.artistNames, entry)
+    }
+
+    static func confirms(title: String, artists: [String], _ entry: DulcetListenEntry) -> Bool {
+        guard plain(title) == plain(entry.title) else { return false }
+        let ours = Set(artists.map(plain)), theirs = Set(entry.artists.map(plain))
+        return ours.isEmpty && theirs.isEmpty || !ours.isDisjoint(with: theirs)
     }
 
     public static func searchText(_ entry: DulcetListenEntry) -> String {
@@ -274,11 +280,6 @@ public enum DulcetListenMatch {
             return gap <= durationTolerance ? (track, sameAlbum, gap) : nil
         }
         return ranked.min { ($0.sameAlbum ? 0 : 1, $0.gap) < ($1.sameAlbum ? 0 : 1, $1.gap) }?.track
-    }
-
-    private static func sharesArtist(_ track: DulcetTrack, _ entry: DulcetListenEntry) -> Bool {
-        let ours = Set(track.artistNames.map(plain)), theirs = Set(entry.artists.map(plain))
-        return ours.isEmpty && theirs.isEmpty || !ours.isDisjoint(with: theirs)
     }
 
     /// Titles differ between libraries in guests and remaster years, not in what the song is.

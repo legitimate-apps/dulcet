@@ -291,8 +291,8 @@ set" is only true for a stated configuration. CONF-02 asserts the set **for the 
 the pinned configuration**, and treats an unknown newly advertised extension as informational drift,
 not a failure (§20.3).
 
-**OBSERVED:** Navidrome does not advertise `apiKeyAuthentication`. Dulcet does not implement API-key
-auth and never speculatively tries an API key against a server that does not advertise the extension.
+**OBSERVED:** Navidrome 0.63.2 does not advertise `apiKeyAuthentication`. Player keys require version 1
+of that extension (§13.1).
 
 ### 2.4 Hard rule: no server-private surfaces
 
@@ -3055,7 +3055,9 @@ the UTF-8 password concatenated with the salt.
 - **A fresh salt per request**, from a cryptographically secure RNG (`SecureRandom` on the JVM,
   `SecRandomCopyBytes` on Apple), **16 random bytes rendered as 32 hex characters**. Six characters is
   the protocol floor, not a target.
-- **No API-key auth** (§2.3), and no speculative API-key attempts.
+- An entry matching exactly `nds_[A-Za-z0-9]{22}` is a player key. Send it alone as `apiKey` only
+  after discovery advertises `apiKeyAuthentication` version 1, and read its owner with `tokenInfo`.
+  A password always uses salted authentication, even after a refusal.
 - Plaintext-password auth (`p=`) is never used, even where a server accepts it.
 
 **Decided Phase-1 Darwin limitation:** the URL session challenge handler performs default handling
@@ -3295,6 +3297,10 @@ signed-media policy. This account-connect decision does not claim that the Phase
 implements cross-origin object-storage handoff.
 - The final resolved URL is **never** handed to `AVPlayer` directly; the resource loader owns the whole
   chain (§12.4) — a second reason inline validation is the right mechanism.
+
+On Apple devices the system follows background download redirects automatically without asking
+Dulcet's redirect delegate. If a server redirects to another origin and copies the query, Dulcet
+cannot strip the credentials from that download URL.
 
 ### 13.4 Redaction as a mechanism, not a discipline
 
@@ -5051,7 +5057,8 @@ A window opened mid-scan follows the same rule from its first page; it is never 
 **Termination.** A window advances by rows **returned**, asks for at most 500 (the reader asks for
 100), and is `complete` only when it starts at offset 0 and an **empty** page arrives, or its row
 count equals the window's `X-Total-Count`. A short page is a candidate end, confirmed by one more
-request when there is no total (§16.2 rule 1). A page that contributes no new id does not end the
+request when there is no total (§16.2 rule 1). The empty page that ends a window gives it its total:
+the rows before it. A page that contributes no new id does not end the
 window (§16.2 rule 2). The window never loads more than one page beyond the viewport.
 
 **Coverage values**, which the shells present (§16.14): `complete`; `open` (not every page loaded —
@@ -9056,6 +9063,12 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2027-01-02 — Songs sorted by Artist keeps the letter headings and A-to-Z bar on iPhone and iPad (§16.9, §16.11).**
+Choosing forward Artist order (`artist`) groups rows and jumps by the track's primary artist credit with leading articles
+left out, matching both Dulcet Server's `dulcetSort=artist` (`ar.name_order`) and device-sorted songs, across loaded rows
+and server paging alike. Reversed Artist (`artistDescending`), server-ordered lists that cannot be sorted, and other orders
+stay without the bar; Mac type-to-select in the Songs table still seeks by title only in title order.
+
 **2027-01-02 — DJ mode: Up Next mixes its songs (§12.8, §12.10).** Where the server answers `getDulcetDjChanges` with a
 worker, Up Next on iPhone, iPad and Mac has a DJ button beside AutoPlay's and, while it is on, one dial from whole songs to
 best parts with showy mixes. Two discs between two covers mark a change that is ready. The app asks for the songs ahead. At
@@ -9085,6 +9098,9 @@ downloads, My Library and device-ordered lists the same way; for server-ordered 
 index applies the rule only against Dulcet Server and headings only open a letter for a mark-prefixed
 title when the section around it confirms that order.
 
+**2027-01-02 — Up Next on Android phones follows the same rule (§14.1).** A touch marks the row for six seconds and a play
+button takes the handle's place; only that, Play in the row's menu or TalkBack's double tap changes the song.
+
 **2027-01-01 — A touch in Up Next no longer changes the song on iPhone and iPad (§12.10, §18.6).** The whole row was a button that
 played it at once and passed over the songs before it, so a touch while scrolling or reaching for the handle ended the song. It
 now marks the row: for six seconds a play button stands where the handle was, and only that plays the song. This holds for Up
@@ -9110,6 +9126,17 @@ page. `dulcetSongSort` version 2 adds date added and release to `search3`. Both 
 album added together keep their disc and track order. `getArtists` gives the newest album added and
 the account's play history for the artist. `getPlaylists` gives the last play that Home goes by.
 See `docs/dulcet-server/dulcet-album-sort-extension.md` and `docs/dulcet-server/dulcet-song-sort-extension.md`.
+
+**2026-12-25 · Connecting a streaming service from a television (§29.4.2).** The
+[`dulcetStreaming` v1 extension](../../dulcet-server/dulcet-streaming-extension.md) keeps the existing
+steps and fields. Show `shortUrl` for browser, cookie and linked paste steps. Poll while showing the
+code and redraw a changed address without moving focus. The server renews it after five minutes,
+and each ticket lasts at most ten minutes on its original step. With `homeOnly: true` say “Your phone
+needs to be on the same Wi-Fi.” The page names the service and `personName`, including the username in
+parentheses for duplicate names. Compare `person` IDs on the same server. For `about[].needsApp: true`,
+the page opens the phone app named by `connectDulcetStreaming`’s optional `app` (`dulcet-dev` or the
+default `dulcet`). A connection’s `label` is separate from `account`. Only `sharedBy` names a known
+person. Older servers can omit all these additions.
 
 **2026-12-25 — A song the server lacks plays from the listener's streaming service (§14.1, §18.1, §29.4.2).** With a service
 connected, a tap on such a song in Search, in a chart, in a playlist from outside or on an album's page plays it, and the arrow
@@ -18838,7 +18865,7 @@ sharing the existing item commands while preserving primary Select navigation.
 | `artists` Artist Stations | the caller's ten most played artists, then up to six similar ones, then well-known artists spread over genres; 20 in all, each with at least five songs |
 | `genres` Stations by Genre | 20 genres of at least 50 songs: broad ones first (a genre is narrow when its name holds a bigger one's words, as Indie Rock holds Rock), the caller's own weighted up, never two sharing a word side by side |
 | `decades` Stations by Decade | decades of at least 100 songs, newest first |
-| `moreGenres` | every other genre of at least 50 songs, A to Z |
+| `moreGenres` | every other genre of at least 50 songs, most songs first |
 
 `getDulcetStation` takes `id` (or `artistId` to start that artist's station), `session`, `offset` and `size` (1 to 50,
 default 25) and answers `dulcetStation { id, title, session, song[] }`. The first call may send any random string as
@@ -19204,7 +19231,7 @@ Genres, A to Z),
 and Stations by Decade where `getRandomSongs` with `fromYear`/`toYear` returns 25 songs of that decade. A failure to ask
 is reported, never taken for a server without the extension. The page last read is cached and shown at once; offline the
 page says stations need the server. A station's art is the artist's photo, or for every other kind its name set large on a
-colour drawn from the name. The name under a tile is what Up Next says: "Gorillaz Station", "1990s Station", and the
+colour drawn from the name, with the picture the server names for it in that colour. The name under a tile is what Up Next says: "Gorillaz Station", "1990s Station", and the
 names of `you`, `unheard` and `rest` as they are.
 
 A station is a queue (`QueueStation`, stored on `queue_state`): its source (`server` for `dulcetRadio`'s own ids, else

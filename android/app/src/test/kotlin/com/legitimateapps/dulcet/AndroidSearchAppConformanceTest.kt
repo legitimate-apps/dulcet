@@ -28,6 +28,7 @@ import com.legitimateapps.dulcet.search.SearchSourceHandle
 import com.legitimateapps.dulcet.search.SearchPresenter
 import com.legitimateapps.dulcet.search.SearchHostDependencies
 import com.legitimateapps.dulcet.search.SearchHostDependencyOwner
+import com.legitimateapps.dulcet.search.conformance.awaitEntry
 import com.legitimateapps.dulcet.search.conformance.waitOnMain
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -52,7 +53,7 @@ class AndroidSearchAppConformanceTest {
     fun conf41QueryRendersMergedRankingAndActivationRoutesToDetail() {
         val application = RuntimeEnvironment.getApplication() as AndroidSearchTestApplication
 
-        compose.onNodeWithTag("search.open").performClick()
+        compose.awaitEntry("search.open").performClick()
         compose.onNodeWithTag("search.query").performTextInput("echo")
         waitOnMain("merged search results", timeoutMillis = 5_000, compose = compose) {
             application.presenter.state.value.results.size == 3

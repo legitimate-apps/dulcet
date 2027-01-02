@@ -330,6 +330,7 @@ internal fun MobileSearchScreen(
                             myLibrary = myLibrary,
                             request = if (missing != null) partly?.let { item -> { SearchRequest(missing.session, item, "rest.$index") {} } } else null,
                             songsHere = partly?.availability?.songsHere(),
+                            releaseGroupId = partly?.target?.mbid,
                             lyricLine = row.lyricLine,
                             query = state.answered.ifBlank { state.query },
                         )
@@ -423,6 +424,7 @@ internal fun MobileSearchResult(
     request: (@Composable () -> Unit)? = null,
     /** "4 of 10 songs", for an album that isn't all here. */
     songsHere: String? = null,
+    releaseGroupId: String? = null,
     lyricLine: String? = null,
     query: String = "",
 ) {
@@ -438,6 +440,8 @@ internal fun MobileSearchResult(
         SearchResultType.Album -> R.string.search_kind_album
         SearchResultType.Track -> R.string.search_kind_track
     })
+    val album = if (result.type == SearchResultType.Album) SongLink.collection(SongLink.Kind.Album, result.title,
+        result.id.rawId, null, result.credits.map { it.name }, result.year, releaseGroupId) else null
     val credits = result.credits.joinToString { it.name }
     PhoneMediaRow(
         title = resources.trackDisplayTitle(result.title),
@@ -469,14 +473,15 @@ internal fun MobileSearchResult(
                 })
             else Icon(DulcetIcons.MusicNote, null)
         },
-        trailing = if (onPlay == null && onQueue == null && onStation == null && membership == null && request == null) null else {
+        trailing = if (onPlay == null && onQueue == null && onStation == null && membership == null && request == null && album == null) null else {
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     request?.invoke()
                     if (target != null && membership != null) MembershipButton(membership, "search.library.$index") {
                         myLibrary?.toggleMembership(target, membership)
                     }
-                    if (onPlay != null || onQueue != null || onStation != null) SearchResultQueueMenu(index, onQueue, onPlay, onStation, result, places)
+                    if (onPlay != null || onQueue != null || onStation != null || album != null)
+                        SearchResultQueueMenu(index, onQueue, onPlay, onStation, result, places, album)
                 }
             }
         },
@@ -500,6 +505,7 @@ private fun SearchResultQueueMenu(
     onStation: (() -> Unit)?,
     song: SearchResultItem,
     places: SearchedSongPlaces?,
+    album: SongLink?,
 ) {
     var open by remember { mutableStateOf(false) }
     var rating by remember { mutableStateOf(false) }
@@ -519,6 +525,7 @@ private fun SearchResultQueueMenu(
             onQueue?.let { queue -> QueueInsertionItems("search.queue.$index", { open = false },
                 { queue(AndroidQueueInsertion.PlayNext) }, { queue(AndroidQueueInsertion.AddToQueue) }) }
             onStation?.let { CreateStationItem("search.queue.$index", { open = false }, it) }
+            ShareSongItem("search.queue.$index", album, song.artworkKey) { open = false }
             if (places != null && song.type == SearchResultType.Track) {
                 HorizontalDivider()
                 library?.let { session ->
@@ -550,7 +557,7 @@ private fun SearchResultQueueMenu(
                     leadingIcon = { Icon(DulcetIcons.Person, null) },
                     onClick = { open = false; places.openArtist(artist) }, modifier = Modifier.testTag("search.queue.$index.artist")) }
                 val context = LocalContext.current
-                val downloads = remember(context) { AccountDownloadRequests.of(context) }
+                val downloads = AccountDownloadRequests.current()
                 val track = if (LocalCanDownload.current) song.downloadable() else null
                 val status = rememberDownloadStatuses(downloads)[song.id.rawId]
                 if (track != null && status?.state == AndroidDownloadState.WaitingForWiFi) PhoneMenuItem(

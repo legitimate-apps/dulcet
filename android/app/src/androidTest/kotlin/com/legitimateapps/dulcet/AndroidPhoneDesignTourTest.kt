@@ -891,6 +891,7 @@ class AndroidPhoneDesignTourTest {
             compose.onNodeWithTag(controls).performScrollToNode(hasTestTag(tag))
         }
         if (tag.startsWith("library.view.") && compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty()) {
+            awaitTag("library.open")
             compose.onNodeWithTag("library.open").performClick()
             compose.waitForIdle()
         }

@@ -141,6 +141,36 @@ class ApiIntegrationTest {
         assertEquals(HttpStatusCode.BadRequest,feed("start=now&limit=invalid").status)
         ctx.db.close()
     }
+    /** On the real engine: the test one ends an answer before its body is written, and a converted song's file is open only that long. */
+    @Test fun `a signed stream uses the first supported target and starts at the requested millisecond`() {
+        val ctx=fixture()
+        val user=ctx.users.create("listener","password",false)
+        val token=ctx.apiAuth.bootstrapPersonal(user,setOf("media:read"))
+        val id=ctx.db.read { string("SELECT id FROM track LIMIT 1")!! }
+        val profile=j("directPlay" to listOf(j("container" to "flac","codec" to "flac")),"maxBitrate" to 96_000,
+            "transcodeTargets" to listOf(j("container" to "mp4","codec" to "unknown"),j("container" to "mp4","codec" to "aac")))
+        val server=io.ktor.server.engine.embeddedServer(io.ktor.server.cio.CIO,host="127.0.0.1",port=0) { dulcetModule(ctx) }.start(wait=false)
+        try {
+            val port=kotlinx.coroutines.runBlocking { server.engine.resolvedConnectors().single().port }
+            val http=java.net.http.HttpClient.newHttpClient()
+            fun send(url:String,build:java.net.http.HttpRequest.Builder.()->Unit={})=http.send(java.net.http.HttpRequest.newBuilder(java.net.URI(url)).timeout(java.time.Duration.ofSeconds(60)).apply(build).build(),
+                java.net.http.HttpResponse.BodyHandlers.ofByteArray())
+            val plan=Json.parseToJsonElement(send("http://127.0.0.1:$port/dulcet/v1/playback/decisions") {
+                header("Authorization","Bearer $token");header("Content-Type","application/json")
+                POST(java.net.http.HttpRequest.BodyPublishers.ofString(j("trackId" to id,"startMs" to 375,"profile" to profile).toString()))
+            }.body().decodeToString()).jsonObject
+            assertEquals(JsonPrimitive("transcode"),plan["mode"])
+            assertEquals(96_000,plan.getValue("bitrate").jsonPrimitive.int)
+            assertEquals(625,plan.getValue("streamDurationMs").jsonPrimitive.int)
+            val url=java.net.URI("http://127.0.0.1:$port").resolve(plan.getValue("url").jsonPrimitive.content).toString()
+            val part=send(url) { header("Range","bytes=4-7") }
+            assertEquals(206,part.statusCode())
+            assertEquals("ftyp",part.body().decodeToString())
+            ctx.db.write { execute("UPDATE api_grant SET scopes='' WHERE user_id=?",user.id) }
+            assertEquals(403,send(url).statusCode())
+        } finally { server.stop(0,0);ctx.db.close() }
+    }
+
     @Test fun `signed original and artwork grants range integrity and revocation`() = testApplication {
         val ctx=fixture();val u=ctx.users.create("media","password",false)
         val token=ctx.apiAuth.bootstrapPersonal(u,setOf("catalog:read","media:read","account"));val p=ctx.apiAuth.authenticate("Bearer $token")!!

@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 
 /**
  * Favourites and ratings in a reader (spec §16.20, §18.3): the mutation outbox, the overlay that
@@ -37,9 +38,8 @@ import kotlinx.serialization.json.jsonObject
  *    value the server last reported leaves no row when nothing else may be on the server: star then
  *    unstar of an unstarred album sends nothing. A change some other value of which may already have
  *    reached the server is kept and sent.
- * 5. **Adopt-on-echo** — `star`, `unstar` and `setRating` answer with an empty `ok`, so the echo is
- *    the acknowledgement itself: the value sent is now the server's. It is written into the cache
- *    row and the outbox row is removed, so the published value does not change when the overlay goes.
+ * 5. A server can silently ignore an obsolete id. Across a catalog change a positive value must
+ *    be read back before the overlay is removed.
  * 6. **The conflict rule of §18.3**, decided per change when it is about to be sent
  *    ([decideDelivery]). Order is the seen-cache issue sequence, never a clock.
  * 7. **At-least-once.** A send whose answer is lost (a timeout) leaves the row pending, and it is
@@ -47,7 +47,7 @@ import kotlinx.serialization.json.jsonObject
  *    SET a value rather than change one, so a repeat ends in the same state; nothing here claims the
  *    network call is idempotent in any other sense.
  * 8. **No credential is ever queued.** A row holds the target's opaque id, the kind-qualified field
- *    and a JSON object of integers; the request is built at send time by the reader's transport.
+ *    and a JSON object of values; the request is built at send time by the reader's transport.
  * 9. **A change can always be taken back.** [LibraryFavourites.pendingChanges] lists what is
  *    unsent and [LibraryFavourites.withdraw] removes one, however it is held or failing (§18.6).
  * 10. **No exception leaves an entry point.** The shells reach these through the Objective-C
@@ -120,12 +120,16 @@ internal data class PendingMutation(
      * removed again. The server showing one of these may be this device's own earlier send.
      */
     val attemptedValues: Set<Int>,
-    /** Consecutive per-change failures (the server answered, but not with success or a refusal). */
+    /** Write failures until acknowledged, then unanswered checks. */
     val failures: Int,
     /** The seen-cache issue sequence taken when the change was made — the ordering key. */
     val localSequence: Long,
     /** Wall-clock of the change, for display and retention only; never used to order anything. */
     val wallClock: Long,
+    val catalogKey: String? = null,
+    /** Once acknowledged, only the item read may be repeated. Keep the write older than any later cache read. */
+    val acknowledgedSeq: Long? = null,
+    val sawMismatch: Boolean = false,
 ) {
     val key: String get() = mutationKey(target.kind, this.field)
 }
@@ -349,6 +353,7 @@ internal class MutationOutbox(
                 failures = 0,
                 localSequence = cache.issue(),
                 wallClock = cache.now(),
+                catalogKey = cache.storedEpoch()?.let(CatalogEpoch::fromStored)?.key,
             )
             if (existing == null) {
                 queries.insertPendingMutation(cache.serverId, target.rawId, key, encode(change), change.localSequence, change.wallClock)
@@ -445,7 +450,7 @@ internal class MutationOutbox(
         return value to issueSeq
     }
 
-    private fun rewrite(change: PendingMutation) {
+    fun rewrite(change: PendingMutation) {
         queries.updatePendingMutationValue(
             value = encode(change),
             server_id = cache.serverId,
@@ -470,6 +475,9 @@ internal class MutationOutbox(
         val attempted = (json["attempted"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }?.toSet().orEmpty()
         return PendingMutation(
             LibraryEntityRef(kind, targetId), field, set, int("base"), attempted, int("failures") ?: 0, localSequence, wallClock,
+            (json["catalogKey"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+            (json["acknowledgedSeq"] as? JsonPrimitive)?.longOrNull,
+            json["sawMismatch"] == JsonPrimitive(true),
         )
     }
 
@@ -477,6 +485,9 @@ internal class MutationOutbox(
         buildMap {
             put("value", JsonPrimitive(change.value))
             change.base?.let { put("base", JsonPrimitive(it)) }
+            change.catalogKey?.let { put("catalogKey", JsonPrimitive(it)) }
+            change.acknowledgedSeq?.let { put("acknowledgedSeq", JsonPrimitive(it)) }
+            if (change.sawMismatch) put("sawMismatch", JsonPrimitive(true))
             put("attempted", JsonArray(change.attemptedValues.sorted().map(::JsonPrimitive)))
             put("failures", JsonPrimitive(change.failures))
         },
@@ -571,6 +582,10 @@ internal class LibraryFavourites(
 
     /** This outbox's run of 429s: [MutationOutcome.Held] is told once per run. */
     private val busyRun = BusyRun()
+
+    init {
+        reader.checkAcknowledgements = ::afterEpoch
+    }
 
     /**
      * Where a My Library change is sent (§29.9), set by [MyLibrary]. Null, or a delivery that does
@@ -779,7 +794,7 @@ internal class LibraryFavourites(
             // this flush too.
             stoppedBy = reader.busyError()
             if (stoppedBy != null) break
-            val change = outbox.first { "${it.target.rawId}|${it.key}" !in deferred } ?: break
+            val change = outbox.first { it.acknowledgedSeq == null && "${it.target.rawId}|${it.key}" !in deferred } ?: break
             if (change.field == MutationField.InLibrary) {
                 when (membershipDelivery?.availability() ?: MyLibraryAvailability.Unknown) {
                     MyLibraryAvailability.Available -> Unit
@@ -801,11 +816,9 @@ internal class LibraryFavourites(
                 .takeUnless { change.field == MutationField.InLibrary && change.value == 0 && outbox.membership.holdsSongsOf(change.target) }
             when (val decision = decideDelivery(change, server?.first, server?.second)) {
                 DeliveryDecision.AlreadyApplied -> {
-                    outbox.removeIfUnchanged(change)
+                    finishSaved(change, sent = false)
                     adopted += 1
                     if (change.field == MutationField.Starred) favouritesChanged = true
-                    changed(setOf(change.target.rawId), change.field)
-                    emit(MutationOutcome.Saved(change.target, change.field, change.value, sent = false))
                 }
                 is DeliveryDecision.ServerWins -> {
                     outbox.removeIfUnchanged(change)
@@ -840,11 +853,14 @@ internal class LibraryFavourites(
                         thrown.error
                     }
                     if (failure == null) {
-                        outbox.acknowledge(attempted, reader.cache.issue())
-                        saved += 1
-                        if (change.field == MutationField.Starred) favouritesChanged = true
-                        changed(setOf(change.target.rawId), change.field)
-                        emit(MutationOutcome.Saved(change.target, change.field, change.value))
+                        when (delivered(attempted)) {
+                            null -> deferred += "${change.target.rawId}|${change.key}"
+                            false -> refused += 1
+                            true -> {
+                                saved += 1
+                                if (change.field == MutationField.Starred) favouritesChanged = true
+                            }
+                        }
                         continue
                     }
                     if (failure.provesNotApplied(mayHaveArrived)) outbox.unmarkAttempted(change.target, change.field, change.value)
@@ -911,6 +927,82 @@ internal class LibraryFavourites(
         MutationFlushReport(sent, saved, adopted, refused, superseded, deferred.size, stoppedBy, pending)
     } }
 
+    private fun finishSaved(change: PendingMutation, sent: Boolean = true): Boolean {
+        if (sent) outbox.acknowledge(change, change.acknowledgedSeq ?: reader.cache.issue()) else outbox.removeIfUnchanged(change)
+        changed(setOf(change.target.rawId), change.field)
+        emit(MutationOutcome.Saved(change.target, change.field, change.value, sent))
+        return true
+    }
+
+    private fun CatalogEpoch.needsCheck(change: PendingMutation): Boolean =
+        scanning || (key != null && (key != change.catalogKey || change.sawMismatch || change.failures > 0))
+
+    private suspend fun delivered(change: PendingMutation): Boolean? {
+        if (change.catalogKey == null || change.value == 0 || change.field == MutationField.InLibrary) return finishSaved(change)
+        // Taken back or changed again while it was on its way: the server holds it now, and that is what shows underneath.
+        if (!current(change)) return finishSaved(change)
+        val epoch = reader.sessionEpoch.takeUnless { reader.awaitingReconnectEpoch }
+        val acknowledged = change.copy(acknowledgedSeq = reader.cache.issue(), failures = 0)
+        if (epoch != null && !epoch.needsCheck(acknowledged)) return finishSaved(acknowledged)
+        outbox.rewrite(acknowledged)
+        return if (epoch == null) null else confirm(acknowledged)
+    }
+
+    private suspend fun afterEpoch(epoch: CatalogEpoch?): Unit = withContext(OutboxRequests) {
+        lock.withLock {
+            var hearts = false
+            var anySaved = false
+            for (change in outbox.all()) {
+                if (change.acknowledgedSeq == null) continue
+                if (!reader.canSend || reader.busyError() != null) break
+                if (!current(change)) continue
+                val result = when {
+                    epoch == null -> unanswered(change)
+                    epoch.needsCheck(change) -> confirm(change)
+                    else -> finishSaved(change)
+                }
+                if (result != true) continue
+                if (change.field == MutationField.Starred) hearts = true
+                anySaved = true
+            }
+            if (hearts) reader.favouritesChanged()
+            if (anySaved) reader.scope.launch { reader.rereadSmartPlaylists() }
+        }
+    }
+
+    private fun current(change: PendingMutation): Boolean =
+        outbox.pendingFor(change.target, change.field)?.localSequence == change.localSequence
+
+    private fun unanswered(change: PendingMutation): Boolean? {
+        if (change.failures + 1 >= MAX_UNANSWERED) return finishSaved(change)
+        outbox.rewrite(change.copy(failures = change.failures + 1))
+        return null
+    }
+
+    private suspend fun confirm(change: PendingMutation): Boolean? {
+        if (reader.busyError() != null || !current(change)) return null
+        val error = try {
+            val matches = reader.confirms(change)
+            if (!current(change)) return null
+            if (matches) return finishSaved(change)
+            if (!change.sawMismatch) {
+                outbox.rewrite(change.copy(sawMismatch = true))
+                return null
+            }
+            DomainError.Server.Known(0)
+        } catch (failure: LibraryRequestFailure) {
+            if (failure is ReaderSendRefused || !current(change)) return null
+            val error = failure.error
+            if (error is DomainError.Server.Busy) reader.noteBusy(busyRun, error.retryAfter)
+            if (!error.isNotFound()) return unanswered(change)
+            error
+        }
+        outbox.removeIfUnchanged(change)
+        changed(setOf(change.target.rawId), change.field)
+        emit(MutationOutcome.NotSaved(change.target, change.field, error))
+        return false
+    }
+
     private inline fun <T> confined(block: () -> T): T {
         reader.checkConfined()
         return block()
@@ -929,6 +1021,7 @@ internal class LibraryFavourites(
     companion object {
         /** Per-change failures in a row before a change is dropped and the person told (ASSUMED). */
         const val MAX_FAILURES = 3
+        private const val MAX_UNANSWERED = 5
     }
 }
 

@@ -97,6 +97,6 @@ internal class AtmosScan private constructor(
             next[id]?.let { execute("INSERT INTO atmos_copy VALUES(?,?)", id, it) }
             execute("INSERT INTO api_journal(type,id,op,at) VALUES('track',?,'upsert',?)", id, now)
         }
-        log.info("scan Atmos: attached={} unmatched={}", next.size, unmatched)
+        log.debug("scan Atmos: attached={} unmatched={}", next.size, unmatched)
     }
 }

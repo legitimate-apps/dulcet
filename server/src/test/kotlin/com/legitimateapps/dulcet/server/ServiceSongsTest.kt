@@ -1,16 +1,25 @@
 package com.legitimateapps.dulcet.server
 
 import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.streaming.AskedAlbum
+import com.legitimateapps.dulcet.server.streaming.AskedSong
 import com.legitimateapps.dulcet.server.streaming.ServiceSong
+import com.legitimateapps.dulcet.server.streaming.text
+import com.legitimateapps.dulcet.server.v1.j
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.request.forms.FormDataContent
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.Parameters
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -26,21 +35,133 @@ class ServiceSongsTest {
         suspend fun errorCode(id: String) = client.rest("stream", "listener", "password", "id" to id)["error"]!!.jsonObject["code"]!!.jsonPrimitive.int
     }
 
-    private fun station(block: suspend Station.() -> Unit) {
+    private fun station(routes: List<ClientRoute> = emptyList(), block: suspend Station.() -> Unit) {
         val root = createTempDirectory("service-songs")
         try {
             FakeMusicAssistant().use { assistant ->
-                val config = Config(root, root, 0, "127.0.0.1", Fixtures.ffmpeg, Fixtures.ffprobe, null, musicAssistant = assistant.settings)
+                val config = Config(root, root, 0, "127.0.0.1", Fixtures.ffmpeg, Fixtures.ffprobe, null, musicAssistant = assistant.settings, routes = routes)
                 Db.temporary().use { db -> ServerContext(config, db).use { ctx ->
                     val user = ctx.users.create("listener", "password", false)
                     testApplication {
-                        application { routing { ctx.restApi().install(this) } }
+                        application {
+                            if (routes.isEmpty()) routing { ctx.restApi().install(this); ctx.serviceSongs.services!!.install(this) }
+                            else dulcetModule(ctx)
+                        }
                         assistant.connect(ctx)
                         Station(ctx, assistant, client, user.id).block()
                     }
                 } }
             }
         } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun `the phone opens the public route the listener can use and returns there`() = station(listOf(
+        ClientRoute("home", "https://home.test/music"),
+        ClientRoute("admin", "https://admin.test", role = "public", audience = "admin"),
+        ClientRoute("away", "https://away.test/listen", role = "public"),
+    )) {
+        val state = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("https://internal.test/setup_flow/callback/1".toByteArray())
+        val page = j("flow_id" to "one", "type" to "external", "url" to "https://service.test/?state=$state")
+        assistant.setup = { command, _ -> if (command in setOf("config/providers/setup", "config/flows/get")) 200 to page.toString() else null }
+        val reply = client.get("https://localhost/music/rest/connectDulcetStreaming?u=listener&p=password&v=1.16.1&c=test&f=json&service=tidal") { header("Host", "home.test") }
+        val step = Json.parseToJsonElement(reply.bodyAsText()).jsonObject.getValue("subsonic-response").jsonObject.getValue("dulcetStreamingStep").jsonObject
+        val short = step.text("shortUrl")!!
+        assertTrue(short.startsWith("https://away.test/listen/streaming/open/"))
+        val target = step.text("url")!!
+        assertTrue(target in client.get(short.replace("away.test", "localhost")) { header("Host", "away.test") }.bodyAsText())
+        val callback = java.util.Base64.getUrlDecoder().decode(target.substringAfter("state=")).decodeToString()
+        assertTrue(callback.startsWith("https://away.test/listen/streaming/callback/"))
+        assertEquals(HttpStatusCode.OK, client.get(callback.replace("away.test", "localhost")) { header("Host", "away.test") }.status)
+    }
+
+    @Test fun `a scanned sign-in belongs to one person and expires when they change steps`() = station {
+        val other = ctx.users.create("second", "password", false)
+        ctx.db.write {
+            for (id in listOf(user, other.id)) execute("INSERT OR REPLACE INTO api_profile(user_id,display_name) VALUES(?, 'Family')", id)
+        }
+        var page = j("flow_id" to "sign-in", "type" to "external", "url" to "https://music.example/", "copy_text" to "1234")
+        assistant.setup = { command, _ -> if (command in setOf("config/providers/setup", "config/flows/get")) 200 to page.toString() else null }
+        val services = ctx.serviceSongs.services!!
+        var now = System.currentTimeMillis()
+        services.ticketTime = { now }
+        val first = services.connect(user, "tidal", "https://home.example/music")
+        val short = first.text("shortUrl")!!
+        assertEquals(short, services.step(user, "sign-in", "https://home.example/music").text("shortUrl"))
+        val path = short.removePrefix("https://home.example/music")
+        assertTrue(path.startsWith("/streaming/open/"))
+        repeat(2) {
+            val html = client.get(path).bodyAsText()
+            assertTrue("Family (listener)" in html && "1234" in html && "https://music.example/" in html)
+        }
+        now += 6 * 60_000L
+        val fresh = services.step(user, "sign-in", "https://home.example/music").text("shortUrl")!!.removePrefix("https://home.example/music")
+        assertNotEquals(path, fresh)
+        assertEquals(HttpStatusCode.OK, client.get(path).status)
+        now += 4 * 60_000L
+        assertTrue("Scan" in client.get(path).bodyAsText())
+        assertEquals(HttpStatusCode.OK, client.get(fresh).status)
+        page = j("type" to "progress")
+        services.step(user, "sign-in", "https://home.example/music")
+        assertEquals(HttpStatusCode.NotFound, client.get(fresh).status)
+    }
+
+    @Test fun `a phone can correct a rejected key but cannot answer the next question with its ticket`() = station {
+        val key = "soloist_api_key"
+        fun form(field: String, error: String? = null) = j("flow_id" to "paste", "type" to "form", "step_id" to field,
+            "entries" to listOf(j("key" to field, "required" to true, "type" to "secure_string", "help_link" to "https://service.test/")),
+            "errors" to j(field to error))
+        var page = form(key)
+        val sent = mutableListOf<String?>()
+        assistant.setup = { command, args -> when (command) {
+            "config/providers/setup", "config/flows/get" -> 200 to page.toString()
+            "config/flows/submit" -> {
+                sent += args.getValue("values").jsonObject.text(key)
+                page = if (sent.size == 1) form(key, "soloist_api_key_invalid") else form("password")
+                200 to page.toString()
+            }
+            else -> null
+        } }
+        val services = ctx.serviceSongs.services!!
+        val path = services.connect(user, "spotify", "").text("shortUrl")!!
+        assertTrue("https://developer.spotify.com/" in client.get(path).bodyAsText())
+        suspend fun send(value: String) = client.post(path) { setBody(FormDataContent(Parameters.build { append("answer", value) })) }
+        assertTrue("Copy the entire key" in send("partial").bodyAsText())
+        assertEquals(HttpStatusCode.OK, send("complete").status)
+        assertEquals(HttpStatusCode.NotFound, send("again").status)
+        assertEquals(listOf<String?>("partial", "complete"), sent)
+        assertNull(services.step(user, "paste", "").text("shortUrl"))
+    }
+
+    @Test fun `two performers on a compilation get their own recordings of the same title`() = station {
+        fun item(id: String, artist: String, track: Int) = j("name" to "Home", "artists" to listOf(j("name" to artist)),
+            "provider_mappings" to listOf(j("provider_instance" to "tidal-a", "item_id" to id)), "track_number" to track, "disc_number" to 1, "duration" to 180)
+        assistant.setup = { command, _ -> when (command) {
+            "music/search" -> 200 to j("albums" to listOf(item("album", "Various", 0))).toString()
+            "music/albums/album_tracks" -> 200 to listOf(item("a", "First", 1), item("b", "Second", 2), item("c", "First", 3)).toString()
+            else -> null
+        } }
+        val rows = listOf(AskedSong("two", "Second", "Home", null, null), AskedSong("three", "First", "Home", null, null, track = 3))
+        val answer = ctx.serviceSongs.look(user, rows, AskedAlbum("Home", "Various", 3))
+        assertEquals(listOf("b", "c"), answer.found.map { it.second.uri.substringAfterLast('/') })
+        val other = AskedSong("one", "Another", "Home", 180, null, disc = 1, track = 1)
+        suspend fun match(song: AskedSong) = ctx.serviceSongs.look(user, listOf(song), AskedAlbum("Home", "Various", 3)).found
+        assertTrue(match(other.copy(disc = null)).isEmpty())
+        assertTrue(match(other.copy(seconds = 200)).isEmpty())
+        assertEquals("a", match(other).single().second.uri.substringAfterLast('/'))
+    }
+
+    @Test fun `a late library count cannot bring back listening history after disconnect`() = station {
+        val services = ctx.serviceSongs.services!!
+        assistant.setup = { command, _ -> if (command == "config/providers") 200 to
+            """[{"instance_id":"mine","domain":"apple_music","type":"music","enabled":true,"status":"loaded","access":{"owner":"member"}}]""" else null }
+        services.look()
+        fun count() = ctx.db.read { long("SELECT COUNT(*) FROM service_taste WHERE user_id=?", user) }
+        services.plays(user, mapOf("artist" to 1.0))
+        assertEquals(1L, count())
+        assistant.setup = { _, _ -> null }
+        services.look()
+        services.plays(user, mapOf("artist" to 1.0))
+        assertEquals(0L, count())
     }
 
     @Test fun `opening ahead neither starts a restricted song nor takes the current song's place`() = station {

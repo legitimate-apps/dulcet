@@ -42,10 +42,10 @@ import com.legitimateapps.dulcet.ui.streamingServiceName
 
 /** The service a song is played from, between the player's times. */
 @Composable
-internal fun TvServiceMark(service: String) {
+internal fun TvServiceMark(service: String, provider: String) {
     Row(Modifier.testTag("tv.player.service"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(TvSpacing.xs)) {
         Icon(DulcetIcons.MusicNote, null, Modifier.size(TV_CONTROL_ICON), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(streamingServiceName(service), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        Text(streamingServiceName(service, provider), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
 }
 

@@ -94,6 +94,11 @@ public interface AccountCredentialCipher {
     fun delete(id: String)
 }
 
+internal suspend fun <T> AccountCredentialStore.onStorage(work: suspend () -> T): T =
+    if (this is AndroidAccountCredentialStore)
+        kotlinx.coroutines.withContext(com.legitimateapps.dulcet.core.AndroidPlaybackStorage.accountDispatcher) { work() }
+    else work()
+
 public class AndroidAccountCredentialStore public constructor(
     context: Context,
     private val cipher: AccountCredentialCipher,
@@ -150,11 +155,17 @@ public class AndroidAccountCredentialStore public constructor(
         throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed, failure)
     }
 
+    internal fun version(id: String): String? = recordVersion(applicationContext, id)
+
     override fun activate(id: String): StoredAccount? {
         if (id !in savedAccountIds()) return null
         val account = load(id)
-        if (!preferences.edit().putString(ACTIVE_ACCOUNT_KEY, id).commit())
+        val previous = activeAccountId()
+        if (!preferences.edit().putString(ACTIVE_ACCOUNT_KEY, id).commit()) {
+            // Even a failed disk commit changes the in-process selection.
+            preferences.edit().putString(ACTIVE_ACCOUNT_KEY, previous).apply()
             throw CredentialStoreException(CredentialStoreException.Reason.PersistenceFailed)
+        }
         return account
     }
 
@@ -300,8 +311,7 @@ public class AndroidAccountCredentialStore public constructor(
     }
 
     internal fun resumeDownloads(id: String) {
-        com.legitimateapps.dulcet.downloads.AndroidDownloads.controller(applicationContext, this)
-            ?.takeIf { it.providerInstanceId == id }?.resumeAfterSignIn()
+        com.legitimateapps.dulcet.downloads.AndroidDownloads.controller(applicationContext, this, id)?.resumeAfterSignIn()
     }
 
     override fun activeAccountId(): String? = preferences.getString(ACTIVE_ACCOUNT_KEY, null)

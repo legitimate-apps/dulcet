@@ -9,6 +9,8 @@ import SwiftUI
     private(set) var isShown = false
     /// Streaming Services over the player, with its own way back to it.
     var isConnecting = false
+    var otherPerson: String?
+    var confirmAccount: DulcetStreamingServices?
 
     @ObservationIgnored private weak var store: DulcetPresentationStore?
     @ObservationIgnored var notes: UserDefaults = .standard
@@ -65,7 +67,7 @@ import SwiftUI
         guard looking == nil, !hasAnswer, let station, let services, isDue() else { return }
         looking = Task { [weak self] in
             await services.refresh()
-            let finds = !Task.isCancelled && services.isOffered && services.connections.isEmpty ? await services.finds(station.id) : nil
+            let finds = !Task.isCancelled && services.isOffered && !services.canPlay ? await services.finds(station.id) : nil
             guard !Task.isCancelled, let self else { return }
             self.looking = nil
             guard let finds else { return }
@@ -75,7 +77,7 @@ import SwiftUI
     }
 
     private func show() {
-        guard brings, isDue(), services?.isOffered == true, services?.connections.isEmpty == true, isInFront() else { return }
+        guard brings, isDue(), services?.isOffered == true, services?.canPlay == false, isInFront() else { return }
         isShown = true; seen = 0; seenSince = .now
         keep { $0.shown = .now }
     }
@@ -155,13 +157,25 @@ import SwiftUI
 }
 
 /// `dulcet://services/#s=…`, the square on a television: it opens Streaming Services on a phone that is signed in to the same server.
-/// It names that server and carries nothing else, no account and no address.
-enum DulcetServicesLink {
+/// Newer servers also identify the person. Only the id decides, since two people can have the same name.
+public enum DulcetServicesLink {
     /// The development app on the phone has a scheme of its own, and a television has none to go by.
-    private static let scheme = Bundle.main.bundleIdentifier?.contains(".dev") == true ? "dulcet-dev" : "dulcet"
+    public static let scheme = Bundle.main.bundleIdentifier?.contains(".dev") == true ? "dulcet-dev" : "dulcet"
 
     @MainActor static func text(for store: DulcetPresentationStore) -> String {
-        scheme + "://services/" + (server(of: store).map { "#s=" + $0 } ?? "")
+        let page = scheme + "://services/"
+        guard let server = server(of: store) else { return page }
+        let base = page + "#s=" + server
+        guard let services = store.librarySession?.streamingServices,
+              let person = services.person, !person.isEmpty else { return base }
+        let bound = base + "&person=" + encode(person)
+        guard let name = services.personName, !name.isEmpty else { return bound }
+        let named = bound + "&personName=" + encode(name)
+        return named.utf8.count <= 600 ? named : bound
+    }
+
+    private static func encode(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "-_."))) ?? ""
     }
 
     /// The instance the server says it is, out of its identity, `["dulcet","…"]`.
@@ -169,7 +183,7 @@ enum DulcetServicesLink {
         guard case let .connected(account) = store.snapshot.accountConnection,
               let parts = try? JSONDecoder().decode([String].self, from: Data(account.serverIdentity.utf8)), parts.count == 2,
               !parts[1].isEmpty else { return nil }
-        return parts[1].addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "-_.")))
+        return encode(parts[1])
     }
 }
 
@@ -185,7 +199,7 @@ struct DulcetServicesLinkOpener: ViewModifier {
 
     func body(content: Content) -> some View {
         content.task(id: Turn(link: link, connection: link == nil ? nil : store.snapshot.accountConnection)) {
-            guard case let .services(server) = link else { return }
+            guard case let .services(server, person, name) = link else { return }
             switch store.snapshot.accountConnection {
             case .saved, .connecting:
                 guard (try? await Task.sleep(for: .seconds(10))) != nil else { return }
@@ -193,10 +207,22 @@ struct DulcetServicesLinkOpener: ViewModifier {
                 guard let server, server == DulcetServicesLink.server(of: store), let services = store.librarySession?.streamingServices else { break }
                 await services.refresh()
                 guard !Task.isCancelled else { return }
+                guard store.librarySession?.streamingServices === services else { return }
+                if person != nil, services.person == nil { break }
+                if let person, person != services.person {
+                    link = nil
+                    closeAccount()
+                    store.serviceHint.otherPerson = name ?? person
+                    return
+                }
                 guard services.isOffered else { break }
                 link = nil
                 closeAccount()
-                store.serviceHint.connect()
+                if person == nil {
+                    store.serviceHint.confirmAccount = services
+                } else {
+                    store.serviceHint.connect()
+                }
                 return
             case .idle, .failed: break
             }
@@ -275,6 +301,10 @@ private struct DulcetServiceHintSheet: ViewModifier {
     private var hint: DulcetServiceHint { store.serviceHint }
     let isActive: Bool
 
+    private var confirmName: String {
+        hint.confirmAccount?.personName ?? store.librarySession?.account?.username ?? ""
+    }
+
     private var isPresented: Binding<Bool> {
         Binding(get: { isActive && hint.isConnecting == true }, set: { if !$0 { hint.isConnecting = false } })
     }
@@ -300,6 +330,21 @@ private struct DulcetServiceHintSheet: ViewModifier {
                     .environment(\.dulcetCloseAccount) { hint.isConnecting = false }
 #endif
             }
+        }
+        .alert(DulcetStrings.streamingConfirmAccount(confirmName),
+               isPresented: Binding(get: { isActive && hint.confirmAccount != nil }, set: { if !$0 { hint.confirmAccount = nil } }),
+               presenting: hint.confirmAccount) { services in
+            Button(DulcetStrings.streamingContinue) {
+                if store.librarySession?.streamingServices === services { hint.connect() }
+            }
+            Button(DulcetStrings.cancel, role: .cancel) {}
+        }
+        .alert(DulcetStrings.streamingOtherPerson(hint.otherPerson), isPresented: Binding(
+            get: { isActive && hint.otherPerson != nil }, set: { if !$0 { hint.otherPerson = nil } }
+        )) {
+            Button(DulcetStrings.close, role: .cancel) {}
+        } message: {
+            Text(DulcetStrings.streamingOtherPersonHelp(hint.otherPerson))
         }
 #endif
     }

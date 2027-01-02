@@ -33,7 +33,7 @@ public class AppleStreamingServicesClient(private val reader: AppleLibraryReader
             }
         }
 
-    public fun connect(service: String, completion: (AppleStreamingStepOutcome) -> Unit): AppleLibraryReaderOperation = answer(completion, ::AppleStreamingStepOutcome) { it.connect(service) }
+    public fun connect(service: String, app: String, completion: (AppleStreamingStepOutcome) -> Unit): AppleLibraryReaderOperation = answer(completion, ::AppleStreamingStepOutcome) { it.connect(service, app) }
 
     public fun step(id: String, completion: (AppleStreamingStepOutcome) -> Unit): AppleLibraryReaderOperation = answer(completion, ::AppleStreamingStepOutcome) { it.step(id) }
 

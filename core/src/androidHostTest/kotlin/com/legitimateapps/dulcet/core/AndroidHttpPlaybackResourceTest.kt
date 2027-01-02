@@ -353,7 +353,7 @@ class AndroidHttpPlaybackResourceTest {
         val metadata = setOf("v", "c", "f", "id")
         assertEquals(setOf("u", "t", "s"), query.keys - metadata)
         assertTrue((query.keys - metadata).all { it in ANDROID_PLAYBACK_CREDENTIAL_QUERY_NAMES })
-        assertEquals(setOf("u", "t", "s", "p"), ANDROID_PLAYBACK_CREDENTIAL_QUERY_NAMES)
+        assertEquals(setOf("u", "t", "s", "p", "apikey"), ANDROID_PLAYBACK_CREDENTIAL_QUERY_NAMES)
         assertEquals(listOf(USER), query["u"])
         assertEquals(listOf(TOKEN), query["t"])
         assertEquals(listOf(SALT), query["s"])

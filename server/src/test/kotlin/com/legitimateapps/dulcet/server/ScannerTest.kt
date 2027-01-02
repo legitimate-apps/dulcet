@@ -75,6 +75,30 @@ class ScannerTest {
         assertEquals(listOf(7L), shown, "later additions come at once")
     }
 
+    @Test fun aFlatFirstImportListsTheFolderOnceAndReadsEachPartAsItIsNow() {
+        val template = music.resolve("00.flac")
+        Fixtures.track(template, 0.2, mapOf("album" to "First", "artist" to "One"))
+        for (n in 1..19) Files.copy(template, music.resolve(n.toString().padStart(2, '0') + ".flac"))
+        var walks = 0
+        val sizes = mutableListOf<Int>()
+        val scanner = com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music, com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe),
+            firstPart = 2, rehearsedChanges = 5, deviceOf = { walks++; null }, afterCatalogCommit = {
+                sizes.add(it.trackIds.size)
+                if (sizes.size == 1) {
+                    Fixtures.track(music.resolve("02.flac"), 0.4, mapOf("album" to "Second", "artist" to "One"))
+                    Files.delete(music.resolve("19.flac"))
+                }
+            })
+        assertEquals(19, scanner.scan()!!.added)
+        assertEquals(1, walks)
+        assertEquals(listOf(2, 4, 5, 5, 3), sizes)
+        ctx.db.read {
+            assertEquals("Second", string("SELECT album FROM track WHERE path='02.flac'"))
+            assertEquals(19L, long("SELECT song_count FROM artist WHERE name='One'"))
+            assertEquals(2L, long("SELECT album_count FROM artist WHERE name='One'"))
+        }
+    }
+
     @Test
     fun moreNewSongsThanOneWriteTakesComeInParts() {
         Fixtures.track(music.resolve("First/01.mp3"), tags = mapOf("title" to "First", "album" to "First"))
@@ -217,6 +241,192 @@ class ScannerTest {
     private fun credit(artist: String, album: String) {
         put("Record/01.flac", 0.4, song + mapOf("artist" to artist, "album" to album))
         ctx.scanner.scan(force = false)
+    }
+
+    @Test fun mixedTagsKeepOneArtistAndAlbumInEitherOrder() {
+        for (n in 1..2) {
+            for (tagged in 1..2) {
+                val tags = mapOf("artist" to "Act $tagged", "album" to "One")
+                put("$tagged/$n.flac", 0.2, if (tagged == n) tags + ("MUSICBRAINZ_ARTISTID" to "id-$tagged") else tags)
+            }
+            ctx.scanner.scan()
+            ctx.db.read {
+                assertEquals(listOf(n, n), query("SELECT song_count FROM artist") { it.int("song_count") })
+                assertEquals(listOf(n, n), query("SELECT song_count FROM album") { it.int("song_count") })
+                assertEquals(0L, long("SELECT COUNT(*) FROM track WHERE artist_id<>album_artist_id"))
+            }
+        }
+        val head = ctx.journal.head()
+        ctx.db.write { execute("DELETE FROM meta WHERE key='credit_groups_v3'") }
+        assertEquals(4, ctx.scanner.scan(false)!!.unchanged)
+        assertEquals(0L, ctx.db.read { long("SELECT COUNT(*) FROM api_journal WHERE seq>? AND type IN ('artist','album','track')", head) })
+    }
+
+    private fun tagged(album: String, n: Int, name: String, id: String?) {
+        val tags = mapOf("artist" to name, "album_artist" to name, "album" to album, "track" to "$n")
+        put("$album/$n.flac", 0.2, if (id == null) tags else tags + ("MUSICBRAINZ_ARTISTID" to (people[id] ?: id)))
+    }
+
+    private val people = mapOf("a" to "0a0a0a0a-0000-4000-8000-000000000001", "b" to "0b0b0b0b-0000-4000-8000-000000000002")
+
+    @Test fun onlyAMusicBrainzIdSaysWhoSomebodyIs() {
+        tagged("One", 1, "Same", "a")
+        tagged("Two", 1, "Same", "5f7VJjfbwm532GiveGC0ZK")
+        tagged("Three", 1, "Same", people.values.joinToString("/"))
+        tagged("Mix One", 1, "Various Artists", "a")
+        tagged("Mix Two", 1, "Various Artists", "b")
+        ctx.scanner.scan()
+        assertEquals(listOf(2, 3), ctx.db.read { query("SELECT song_count FROM artist ORDER BY song_count") { it.int("song_count") } })
+    }
+
+    @Test fun onlyUnambiguousNamesShareAnIdAcrossParts() {
+        tagged("A", 1, "First", "a")
+        tagged("B", 1, "Alias", "a")
+        tagged("B", 2, "Alias", null)
+        tagged("C", 1, "Duo;Guest", "a")
+        com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music, com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe),
+            firstPart = 1).scan()
+        fun artists() = ctx.db.read { query("SELECT song_count FROM artist ORDER BY song_count") { it.int("song_count") } }
+        assertEquals(listOf(1, 1, 3), artists())
+        tagged("A", 2, "First", "b")
+        ctx.scanner.scan()
+        assertEquals(listOf(1, 1, 2, 2), artists(), "a conflicting name no longer lends its id to the alias")
+    }
+
+    @Test fun onlyWholeAlbumsSeparateNamesAndALaterSongCanReuniteThem() {
+        for (n in 1..3) tagged("One", n, "Same", "a")
+        tagged("Mixed", 1, "Same", "b")
+        tagged("Mixed", 2, "Same", null)
+        ctx.scanner.scan()
+        val original = ctx.db.read { string("SELECT id FROM artist")!! }
+        assertEquals(5L, ctx.db.read { long("SELECT song_count FROM artist WHERE id=?", original) })
+        tagged("Two", 1, "Same", "b")
+        ctx.scanner.scan()
+        val other = ctx.db.read {
+            val id = string("SELECT artist_id FROM track WHERE album='Two'")!!
+            assertTrue(id != original)
+            assertEquals(original, string("SELECT artist_id FROM track WHERE path='Mixed/2.flac'"))
+            assertEquals(0L, long("SELECT COUNT(*) FROM track WHERE artist_id<>album_artist_id"))
+            id
+        }
+        for (n in 2..3) tagged("Two", n, "Same", "b")
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals(other, string("SELECT artist_id FROM track WHERE path='Mixed/2.flac'"))
+            assertEquals(original, string("SELECT artist_id FROM track WHERE album='One'"))
+        }
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write { execute("INSERT INTO annotation VALUES (?,'artist',?,123,4,7,456)", user.id, original) }
+        tagged("Two", 4, "Same", null)
+        ctx.scanner.scan()
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals(9L, long("SELECT song_count FROM artist WHERE id=?", other))
+            assertEquals(7L, long("SELECT play_count FROM annotation WHERE item_id=? AND starred=123 AND rating=4", other))
+            assertEquals(1L, long("SELECT COUNT(*) FROM api_journal WHERE type='artist' AND id=? AND reason='merged'", original))
+        }
+    }
+
+    @Test fun marksFoldOnlyOnLatinLetters() {
+        val names = listOf("か", "が", "か\u3099", "A", "Å", "А", "Peña Band", " PENA   band ", "Nörth", "North")
+        for ((i, name) in names.withIndex()) put("$i/song.flac", 0.2, mapOf("artist" to name, "album" to "One"))
+        ctx.scanner.scan()
+        ctx.db.read {
+            val ids = query("SELECT parent_dir,artist_id FROM track") { it.string("parent_dir").toInt() to it.string("artist_id") }.toMap()
+            assertEquals(6, ids.values.toSet().size)
+            assertEquals(6L, long("SELECT COUNT(*) FROM album"))
+            assertEquals(2L, long("SELECT COUNT(*) FROM artist WHERE search='か'"))
+            assertEquals(ids[1], ids[2])
+            assertEquals(ids[3], ids[4])
+            assertTrue(ids[3] != ids[5])
+            assertEquals(ids[6], ids[7])
+            assertEquals(ids[8], ids[9])
+        }
+    }
+
+    @Test fun theFirstUnchangedScanSeparatesOldCreditsWithoutLosingTheSavedArtist() {
+        for (n in 1..2) put("$n/song.flac", 0.2, mapOf("artist" to "か", "album" to "One"))
+        ctx.scanner.scan()
+        val user = ctx.users.create("reader", "pw", false)
+        val old = ctx.db.read { string("SELECT id FROM artist")!! }
+        ctx.db.write {
+            execute("INSERT INTO annotation VALUES (?,'artist',?,123,4,7,456)", user.id, old)
+            execute("UPDATE track SET artist='が',album_artist='が' WHERE parent_dir='2'")
+            execute("UPDATE track_artist SET name='が' WHERE track_id IN (SELECT id FROM track WHERE parent_dir='2')")
+            execute("DELETE FROM meta WHERE key=?", "credit_groups_v3")
+        }
+        assertEquals(2, ctx.scanner.scan(false)!!.unchanged)
+        ctx.db.read {
+            assertEquals(2L, long("SELECT COUNT(*) FROM artist"))
+            assertEquals(2L, long("SELECT COUNT(*) FROM album"))
+            assertEquals(7L, long("SELECT play_count FROM annotation JOIN artist ON item_id=id WHERE id=? AND starred=123", old))
+        }
+    }
+
+    @Test fun aCompilationKeepsTheOldFavouriteAndNeverTakesAnotherFoldersSongs() {
+        fun performer(folder: String, n: Int, track: Int) =
+            put("$folder/$n.flac", 0.2 + n * 0.1, mapOf("album" to "Greatest Hits", "artist" to "Act $n", "track" to "$track"))
+        performer("First", 1, 1)
+        performer("First", 2, 1)
+        ctx.scanner.scan()
+        val albums = ctx.db.read { query("SELECT id FROM api_album_issued ORDER BY ordinal") { it.string("id") } }
+        assertEquals(2, albums.size, "two track ones contradict a compilation")
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write {
+            execute("INSERT INTO annotation VALUES (?,'album',?,123,4,7,456)", user.id, albums.last())
+            // An earlier scan stored the two performers as album artists and no tag provenance.
+            execute("DELETE FROM track_album_credit")
+            execute("DELETE FROM meta WHERE key='credit_groups_v3'")
+            execute("UPDATE track SET track_no=2 WHERE path='First/2.flac'")
+        }
+        assertEquals(2, ctx.scanner.scan(false)!!.unchanged)
+        performer("Second", 1, 1)
+        performer("Second", 2, 2)
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals(2L, long("SELECT COUNT(*) FROM album WHERE compilation=1 AND song_count=2 AND album_artist=?", VARIOUS_ARTISTS))
+            assertEquals(2L, long("SELECT COUNT(DISTINCT album_id) FROM track"))
+            assertEquals(1L, long("SELECT COUNT(DISTINCT album_id) FROM track WHERE parent_dir='First'"))
+            assertEquals(albums.first(), string("SELECT album_id FROM track WHERE parent_dir='First'"))
+            assertEquals(albums.first(), string("SELECT item_id FROM annotation WHERE starred=123 AND play_count=7"))
+            assertEquals("merged", string("SELECT reason FROM api_identity WHERE id=?", albums.last()))
+        }
+    }
+
+    @Test fun aLaterPartCanCompleteOrContradictACompilation() {
+        for (n in 1..4) put("Mix/$n.flac", 0.2, mapOf("album" to "Mix", "artist" to "Act $n", "track" to ((n - 1) % 3 + 1).toString()))
+        val counts = mutableListOf<Long>()
+        com.legitimateapps.dulcet.server.scan.Scanner(ctx.db, music, com.legitimateapps.dulcet.server.scan.Probe(Fixtures.ffprobe),
+            firstPart = 1, afterCatalogCommit = {
+                counts.add(ctx.db.read { long("SELECT COUNT(*) FROM track WHERE compilation=1") })
+            }).scan()
+        assertEquals(listOf(0L, 3L, 0L), counts)
+        assertEquals(4L, ctx.db.read { long("SELECT COUNT(*) FROM album") })
+    }
+
+    @Test fun untaggedRecordingsBelongToTheirOwnFolders() {
+        for (path in listOf("First/1.flac", "First/2.flac", "Second/1.flac")) put(path, 0.2, emptyMap())
+        ctx.scanner.scan()
+        ctx.db.read {
+            assertEquals(listOf(1, 2), query("SELECT song_count FROM album WHERE name=? ORDER BY song_count", UNKNOWN_ALBUM) { it.int("song_count") })
+            assertEquals(1L, long("SELECT COUNT(DISTINCT album_id) FROM track WHERE parent_dir='First'"))
+        }
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write {
+            val old = string("SELECT album_id FROM track WHERE parent_dir='Second'")!!
+            execute("UPDATE track SET album_id=?", old)
+            execute("DELETE FROM album_artist WHERE album_id<>?", old)
+            execute("DELETE FROM album WHERE id<>?", old)
+            execute("DELETE FROM api_group_identity WHERE type='album'")
+            execute("INSERT INTO api_group_identity VALUES('album',?,?)", Ids.of("album", fold(UNKNOWN_ARTIST), fold(UNKNOWN_ALBUM)), old)
+            execute("INSERT INTO annotation VALUES (?,'album',?,123,4,7,456)", user.id, old)
+            execute("DELETE FROM meta WHERE key='credit_groups_v3'")
+        }
+        assertEquals(3, ctx.scanner.scan(false)!!.unchanged)
+        ctx.db.read {
+            assertEquals(2L, long("SELECT COUNT(*) FROM album"))
+            assertEquals("First", string("SELECT parent_dir FROM track JOIN annotation ON album_id=item_id WHERE starred=123 AND rating=4 AND play_count=7"))
+        }
     }
 
     @Test fun aLaterAlbumCanUseTheFormerArtistAndTitle() {
@@ -701,6 +911,28 @@ class ScannerTest {
         assertTrue(idAt("C/02.flac") !in listOf(null, id))
     }
 
+    @Test fun aFormatUpgradeSeenBeforeTheOldFileGoesNeverNeedsASecondId() {
+        put("A/02.mp3", 1.0)
+        ctx.scanner.scan()
+        val id = idAt("A/02.mp3")!!
+        val user = ctx.users.create("reader", "pw", false)
+        ctx.db.write {
+            execute("INSERT INTO annotation VALUES (?,'song',?,123,4,7,456)", user.id, id)
+            execute("INSERT INTO playlist VALUES ('pl',?,'Mine','',0,1,1)", user.id)
+            execute("INSERT INTO playlist_track VALUES ('pl',0,?)", id)
+        }
+        put("A/02.flac", 1.2)
+        repeat(2) {
+            ctx.scanner.scan(false)
+            assertNull(idAt("A/02.flac"))
+            assertEquals(id, idAt("A/02.mp3"))
+        }
+        drop("A/02.mp3")
+        ctx.scanner.scan(false)
+        assertEquals(id, idAt("A/02.flac"))
+        assertEquals(7L, ctx.db.read { long("SELECT play_count FROM annotation JOIN playlist_track ON track_id=item_id WHERE item_id=? AND starred=123", id) })
+    }
+
     @Test fun aSongWhoseFolderHasAnotherCopyIsNotRemembered() {
         put("A/02.mp3", 1.0)
         put("A/02.flac", 1.1)
@@ -820,7 +1052,8 @@ class ScannerTest {
             assertEquals(0L, ctx.db.read { long("SELECT COUNT(*) FROM library_item WHERE item_id=?", other) }, case.name)
             Files.createDirectories(music.resolve(first).parent)
             Files.copy(copy, music.resolve(first))
-            ctx.scanner.scan()
+            // Beside its replacement it could still be on its way out or in, which takes three more scans to rule out.
+            repeat(if (case.name == "Folder") 4 else 1) { ctx.scanner.scan() }
             assertEquals(album to other, albumAt(first) to albumAt(next), "${case.name}: the first release is back beside it")
             drop(first); drop(next)
             ctx.scanner.scan()

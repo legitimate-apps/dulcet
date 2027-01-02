@@ -138,9 +138,10 @@ struct DulcetLibraryLineRow: View {
     let title: String
 
     var body: some View {
-        if page != nil, DulcetLargePageTitle.standsInPage {
+        if page != nil, DulcetLargePageTitle.standsInPage(title) {
             Text(title)
                 .font(.largeTitle.bold())
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
                 .dulcetDetailTitleMarker()
                 .padding(.bottom, line == nil ? DulcetSpacing.md : 0)

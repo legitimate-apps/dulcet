@@ -1038,6 +1038,7 @@ struct DulcetSearchView: View {
                         .contextMenu {
                             DulcetSearchResultMenuItems(result: result, readerRow: row) { activate(result.id) }
                         }
+                        .dulcetSongShareHost()
                         .modifier(DulcetSearchRowQueueDrag(result: result, isUnavailableOffline: row?.isUnavailableOffline == true))
                         DulcetSearchRestButton(result: result)
                         if result.kind == .album, let target = addTarget(row) {
@@ -1327,6 +1328,9 @@ private struct DulcetSearchResultMenuItems: View {
                 )
             }
         case .album:
+#if !os(tvOS)
+            if let item = DulcetReaderItem(found: result, row: readerRow) { DulcetShareCollectionMenuItem(item: item) }
+#endif
             Button(DulcetStrings.goToAlbum, systemImage: "square.stack", action: onActivate)
         case .artist:
             Button(DulcetStrings.goToArtist, systemImage: "music.mic", action: onActivate)
@@ -1484,6 +1488,7 @@ private struct DulcetSearchResultIdentity: View {
         }
         .frame(minHeight: DulcetMetrics.rowMinHeight(artwork: true))
         .contextMenu { menuItems }
+        .dulcetSongShareHost()
     }
 
     @ViewBuilder private var menuItems: some View {

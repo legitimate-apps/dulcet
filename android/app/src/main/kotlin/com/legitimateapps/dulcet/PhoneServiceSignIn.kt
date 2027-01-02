@@ -44,6 +44,7 @@ internal fun ServiceSignIn(url: String, cookies: List<ServiceCookie>, modifier: 
     // Signed in: what the service shows next, its home page or an advertisement, is nothing anybody came for.
     var signedIn by remember(url) { mutableStateOf(false) }
     var atHome by remember(url) { mutableStateOf(false) }
+    var came by remember(url) { mutableStateOf(false) }
     BackHandler(enabled = inside && !signedIn) { page?.goBack() }
     LaunchedEffect(url, page) {
         val view = page ?: return@LaunchedEffect
@@ -63,14 +64,14 @@ internal fun ServiceSignIn(url: String, cookies: List<ServiceCookie>, modifier: 
         }
     }
     Box(modifier, contentAlignment = Alignment.Center) {
-        AndroidView(factory = { context -> ServiceSignInView(context, url) { inside = it }.also { page = it } },
+        AndroidView(factory = { context -> ServiceSignInView(context, url, { came = true }) { inside = it }.also { page = it } },
             modifier = Modifier.fillMaxSize().alpha(if (signedIn || atHome) 0f else 1f), onRelease = { it.forget() })
-        if (signedIn || atHome) CircularProgressIndicator()
+        if (signedIn || atHome || !came) CircularProgressIndicator()
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
-internal class ServiceSignInView(context: Context, private val start: String,
+internal class ServiceSignInView(context: Context, private val start: String, private val came: () -> Unit,
                                  private val placeChanged: (canGoBack: Boolean) -> Unit) : FrameLayout(context) {
     private val windows = mutableListOf<WebView>()
     private var forgotten = false
@@ -94,6 +95,7 @@ internal class ServiceSignInView(context: Context, private val start: String,
             // A page that would open another app stays where it is.
             override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest) =
                 request.url.scheme != "https" && request.url.scheme != "http"
+            override fun onPageCommitVisible(view: WebView, url: String?) { if (!forgotten) came() }
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) = tellPlace()
         }
         view.webChromeClient = object : WebChromeClient() {

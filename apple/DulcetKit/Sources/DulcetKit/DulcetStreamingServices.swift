@@ -7,12 +7,23 @@ public struct DulcetStreamingConnection: Identifiable, Hashable, Sendable {
     public let id: String
     public let service: String
     public let account: String?
+    public let label: String?
+    public let sharedBy: String?
     /// False when somebody shares it with this person.
     public let isOwn: Bool
     public let isWorking: Bool
 
-    public init(id: String, service: String, account: String?, isOwn: Bool, isWorking: Bool) {
+    public init(id: String, service: String, account: String?, isOwn: Bool, isWorking: Bool, label: String? = nil, sharedBy: String? = nil) {
+        self.label = label; self.sharedBy = sharedBy
         self.id = id; self.service = service; self.account = account; self.isOwn = isOwn; self.isWorking = isWorking
+    }
+
+    var detail: String? {
+        let by = sharedBy?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let credit = by.isEmpty ? nil : DulcetStrings.streamingSharedBy(by)
+        let help = isOwn || credit != nil ? nil : isWorking ? DulcetStrings.streamingShared : DulcetStrings.streamingAskSharer
+        let words = [label, account == label ? nil : account, credit, help].compactMap { $0 }.filter { !$0.isEmpty }
+        return words.isEmpty ? nil : words.joined(separator: "\u{00A0}· ")
     }
 }
 
@@ -24,9 +35,12 @@ public struct DulcetStreamingPage: Hashable, Sendable {
     public let more: [String]
     /// How each service is shown.
     public let kinds: [DulcetStreamingKind]
+    public let person: String?
+    public let personName: String?
 
-    public init(connections: [DulcetStreamingConnection], available: [String], more: [String] = [], kinds: [DulcetStreamingKind] = []) {
+    public init(connections: [DulcetStreamingConnection], available: [String], more: [String] = [], kinds: [DulcetStreamingKind] = [], person: String? = nil, personName: String? = nil) {
         self.connections = connections; self.available = available; self.more = more; self.kinds = kinds
+        self.person = person; self.personName = personName
     }
 }
 
@@ -38,11 +52,13 @@ public struct DulcetStreamingKind: Hashable, Sendable {
     public let color: String?
     /// What somebody needs there, in a few words.
     public let needs: String?
+    public let needsApp: Bool
     /// False until a song of it has been heard.
     public let isTried: Bool
     public let symbolID: String?
 
-    public init(service: String, name: String, color: String?, needs: String?, isTried: Bool, symbolID: String?) {
+    public init(service: String, name: String, color: String?, needs: String?, isTried: Bool, symbolID: String?, needsApp: Bool = false) {
+        self.needsApp = needsApp
         self.service = service; self.name = name; self.color = color; self.needs = needs; self.isTried = isTried; self.symbolID = symbolID
     }
 
@@ -53,9 +69,11 @@ public struct DulcetStreamingKind: Hashable, Sendable {
     }
 
     /// The names servers gave, for the songs in the player and in Up Next, which name only the service.
-    private static let names = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
-    static func remember(_ kinds: [DulcetStreamingKind]) { names.withLock { held in for kind in kinds { held[kind.service] = kind.name } } }
-    static func name(of service: String) -> String? { names.withLock { $0[service] } }
+    private static let names = OSAllocatedUnfairLock<[String: [String: String]]>(initialState: [:])
+    static func remember(_ kinds: [String: DulcetStreamingKind], on server: String) {
+        names.withLock { $0[server] = kinds.mapValues(\.name) }
+    }
+    static func name(of service: String, on server: String) -> String? { names.withLock { $0[server]?[service] } }
 }
 
 /// One step of connecting a service, in the service's own words.
@@ -85,6 +103,9 @@ public struct DulcetStreamingStep: Identifiable, Hashable, Sendable {
         public let error: String?
         public let options: [Option]
 
+        /// A setting hardly anybody needs.
+        var isExtra: Bool { isAdvanced && !isRequired && error == nil }
+
         public init(id: String, kind: Kind, cookie: String? = nil, isWhole: Bool = false, label: String?, help: String?, link: URL?, linkTitle: String? = nil, isRequired: Bool, isAdvanced: Bool, value: String?, error: String?, options: [Option]) {
             self.id = id; self.kind = kind; self.cookie = cookie; self.isWhole = isWhole; self.label = label; self.help = help; self.link = link; self.linkTitle = linkTitle; self.isRequired = isRequired
             self.isAdvanced = isAdvanced; self.value = value; self.error = error; self.options = options
@@ -96,6 +117,10 @@ public struct DulcetStreamingStep: Identifiable, Hashable, Sendable {
     public let title: String?
     public let text: String?
     public let url: URL?
+    public let shortURL: URL?
+    public let homeOnly: Bool
+    public let person: String?
+    public let personName: String?
     public let code: String?
     /// Apple Music only: with it this device signs in by itself.
     public let developerToken: String?
@@ -105,9 +130,12 @@ public struct DulcetStreamingStep: Identifiable, Hashable, Sendable {
     /// Asks for nothing that is typed: the person signs in on the service's page, and what it leaves there is the answer.
     public var isSignIn: Bool { kind == .form && url != nil && fields.contains { $0.cookie != nil } }
 
-    public init(id: String, service: String, kind: Kind, title: String?, text: String?, url: URL?, code: String?, developerToken: String?, progress: String?, error: String?, fields: [Field]) {
+    public init(id: String, service: String, kind: Kind, title: String?, text: String?, url: URL?, code: String?, developerToken: String?, progress: String?, error: String?, fields: [Field],
+                shortURL: URL? = nil, person: String? = nil, personName: String? = nil, homeOnly: Bool = false) {
+        self.homeOnly = homeOnly
         self.id = id; self.service = service; self.kind = kind; self.title = title; self.text = text; self.url = url; self.code = code
         self.developerToken = developerToken; self.progress = progress; self.error = error; self.fields = fields
+        self.shortURL = shortURL; self.person = person; self.personName = personName
     }
 }
 
@@ -173,6 +201,8 @@ public final class DulcetStreamingServices {
     public private(set) var connections: [DulcetStreamingConnection] = []
     public private(set) var available: [String] = []
     private var more: [String] = []
+    private(set) var person: String?
+    private(set) var personName: String?
     private(set) var kinds: [String: DulcetStreamingKind] = [:]
     /// The service being connected, from the tap to its end.
     public private(set) var connecting: String?
@@ -204,9 +234,10 @@ public final class DulcetStreamingServices {
 
     func finds(_ station: String) async -> DulcetStationFinds? { await server.readStationFinds(station) }
     var notesKey: String { server.streamingNotesKey }
+    func name(of service: String) -> String { kinds[service]?.name ?? DulcetStreamedSong.name(of: service) }
 
     /// Empty where the server plays from no service: nothing about them is shown then.
-    public var isOffered: Bool { !available.isEmpty }
+    public var isOffered: Bool { !available.isEmpty || !more.isEmpty || !connections.isEmpty }
     /// Those not connected yet.
     public var offered: [String] { unconnected(available) }
     /// Those nobody has tried yet, for a place of their own.
@@ -298,8 +329,8 @@ public final class DulcetStreamingServices {
 
     private func take(_ page: DulcetStreamingPage?) {
         guard let page else { return }
-        if page.connections.isEmpty { arriving?.cancel(); arriving = nil; isArriving = false }
-        if hasRead, !Set(page.connections.filter(\.isWorking).map(\.id)).subtracting(connections.map(\.id)).isEmpty {
+        if !page.connections.contains(where: \.isWorking) { arriving?.cancel(); arriving = nil; isArriving = false }
+        if hasRead, !Set(page.connections.filter(\.isWorking).map(\.id)).subtracting(connections.filter(\.isWorking).map(\.id)).isEmpty {
             arriving?.cancel()
             isArriving = true; arrivals += 1
             arriving = Task { [weak self] in
@@ -308,11 +339,13 @@ public final class DulcetStreamingServices {
             }
         }
         hasRead = true; readAt = .now
+        person = page.person; personName = page.personName
         if connections != page.connections { connections = page.connections; songs.forget() }
         if available != page.available { available = page.available }
         if more != page.more { more = page.more }
         let known = Dictionary(page.kinds.map { ($0.service, $0) }) { first, _ in first }
-        if kinds != known { kinds = known; DulcetStreamingKind.remember(page.kinds) }
+        DulcetStreamingKind.remember(known, on: notesKey)
+        if kinds != known { kinds = known }
     }
 
     private func run(_ call: DulcetStreamingCall) {
@@ -333,12 +366,8 @@ public final class DulcetStreamingServices {
                     guard self.step != nil, missed < 5 else { self.cancel(); self.problem = DulcetStrings.serverProblemUnreachable; return }
                 }
                 guard let id = self.step?.id else { return }
-                // Keep the form intact while checking whether another device took over.
-                let editing = self.step?.kind == .form && !self.isSending
-                repeat {
-                    guard (try? await Task.sleep(for: .seconds(editing ? 6 : 2))) != nil else { return }
-                    next = await server.callStreamingStep(.read(id))
-                } while editing && next != nil && next?.kind != .failed && next?.kind != .done && !Task.isCancelled
+                guard (try? await Task.sleep(for: .seconds(self.step?.kind == .form ? 6 : 2))) != nil else { return }
+                next = await server.callStreamingStep(.read(id))
             }
         }
     }
@@ -353,13 +382,17 @@ public final class DulcetStreamingServices {
             return true
         case .failed:
             end()
-            problem = now.error ?? DulcetStrings.serverProblemRefused
+            problem = now.error ?? DulcetStrings.streamingEnded
             return true
         case .form, .wait:
-            step = now; isSending = false
+            if step != now { step = now }
+            isSending = false
             return false
         case .open:
-            guard isNew else { return false }
+            guard isNew else {
+                if step != now { step = now }
+                return false
+            }
             authorizing = now.id
             if let token = now.developerToken, let music = await appleMusic(token) {
                 guard !Task.isCancelled else { return true }

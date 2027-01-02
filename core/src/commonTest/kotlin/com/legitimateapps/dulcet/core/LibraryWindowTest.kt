@@ -352,6 +352,28 @@ class LibraryWindowTest {
     }
 
     @Test
+    fun cappedPagesWithoutAClockEndOnlyOnAnEmptyAnswer() = readerTest { env ->
+        env.server.lastScan = null
+        env.server.sendTotalCount = false
+        env.server.albumPageLimit = 50
+        val reader = env.reader(NO_LOOK_AHEAD)
+        reader.connect()
+        val pubs = Publications(env.server)
+        val handle = reader.open(grid, pubs)
+        advanceUntilIdle()
+        for (end in listOf(100, 200)) {
+            assertEquals(end, pubs.last.items.size)
+            assertFalse(pubs.last.atEnd)
+            handle.setViewport(end - 10, end - 1)
+            handle.loadMore()
+            advanceUntilIdle()
+        }
+        assertEquals(250, pubs.last.items.size)
+        assertTrue(pubs.last.atEnd)
+        assertEquals(LibraryCoverage.UnverifiedNoEpoch, pubs.last.coverage)
+    }
+
+    @Test
     fun theWindowCompletesOnTheTotalAndOnAConfirmedShortPage() = readerTest { env ->
         env.server.albums.subList(150, 250).clear()
         val reader = env.reader(NO_LOOK_AHEAD)

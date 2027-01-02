@@ -55,8 +55,11 @@ public data class SearchUiState(
 ) {
     val results: List<SearchResultItem> get() = rows.map { it.item }
 
-    /** The server's answer is still coming; the core decides, including for a query too short to send. */
-    val isLoading: Boolean get() = serverPending
+    /**
+     * The server's answer is still coming; the core decides, including for a query too short to send. Until it has
+     * said anything about what is in the field now, its last word was about fewer letters.
+     */
+    val isLoading: Boolean get() = serverPending || scope != null && query.isNotBlank() && answered.trim() != query.trim()
 
     val error: DomainError? get() = (scope as? AndroidLibrarySearchScope.DeviceServerFailed)?.error
 
@@ -99,7 +102,8 @@ public val SearchUiState.emptyState: SearchEmptyState?
             AndroidLibrarySearchScope.ReaderFailed -> SearchEmptyState.Failed(null)
             AndroidLibrarySearchScope.ServerAndDevice, AndroidLibrarySearchScope.DeviceWhileServerPending ->
                 SearchEmptyState.NoMatches
-            is AndroidLibrarySearchScope.DeviceOffline -> SearchEmptyState.NoMatchesOnDevice
+            // One letter is where a word starts, and the server wasn't asked about it.
+            is AndroidLibrarySearchScope.DeviceOffline -> SearchEmptyState.NoMatchesOnDevice.takeIf { query.trim().length > 1 }
             is AndroidLibrarySearchScope.DeviceServerFailed -> SearchEmptyState.Failed(current.error)
         }
     }

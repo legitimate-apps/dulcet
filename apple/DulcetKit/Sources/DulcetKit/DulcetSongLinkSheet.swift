@@ -10,12 +10,17 @@ final class DulcetSongLinkModel {
     enum Answer: Equatable {
         case looking
         case found(DulcetReaderSearchRow)
+        case album(DulcetReaderItem)
+        case playlist(DulcetProviderItemID)
         case missing
         /// The server could not be asked. It is asked again when it answers.
         case unreachable
     }
 
     let link: DulcetSongLink
+    private var collection: Answer?
+    private var generation: Int?
+    private var searching = false
     private let search = DulcetReaderSearchModel()
     /// A song once found stays: a later answer without it, as when the server goes away, takes nothing back.
     private var found: DulcetReaderSearchRow?
@@ -29,12 +34,44 @@ final class DulcetSongLinkModel {
     var publication: DulcetReaderSearchPublication? { search.current }
 
     func open(in session: DulcetLibrarySession) {
-        search.open(in: session, query: DulcetListenMatch.searchText(link.entry))
+        guard let id = link.collectionID else {
+            search.open(in: session, query: DulcetListenMatch.searchText(link.entry))
+            return
+        }
+        guard generation != session.readerGeneration else { return }
+        close()
+        generation = session.readerGeneration
+        let query: DulcetLibraryQuery = link.kind == .playlist ? .playlist(rawID: id) : .album(rawID: id)
+        session.resolveTracks(of: query, waitForFresh: true) { [weak self, weak session] _, window in
+            guard let self, let session, self.generation == session.readerGeneration else { return }
+            let item = window.header
+            if self.link.kind == .playlist {
+                // A cached copy can outlive permission to read it.
+                if window.freshness == .live, window.itemsState == .present, let item, item.kind == .playlist,
+                   !item.local, item.id.rawID == id, item.title == self.link.title {
+                    self.collection = .playlist(item.id)
+                } else {
+                    self.collection = .missing
+                }
+            } else if window.freshness == .live, let item, item.id.rawID == id, self.matches(item) {
+                self.collection = .album(item)
+            } else {
+                self.search.open(in: session, query: DulcetListenMatch.searchText(self.link.entry))
+                self.searching = true
+            }
+        }
+    }
+
+    private func matches(_ item: DulcetReaderItem) -> Bool {
+        item.kind == .album && DulcetListenMatch.confirms(title: item.displayTitle, artists: item.credits.map(\.name), link.entry)
     }
 
     func close() {
         search.close()
         // The next one to open it may be signed in to another account.
+        generation = nil
+        collection = nil
+        searching = false
         found = nil
         year = nil
         catalogue?.close()
@@ -51,7 +88,7 @@ final class DulcetSongLinkModel {
     func retry(in session: DulcetLibrarySession) { search.retry { session.reconnect() } }
 
     func take(_ publication: DulcetReaderSearchPublication?, isConnecting: Bool) {
-        guard let publication else { return }
+        guard link.kind == .song, let publication else { return }
         if let found {
             self.found = publication.rows.first { $0.id == found.id } ?? found
         } else {
@@ -69,8 +106,15 @@ final class DulcetSongLinkModel {
     }
 
     func answer(isConnecting: Bool) -> Answer {
+        if let collection { return collection }
+        if link.kind != .song && !searching { return .looking }
         if let found { return .found(found) }
         guard let publication, Self.isFinal(publication.scope, isConnecting: isConnecting) else { return .looking }
+        if link.kind == .album {
+            let albums = publication.rows.compactMap { DulcetReaderItem(found: $0.result, row: $0) }.filter { matches($0) }
+            if let album = albums.first(where: { $0.year == link.year }) ?? albums.first { return .album(album) }
+            return .missing
+        }
         return publication.scope == .serverAndDevice ? .missing : .unreachable
     }
 
@@ -178,6 +222,11 @@ struct DulcetSongLinkSheet: View {
             if case .found = answer, model.year == nil, let session = store.librarySession { model.readYear(in: session) }
         }
         .onChange(of: takesRequests) { _, _ in lookInCatalogue() }
+        .onChange(of: destination, initial: true) { _, route in
+            guard let route else { return }
+            onNavigate()
+            store.showReaderPage(route)
+        }
         .onChange(of: isConnecting) { _, isConnecting in model.take(model.publication, isConnecting: isConnecting) }
         // The playlists open over this sheet, which stands in front of the one the page has.
         .dulcetPlaylistSheets(store: store)
@@ -211,33 +260,60 @@ struct DulcetSongLinkSheet: View {
         lookInCatalogue()
     }
 
-    private var takesRequests: Bool { store.librarySession?.discoverPublication?.access.requestsAvailable == true }
+    private var takesRequests: Bool {
+        guard let access = store.librarySession?.discoverPublication?.access else { return false }
+        switch model.link.kind {
+        case .song: return access.requestsAvailable
+        case .album: return access.discoverAvailable && access.canSearch
+        case .playlist: return false
+        }
+    }
+
+    private var destination: DulcetReaderRoute? {
+        switch model.answer(isConnecting: isConnecting) {
+        case let .playlist(id): return .playlist(id)
+        case .missing where model.link.kind == .album && takesRequests:
+            if let id = model.link.releaseGroupID { return .discover(.album(mbid: id, releaseId: nil)) }
+            return model.catalogue?.album.map { .discover(.init(item: $0)) }
+        default: return nil
+        }
+    }
 
     private func lookInCatalogue() {
         let isMissing = model.answer(isConnecting: isConnecting) == .missing
-        model.lookInCatalogue(isMissing && takesRequests ? store.librarySession?.discover : nil)
+        model.lookInCatalogue(isMissing && takesRequests && model.link.releaseGroupID == nil ? store.librarySession?.discover : nil)
     }
 
     private var page: some View {
         let answer = model.answer(isConnecting: isConnecting)
         let row = if case let .found(row) = answer { row } else { DulcetReaderSearchRow?.none }
         let track = row?.result.playableTrack
+        let album = if case let .album(item) = answer { item } else { DulcetReaderItem?.none }
         return DulcetDetailHeader(
-            title: track?.title ?? model.link.title,
+            title: album?.displayTitle ?? track?.title ?? model.link.title,
             titleIdentifier: "dulcet.songLink.title",
-            metadata: albumLine(track, year: model.year, isLooking: answer == .looking),
+            metadata: albumLine(track, album: album, isLooking: answer == .looking),
             arrangement: .stacked,
             artworkSize: dynamicTypeSize.isAccessibilitySize
                 ? DulcetMetrics.detailHeaderAccessibilityArtworkMaxSize : DulcetSongLinkMetrics.coverSize
         ) { size in
-            if let track {
+            if let album {
+                Button {
+                    onNavigate()
+                    store.showAlbum(album.id)
+                } label: {
+                    DulcetArtworkView(artwork: album.artwork, size: size)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(DulcetStrings.goToAlbum)
+            } else if let track {
                 DulcetArtworkView(artwork: track.artwork, size: size)
             } else {
                 emptyCover(size: size, isLooking: answer == .looking)
             }
         } credit: {
             DulcetArtistLink(
-                credits: track?.credits.filter { $0.role == .artist }
+                credits: album?.credits ?? track?.credits.filter { $0.role == .artist }
                     ?? model.link.artists.map { DulcetCredit(role: .artist, name: $0, id: nil) },
                 onNavigate: onNavigate
             )
@@ -250,6 +326,17 @@ struct DulcetSongLinkSheet: View {
         } actions: {
             switch answer {
             case .looking, .found: actions(row: row, track: track)
+            case let .album(item):
+                albumActions(item)
+            case .playlist:
+                ProgressView()
+            case .missing where model.link.kind != .song:
+                if destination != nil || model.catalogue?.looking == true {
+                    ProgressView()
+                } else {
+                    message(model.link.kind == .album ? DulcetStrings.albumLinkMissing : DulcetStrings.playlistLinkMissing,
+                            detail: nil) { EmptyView() }
+                }
             case .missing:
                 message(DulcetStrings.songLinkMissing, detail: nil) {
                     if let catalogue = model.catalogue, let item = catalogue.album {
@@ -276,7 +363,14 @@ struct DulcetSongLinkSheet: View {
     }
 
     /// A line is kept free for it while the song is looked for, so that nothing moves when it is found.
-    private func albumLine(_ track: DulcetTrack?, year: Int?, isLooking: Bool) -> String {
+    private func albumLine(_ track: DulcetTrack?, album: DulcetReaderItem?, isLooking: Bool) -> String {
+        if model.link.kind != .song {
+            let year = album?.displayReleaseYear ?? model.link.year
+            let count = album?.songCount ?? model.link.songCount
+            return [model.link.owner, year.map { DulcetStrings.identifierNumber($0) }, count.map { DulcetStrings.trackCount($0) }]
+                .compactMap { $0 }.joined(separator: " · ")
+        }
+        let year = model.year
         let parts = [track?.albumTitle ?? model.link.album, year.map { DulcetStrings.identifierNumber($0) }]
             .compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? (isLooking ? " " : "") : parts.joined(separator: " \u{00B7} ")
@@ -295,7 +389,7 @@ struct DulcetSongLinkSheet: View {
             .frame(width: size, height: size)
             .overlay {
                 if isLooking {
-                    ProgressView().accessibilityLabel(DulcetStrings.songLinkLooking)
+                    ProgressView().accessibilityLabel(model.link.kind == .song ? DulcetStrings.songLinkLooking : model.link.title)
                 } else {
                     Image(systemName: "music.note")
                         .font(.largeTitle)
@@ -342,6 +436,17 @@ struct DulcetSongLinkSheet: View {
     }
 
     // MARK: The buttons, in their places before the song is found
+
+    private func albumActions(_ album: DulcetReaderItem) -> some View {
+        let target = DulcetPlayTarget.collection(.album, album.id)
+        return DulcetCollectionActions {
+            DulcetHeaderPlayAction(isCollectionAction: true, isPlaying: store.playsTarget(target)) {
+                store.pressPlay(target) { store.resolveAndPlay(album, shuffle: false) }
+            }
+        } secondary: {
+            DulcetHeaderShuffleAction(isEnabled: true) { store.resolveAndPlay(album, shuffle: true) }
+        }
+    }
 
     private func actions(row: DulcetReaderSearchRow?, track: DulcetTrack?) -> some View {
         let target = row.map { DulcetPlayTarget.song($0.id) }
@@ -429,6 +534,7 @@ final class DulcetSongLinkCatalogue {
     let discover: DulcetDiscoverModel
     /// Nil until it is found, and for good where the catalogue doesn't know it or is busy.
     private(set) var album: DulcetDiscoverItem?
+    private(set) var looking = true
     @ObservationIgnored private var earlierQuery: String?
     @ObservationIgnored private var asking: Task<Void, Never>?
 
@@ -440,6 +546,7 @@ final class DulcetSongLinkCatalogue {
         discover = DulcetDiscoverModel(reader: reader)
         discover.open()
         asking = Task { [weak self] in
+            defer { self?.looking = false }
             // The reader's first word comes a moment after it is opened.
             if self?.discover.publication == nil { try? await Task.sleep(for: .milliseconds(200)) }
             guard !Task.isCancelled else { return }
@@ -478,9 +585,7 @@ final class DulcetSongLinkCatalogue {
         for title in [link.album, link.title].compactMap({ $0 }) {
             let named = DulcetListenEntry(id: "", title: title, artists: link.artists, album: nil, seconds: nil, songID: "", serverToken: "")
             if let album = albums.first(where: { item in
-                DulcetListenMatch.confirms(DulcetTrack(
-                    id: item.id, title: item.title, artistNames: [item.artist].compactMap { $0 }, albumTitle: nil, duration: nil,
-                    artwork: .derived(seed: item.id, serverID: "", artworkKey: nil)), named)
+                DulcetListenMatch.confirms(title: item.title, artists: [item.artist].compactMap { $0 }, named)
             }) { return album }
         }
         return nil

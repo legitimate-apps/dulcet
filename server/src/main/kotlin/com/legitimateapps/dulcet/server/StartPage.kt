@@ -66,9 +66,14 @@ internal object StartPage {
 <a class="get" href="https://getdulcet.com/">I don’t have it yet</a>
 <p class="address">$address</p>
 </section>"""
+        return layout(body)
+    }
+
+    fun layout(body: String, title: String = "Dulcet", nonce: String? = null, style: String = ""): String {
+        val attribute = nonce?.let { " nonce=\"$it\"" }.orEmpty()
         return """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#0c1f1d"><title>Dulcet</title><link rel="icon" href="$icon"><style>$STYLE</style></head>
+<meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#0c1f1d"><title>$title</title><link rel="icon" href="$icon"><style$attribute>$STYLE$style</style></head>
 <body><header><img src="$icon" alt="" width="36" height="36"><span>Dulcet</span></header><main>$body
 </main></body></html>
 """

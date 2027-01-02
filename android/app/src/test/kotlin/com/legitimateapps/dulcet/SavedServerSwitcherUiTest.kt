@@ -58,16 +58,22 @@ class SavedServerSwitcherUiTest {
             compose.onNode(active and hasAnyAncestor(hasTestTag("account.server.${server.id}")), useUnmergedTree = true).assertExists()
             compose.onNodeWithTag("account.server.${server.id}").assertHasNoClickAction()
         }
+        fun awaitActive(server: StoredAccount, label: String) {
+            val active = hasContentDescription(context.getString(R.string.settings_server_active)) and
+                hasAnyAncestor(hasTestTag("account.server.${server.id}"))
+            waitOnMain(label, timeoutMillis = 5_000, compose = compose) {
+                store.activeAccountId() == server.id && compose.onAllNodes(active, useUnmergedTree = true).fetchSemanticsNodes().size == 1
+            }
+            assertActive(server)
+        }
         compose.onNodeWithTag("account.open").performClick()
         assertActive(b)
         compose.onNodeWithTag("account.server.${a.id}").performClick()
-        waitOnMain("active account switched to first server", timeoutMillis = 5_000, compose = compose) { store.activeAccountId() == a.id }
-        assertActive(a)
+        awaitActive(a, "active account switched to first server")
         assertEquals(setOf(a.id, b.id), store.savedAccountIds())
         // The account page stays open where the dialog dismissed: both switches are made in it.
         compose.onNodeWithTag("account.server.${b.id}").performClick()
-        waitOnMain("active account switched to second server", timeoutMillis = 5_000, compose = compose) { store.activeAccountId() == b.id }
-        assertActive(b)
+        awaitActive(b, "active account switched to second server")
         assertEquals(2, releases)
         compose.onNodeWithTag("account.add-server").performScrollTo().performClick()
         assertTrue(added)
