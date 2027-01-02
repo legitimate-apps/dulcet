@@ -842,7 +842,8 @@ class ScannerTest {
             assertEquals(0L, ctx.db.read { long("SELECT COUNT(*) FROM library_item WHERE item_id=?", other) }, case.name)
             Files.createDirectories(music.resolve(first).parent)
             Files.copy(copy, music.resolve(first))
-            ctx.scanner.scan()
+            // Beside its replacement it could still be on its way out or in, which takes three more scans to rule out.
+            repeat(if (case.name == "Folder") 4 else 1) { ctx.scanner.scan() }
             assertEquals(album to other, albumAt(first) to albumAt(next), "${case.name}: the first release is back beside it")
             drop(first); drop(next)
             ctx.scanner.scan()

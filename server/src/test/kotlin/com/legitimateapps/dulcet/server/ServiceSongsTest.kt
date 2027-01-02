@@ -63,15 +63,15 @@ class ServiceSongsTest {
         val state = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("https://internal.test/setup_flow/callback/1".toByteArray())
         val page = j("flow_id" to "one", "type" to "external", "url" to "https://service.test/?state=$state")
         assistant.setup = { command, _ -> if (command in setOf("config/providers/setup", "config/flows/get")) 200 to page.toString() else null }
-        val reply = client.get("https://home.test/music/rest/connectDulcetStreaming?u=listener&p=password&v=1.16.1&c=test&f=json&service=tidal") { header("Host", "home.test") }
+        val reply = client.get("https://localhost/music/rest/connectDulcetStreaming?u=listener&p=password&v=1.16.1&c=test&f=json&service=tidal") { header("Host", "home.test") }
         val step = Json.parseToJsonElement(reply.bodyAsText()).jsonObject.getValue("subsonic-response").jsonObject.getValue("dulcetStreamingStep").jsonObject
         val short = step.text("shortUrl")!!
         assertTrue(short.startsWith("https://away.test/listen/streaming/open/"))
         val target = step.text("url")!!
-        assertTrue(target in client.get(short) { header("Host", "away.test") }.bodyAsText())
+        assertTrue(target in client.get(short.replace("away.test", "localhost")) { header("Host", "away.test") }.bodyAsText())
         val callback = java.util.Base64.getUrlDecoder().decode(target.substringAfter("state=")).decodeToString()
         assertTrue(callback.startsWith("https://away.test/listen/streaming/callback/"))
-        assertEquals(HttpStatusCode.OK, client.get(callback) { header("Host", "away.test") }.status)
+        assertEquals(HttpStatusCode.OK, client.get(callback.replace("away.test", "localhost")) { header("Host", "away.test") }.status)
     }
 
     @Test fun `a scanned sign-in belongs to one person and expires when they change steps`() = station {
