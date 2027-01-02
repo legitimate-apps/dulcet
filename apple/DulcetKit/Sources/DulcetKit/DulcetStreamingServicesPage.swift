@@ -104,9 +104,7 @@ struct DulcetStreamingServicesPage: View {
 
     private func connected(_ connection: DulcetStreamingConnection) -> some View {
         let needsOwner = !connection.isOwn && !connection.isWorking
-        let name = connection.account?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let shared = name.isEmpty ? DulcetStrings.streamingAskSharer : DulcetStrings.streamingSharedBy(name)
-        return row(connection.service, account: needsOwner ? shared : connection.account) {
+        return row(connection.service, account: connection.detail) {
             if needsOwner {
                 Text(DulcetStrings.streamingNotWorking).dulcetForeground(.dangerIconOnWindow)
             } else if !connection.isOwn {

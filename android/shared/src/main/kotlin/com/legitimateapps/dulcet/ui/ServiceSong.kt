@@ -26,12 +26,20 @@ import com.legitimateapps.dulcet.core.DiscoverItem
 import com.legitimateapps.dulcet.core.DiscoverKind
 import com.legitimateapps.dulcet.core.DiscoverPublication
 import com.legitimateapps.dulcet.core.DiscoverTarget
+import com.legitimateapps.dulcet.core.StreamingConnection
 import com.legitimateapps.dulcet.core.WishFilter
 import com.legitimateapps.dulcet.core.WishRow
 import com.legitimateapps.dulcet.library.DiscoverWishlistSession
 import com.legitimateapps.dulcet.shared.R
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+
+@Composable
+public fun StreamingConnection.details(): List<String> {
+    val credit = sharedBy?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.streaming_shared_by, it) }
+    val help = if (!working && !own && credit == null) stringResource(R.string.streaming_ask_sharer) else null
+    return listOfNotNull(label, account, credit, help).filter { it.isNotBlank() }.distinct()
+}
 
 /** The names servers gave, for the songs in the player and in Up Next, which name only the service. */
 private val serverNames = mutableStateMapOf<String, Map<String, String>>()

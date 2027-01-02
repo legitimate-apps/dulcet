@@ -836,7 +836,9 @@ private fun TvScrubber(state: AndroidPlaybackState, playback: TvPlayerActions?) 
                 color = if (focused) MaterialTheme.colorScheme.primary else Color.Unspecified,
                 modifier = Modifier.testTag("tv.player.position"))
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                state.queue.getOrNull(state.currentIndex ?: -1)?.track?.service?.let { TvServiceMark(it) }
+                state.queue.getOrNull(state.currentIndex ?: -1)?.track?.let { track ->
+                    track.service?.let { TvServiceMark(it, track.providerInstanceId) }
+                }
             }
             Text(duration?.let(::clock).orEmpty(), style = MaterialTheme.typography.bodyMedium)
         }

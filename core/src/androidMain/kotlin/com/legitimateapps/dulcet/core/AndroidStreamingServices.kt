@@ -21,7 +21,7 @@ public class AndroidStreamingServices(private val reader: AndroidLibraryReader) 
 
     public fun disconnect(id: String, completion: (AndroidStreamingPageOutcome) -> Unit): Unit = page(completion) { it.disconnect(id) }
 
-    public fun connect(service: String, completion: (AndroidStreamingStepOutcome) -> Unit): Unit = step(completion) { it.connect(service) }
+    public fun connect(service: String, app: String, completion: (AndroidStreamingStepOutcome) -> Unit): Unit = step(completion) { it.connect(service, app) }
 
     public fun step(id: String, completion: (AndroidStreamingStepOutcome) -> Unit): Unit = step(completion) { it.step(id) }
 

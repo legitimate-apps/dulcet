@@ -316,15 +316,19 @@ internal fun PhoneApp(
     LaunchedEffect(routes.lastOrNull(), joining?.song) {
         if (routes.lastOrNull() != sharedAlbum || joining?.song != null) sharedTrack = null
     }
+    var confirmAccount by remember(library) { mutableStateOf<String?>(null) }
     var otherPerson by remember(provider) { mutableStateOf<String?>(null) }
     LaunchedEffect(link, hint, provider) {
         val services = link as? JoinLink.Services ?: return@LaunchedEffect
         val here = serverInstance(context, provider)
         if (services.server != null && services.server == here) {
             val session = library.streamingServices
-            if (services.person != null && session.state.value.person == null) session.refreshed()
+            confirmAccount = null
+            otherPerson = null
+            if (session.state.value.person == null) session.refreshed()
             when {
-                services.person == null || services.person == session.state.value.person -> {
+                services.person == null -> confirmAccount = session.state.value.personName ?: account.username
+                services.person == session.state.value.person -> {
                     session.opened()
                     hint.connecting = true
                 }
@@ -333,6 +337,12 @@ internal fun PhoneApp(
             }
         } else goTo("account")
         joining?.link?.value = null
+    }
+    confirmAccount?.let { name ->
+        AlertDialog(onDismissRequest = { confirmAccount = null },
+            title = { Text(stringResource(SharedR.string.streaming_confirm_account, name)) },
+            confirmButton = { TextButton({ confirmAccount = null; hint.connecting = true }) { Text(stringResource(R.string.streaming_continue)) } },
+            dismissButton = { TextButton({ confirmAccount = null }) { Text(stringResource(R.string.cancel)) } })
     }
     otherPerson?.let { name ->
         AlertDialog(onDismissRequest = { otherPerson = null },

@@ -80,6 +80,7 @@ import com.legitimateapps.dulcet.library.StreamingServicesSession
 import com.legitimateapps.dulcet.search.SearchAccount
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.ui.DulcetIcons
+import com.legitimateapps.dulcet.ui.details
 import com.legitimateapps.dulcet.ui.rememberArtwork
 
 /** Account, Streaming services: what Radio plays new songs from. */
@@ -91,6 +92,8 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
     var leaving by remember { mutableStateOf<StreamingConnection?>(null) }
     fun name(service: String) = state.kinds[service]?.name ?: streamingServiceName(service)
     var query by remember(services) { mutableStateOf("") }
+    val app = if (LocalContext.current.packageName.endsWith(".dev")) "dulcet-dev" else "dulcet"
+    val scroll = rememberScrollState()
     val step = state.step
     if (step != null) {
         // Even the fields' own state must stay out of the activity bundle.
@@ -120,13 +123,13 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
             }
         }
     }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+        Column(Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(scroll).navigationBarsPadding()) {
             if (text.isNotEmpty() && connections.isEmpty() && offers.isEmpty() && more.isEmpty()) {
                 Text(stringResource(R.string.streaming_no_matches), Modifier.padding(DulcetSpacing.pageGutter), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             connections.forEachIndexed { index, connection ->
                 ConnectedService(connection, name(connection.service), { ServiceIcon(connection.service, state.kinds[connection.service], account) }, busy = state.connecting != null, connecting = state.connecting == connection.service,
-                    connect = { services.connect(connection.service) },
+                    connect = { services.connect(connection.service, app) },
                     moveUp = if (text.isEmpty() && index > 0) { { services.move(index, index - 1) } } else null,
                     moveDown = if (text.isEmpty() && index < connections.lastIndex) { { services.move(index, index + 1) } } else null,
                     disconnect = if (connection.own) { { leaving = connection } } else null)
@@ -137,7 +140,7 @@ internal fun StreamingServicesPage(services: StreamingServicesSession, account: 
                 SettingRow(title = name(service),
                     supporting = listOfNotNull(kind?.needs, if (kind?.tried == false) stringResource(R.string.streaming_untested) else null).ifEmpty { null }?.joinToString("\u00A0· "),
                     leading = { ServiceIcon(service, kind, account) }, tag = "streaming.offered.$service",
-                    trailing = { ConnectButton(service, name(service), stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service) } })
+                    trailing = { ConnectButton(service, name(service), stringResource(R.string.connect), state.connecting == service, state.connecting == null) { services.connect(service, app) } })
             }
             offers.forEach { offer(it) }
             if (more.isNotEmpty()) {
@@ -179,18 +182,13 @@ private fun ConnectButton(service: String, name: String, label: String, connecti
 private fun ConnectedService(connection: StreamingConnection, name: String, icon: @Composable () -> Unit, busy: Boolean, connecting: Boolean, connect: () -> Unit,
                              moveUp: (() -> Unit)?, moveDown: (() -> Unit)?, disconnect: (() -> Unit)?) {
     var menu by remember { mutableStateOf(false) }
-    val detail = when {
-        connection.working -> listOfNotNull(connection.account, stringResource(R.string.streaming_connected)).metadataLine()
-        connection.own -> connection.account
-        else -> connection.account?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.streaming_shared_by, it) }
-            ?: stringResource(R.string.streaming_ask_sharer)
-    }
+    val detail = connection.details() + listOfNotNull(if (connection.working) stringResource(SharedR.string.streaming_connected) else null)
     SettingRow(title = name,
-        supporting = detail,
+        supporting = detail.takeIf { it.isNotEmpty() }?.metadataLine(),
         leading = icon, tag = "streaming.connected.${connection.service}",
         trailing = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!connection.working && !connection.own) Text(stringResource(R.string.streaming_not_working), color = MaterialTheme.colorScheme.error)
+                if (!connection.working && !connection.own) Text(stringResource(SharedR.string.streaming_not_working), color = MaterialTheme.colorScheme.error)
                 if (!connection.working && connection.own) ConnectButton(connection.service, name, stringResource(SharedR.string.library_sign_in_again), connecting, !busy, connect)
                 if (moveUp != null || moveDown != null || disconnect != null) Box(Modifier.trailingOptical()) {
                     IconButton({ menu = true }, Modifier.testTag("streaming.menu.${connection.service}")) {

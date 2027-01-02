@@ -20,6 +20,14 @@ enum DulcetStrings {
         guard !names.isEmpty else { return nil }
         return services.count > most ? formatted("streaming.hint.more", "%@ and more", names.joined(separator: ", ")) : names.formatted(.list(type: .and))
     }
+    static let streamingEnded = text("streaming.ended", "Sign-in ended before you could connect.")
+    static let streamingNeedsApp = text("streaming.needsApp", "Needs Dulcet on your phone")
+    static let streamingUsePhone = text("streaming.usePhone", "Use Dulcet on your phone")
+    static let streamingHomeOnly = text("streaming.homeOnly", "Your phone needs to be on the same Wi-Fi.")
+    static let streamingScan = text("streaming.scan", "Scan with your phone’s camera")
+    static func streamingFor(_ service: String, _ person: String) -> String {
+        formatted("streaming.for", "Connecting %@ for %@", service, person)
+    }
     static let streamingWithPhone = text("streaming.withPhone", "Connect with your phone")
     static let streamingOnPhone = text("streaming.onPhone", "or in Dulcet on your phone: Account › Streaming Services")
     static let streamingSquare = text("streaming.square", "Square code that opens Streaming Services in Dulcet on your phone")
@@ -27,7 +35,7 @@ enum DulcetStrings {
     static let streamingServices = text("settings.streaming", "Streaming Services")
     static let streamingNotWorking = text("streaming.notWorking", "Not working")
     static func streamingSharedBy(_ name: String) -> String { formatted("streaming.sharedBy", "Shared by %@", name) }
-    static let streamingAskSharer = text("streaming.askSharer", "Ask who shared it to sign in again")
+    static let streamingAskSharer = text("streaming.askSharer", "Ask the person who runs your server to sign in again.")
     static let streamingNotConnected = text("streaming.notConnected", "Not Connected")
     static let streamingDisconnect = text("streaming.disconnect", "Disconnect")
     static func streamingDisconnectAsk(_ service: String) -> String { formatted("streaming.disconnect.ask", "Disconnect %@?", service) }
@@ -37,6 +45,9 @@ enum DulcetStrings {
     static let streamingUntested = text("streaming.untested", "Untested")
     static let streamingHelp = text("streaming.help", "Help")
     static let streamingContinue = text("streaming.continue", "Continue")
+    static func streamingConfirmAccount(_ name: String) -> String {
+        formatted("streaming.confirmAccount", "Signed in as %@ on this phone. Is that the account on the TV?", name)
+    }
     static func streamingOtherPerson(_ name: String?) -> String { formatted("streaming.otherPerson", "This TV is signed in as %@", name ?? "") }
     static func streamingOtherPersonHelp(_ name: String?) -> String {
         formatted("streaming.otherPerson.help", "Sign in as %@ on this phone, or connect on the TV.", name ?? "")

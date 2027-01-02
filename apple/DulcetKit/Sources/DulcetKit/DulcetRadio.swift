@@ -290,7 +290,7 @@ struct DulcetRadioView: View {
     /// Discovery plays songs of streaming services alone, so the server has none for whoever connected no service. Its
     /// place says so, and leads there; once one is connected it waits there for Discovery's first songs.
     private func withDiscovery(_ sections: [DulcetRadioSection]) -> [DulcetRadioSection] {
-        guard let services = store.librarySession?.streamingServices, services.isOffered, services.connections.isEmpty || services.isArriving,
+        guard let services = store.librarySession?.streamingServices, services.isOffered, !services.canPlay || services.isArriving,
               !sections.contains(where: { $0.stations.contains { $0.kind == "discovery" } }) else { return sections }
         let place = DulcetRadioStation(id: DulcetRadioStation.discoveryPlaceID, title: DulcetStrings.radioDiscovery, kind: "discovery", source: String(), artworkKey: nil, artistID: nil,
                                          queueTitle: DulcetStrings.radioDiscovery)
@@ -448,7 +448,7 @@ private struct DulcetDiscoveryPlace: View {
     let station: DulcetRadioStation
     let width: CGFloat
 
-    private var isWaiting: Bool { store.librarySession?.streamingServices?.connections.isEmpty == false }
+    private var isWaiting: Bool { store.librarySession?.streamingServices?.canPlay == true }
 
     /// So that the last dot is as far from the first as from the one before it.
     private var dotSpacing: CGFloat {

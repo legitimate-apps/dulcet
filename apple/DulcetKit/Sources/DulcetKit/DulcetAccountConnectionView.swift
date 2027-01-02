@@ -872,6 +872,11 @@ struct DulcetAccountConnectionView: View {
                 connectionsFormSection
                 DulcetDeviceRows(store: store)
                 Section {
+                    if let services = store.librarySession?.streamingServices, services.isOffered {
+                        NavigationLink { DulcetTVConnectService().environment(store) }
+                        label: { Label(DulcetStrings.streamingServices, systemImage: "music.note") }
+                            .accessibilityIdentifier("dulcet.account.streaming")
+                    }
                     NavigationLink { DulcetPlaybackSettingsPage(store: store) }
                     label: { Label(DulcetStrings.playbackSettings, systemImage: "play.circle") }
                         .accessibilityIdentifier("dulcet.account.playback")
@@ -897,6 +902,7 @@ struct DulcetAccountConnectionView: View {
         .frame(maxWidth: .infinity)
         }
         .focusScope(accountFocusScope)
+        .task(id: store.librarySession?.readerGeneration) { await store.librarySession?.streamingServices?.refresh() }
         .background(DulcetTVStationaryTabBar())
         .accessibilityIdentifier("dulcet.account.settingsForm")
 #elseif os(macOS)
