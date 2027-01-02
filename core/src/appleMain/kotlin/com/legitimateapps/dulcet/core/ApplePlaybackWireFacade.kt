@@ -174,6 +174,14 @@ public class ApplePlaybackWireClient(
         completion(wireClient.djRow(rawIds, keep, show, fromMilliseconds.milliseconds, gain, mix))
     }
 
+    /** The same songs in the order in which each goes well into the next one, the first staying first; null without an answer. */
+    public fun startDjOrder(
+        rawIds: List<String>,
+        completion: (List<String>?) -> Unit,
+    ): ApplePlaybackWireOperation = ApplePlaybackWireOperationImpl(scope) {
+        completion(wireClient.djOrder(rawIds))
+    }
+
     public fun startResolve(
         request: PlaybackResolveRequest,
         completion: (ApplePlaybackResolutionOutcomeDto) -> Unit,

@@ -1615,6 +1615,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             return
         }
         if !fromAddition { queueGeneration += 1 }
+        queuedByHand = []
+        if intent.shuffle { wantDJOrder() }
         Self.startLog.notice("start stage directive")
         if let directive = transition.startDirective, directive.shouldAutoPlay {
             artworkFetchGate?.beginOpening(id: directive.attemptId)
@@ -1843,7 +1845,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             case .retry:
                 retryCurrentEntry()
             case let .setShuffle(enabled):
-                applyEdit(queueClient.setShuffle(enabled: enabled))
+                setShuffle(enabled)
             case .cycleRepeat:
                 applyEdit(queueClient.cycleRepeatMode())
             case .pause, .seek:
@@ -1977,7 +1979,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             ) else { return }
             seek(to: position, session: session)
         case let .setShuffle(enabled):
-            applyEdit(queueClient.setShuffle(enabled: enabled))
+            setShuffle(enabled)
         case .cycleRepeat:
             applyEdit(queueClient.cycleRepeatMode())
         case .retry:
@@ -2168,6 +2170,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             ), keptHeard: Int32(clamping: keptHeard))
             guard transition.snapshot?.entries.contains(where: { !before.contains($0.queueEntryId) }) == true else { return false }
             catalog.merge(addition.tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            defer { wantDJOrder(keeping: Self.djSongs) }
             return applyEdit(transition)
         case let .place(addition, places, order):
             guard let account, let queued = queueClient.snapshot().snapshot, !addition.tracks.isEmpty,
@@ -2248,6 +2251,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             Dictionary(addition.tracks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest }),
             uniquingKeysWith: { _, latest in latest }
         )
+        let before = Set(queued.entries.map(\.queueEntryId))
+        defer { queuedByHand.formUnion(queueClient.snapshot().snapshot?.entries.map(\.queueEntryId).filter { !before.contains($0) } ?? []) }
         return applyEdit(queueClient.enqueue(insertion: ApplePlaybackQueueInsertionDto(
             items: addition.tracks.map { track in
                 Self.queueItem(track)
@@ -3147,6 +3152,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             djRow.isMixerThere = row.isMixerThere
             djRow.changes = row.changes
         }
+        orderForDJ()
         settleDJ()
         publishAfterDJ()
     }
@@ -3240,7 +3246,78 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func forgetDJ() {
         djRow.operation?.cancel()
         djRow = DJRow()
+        djOrder.operation?.cancel()
+        djOrder = DJOrder()
         currentMix = nil
+    }
+
+    // MARK: The DJ's order
+
+    /// A shuffle has no order anybody asked for, so the DJ picks one: the same songs, each after one it goes well with.
+    private struct DJOrder {
+        var isWanted = false
+        /// So many of the coming songs stay where they are, because what joins them is made already.
+        var keeps = 0
+        var operation: (any ApplePlaybackWireOperation)?
+        /// Tells a late answer from the one waited for.
+        var asked = 0
+    }
+    private var djOrder = DJOrder()
+    /// Songs put into this queue by hand. They play where the listener put them.
+    private var queuedByHand: Set<String> = []
+    private var wasDJ: Bool?
+    /// As many songs as are put in order at once. What lies behind them is hours away.
+    private static let djOrderedSongs = 256
+
+    private func setShuffle(_ enabled: Bool) {
+        if applyEdit(queueClient.setShuffle(enabled: enabled)), enabled { wantDJOrder() }
+    }
+
+    private func wantDJOrder(keeping: Int = 0) {
+        djOrder.asked += 1
+        djOrder.operation?.cancel()
+        djOrder.operation = nil
+        djOrder.isWanted = queueClient.snapshot().snapshot?.shuffleEnabled == true
+        djOrder.keeps = keeping
+        orderForDJ()
+    }
+
+    private func orderForDJ() {
+        guard djOrder.isWanted, dj.isOn, djRow.isMixerThere, canDJ, let wireClient, let snapshot = queueClient.snapshot().snapshot,
+              snapshot.shuffleEnabled, let session = snapshot.currentSession, djRow.changing != session.playbackSessionId else { return }
+        // The next song is about to come in. It does, and the order begins behind it.
+        let leaves = djRow.changes.first.flatMap { $0.id == nil ? nil : $0.exitAt } ?? session.durationMilliseconds
+        guard leaves <= 0 || leaves - session.positionMilliseconds > 15_000 else { return }
+        djOrder.isWanted = false
+        let index = Int(snapshot.currentIndex)
+        guard snapshot.entries.indices.contains(index) else { return }
+        let coming = snapshot.entries[(index + 1)...]
+        let staying = max(djOrder.keeps, coming.prefix { queuedByHand.contains($0.queueEntryId) }.count)
+        let open = Array(coming.dropFirst(staying).prefix(Self.djOrderedSongs)
+            .prefix { $0.providerInstanceId == session.providerInstanceId && !queuedByHand.contains($0.queueEntryId) })
+        guard open.count > 1 else { return }
+        let first = staying == 0 ? snapshot.entries[index] : coming[coming.startIndex + staying - 1]
+        djOrder.asked += 1
+        let asked = djOrder.asked
+        djOrder.operation = wireClient.startDjOrder(rawIds: [first.rawId] + open.map(\.rawId)) { [weak self] order in
+            Task { @MainActor [weak self] in self?.receiveDJOrder(order, of: open, asked: asked) }
+        }
+    }
+
+    private func receiveDJOrder(_ order: [String]?, of songs: [ApplePlaybackQueueEntryDto], asked: Int) {
+        guard djOrder.asked == asked else { return }
+        djOrder.operation = nil
+        guard let order, dj.isOn, listenLink == nil, let snapshot = queueClient.snapshot().snapshot, snapshot.shuffleEnabled else { return }
+        let coming = snapshot.entries.dropFirst(Int(snapshot.currentIndex) + 1).map(\.queueEntryId), ids = songs.map(\.queueEntryId)
+        guard let start = coming.firstIndex(of: ids[0]), coming[start...].starts(with: ids) else {
+            // The first of them plays already: the others are asked for anew. After any other edit the listener's order counts.
+            if coming.starts(with: ids.dropFirst()) { wantDJOrder(keeping: djOrder.keeps) }
+            return
+        }
+        var places = Dictionary(grouping: songs.reversed(), by: \.rawId).mapValues { $0.map(\.queueEntryId) }
+        let wanted = order.dropFirst().compactMap { places[$0]?.popLast() }
+        guard wanted.count == ids.count, wanted != ids else { return }
+        applyEdit(queueClient.arrangeUpcoming(queueEntryIds: coming[..<start] + wanted))
     }
 
     func receiveEngineEvent(_ event: DulcetPlaybackEvent) {
@@ -3489,6 +3566,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             if dj.isOn {
                 if let at = djRow.nextAsk, routeRecoveryNow() >= at { askDJ() }
                 settleDJ()
+                orderForDJ()
             }
             if deferredPreloadAttempt == attemptID.rawValue, routePlaybackWanted, !isTooEarlyToPreload(session) {
                 requestPreloadIfNeeded()
@@ -3544,7 +3622,10 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
     private func applyListeningPreference() {
         // Listening together, the queue is everyone's and every device changes songs at the same moment.
         let preference = listenLink == nil ? listeningSettings?.listeningPreference : nil
-        if preference != nil {
+        if let preference {
+            // Switched on now, not at the start of the app: a queue that comes back keeps the order it had.
+            if preference.dj.isOn, wasDJ == false { wantDJOrder() }
+            wasDJ = preference.dj.isOn
             askDJ()
             settleDJ()
             publishAfterDJ()

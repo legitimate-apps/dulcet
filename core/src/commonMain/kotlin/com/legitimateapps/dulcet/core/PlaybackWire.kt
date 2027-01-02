@@ -301,6 +301,10 @@ internal interface PlaybackEndpointTransport {
     suspend fun getRepeated(endpoint: String, parameters: List<Pair<String, String>>): AuthenticatedEndpointResponse =
         throw UnsupportedOperationException(endpoint)
 
+    /** As [getRepeated], with everything in the body: a long list meets no limit on the length of an address. */
+    suspend fun postRepeated(endpoint: String, parameters: List<Pair<String, String>>): AuthenticatedEndpointResponse =
+        throw UnsupportedOperationException(endpoint)
+
     suspend fun postJson(
         endpoint: String,
         parameters: Map<String, String>,
@@ -816,6 +820,21 @@ public class PlaybackWireClient private constructor(
         null
     }
 
+    /** [songs] in the order in which each goes well into the next one, the first staying first. Null without an answer. */
+    internal suspend fun djOrder(songs: List<String>): List<String>? = try {
+        if (DjOrder.VERSION !in extensions.discover()?.get(DjRow.EXTENSION).orEmpty()) null
+        else {
+            val response = transport.postRepeated(DjOrder.ENDPOINT, songs.map { "song" to it })
+            val envelope = parseLibraryEnvelope(response.body.decodeToString())
+            (envelope?.takeIf { response.statusCode in 200..299 && it.status == "ok" }?.payload?.get("dulcetDjOrder") as? JsonObject)
+                ?.let(DjOrder::parse)?.takeIf { it.size == songs.size && it.first() == songs.first() }
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        null
+    }
+
     private fun directPlan(
         request: PlaybackResolveRequest,
         path: PlaybackDeliveryPath,
@@ -1009,6 +1028,9 @@ internal class KtorPlaybackEndpointTransport(
 
     override suspend fun getRepeated(endpoint: String, parameters: List<Pair<String, String>>): AuthenticatedEndpointResponse =
         client.requestRepeated(endpoint, parameters, formPost = false)
+
+    override suspend fun postRepeated(endpoint: String, parameters: List<Pair<String, String>>): AuthenticatedEndpointResponse =
+        client.requestRepeated(endpoint, parameters, formPost = true)
 
     override suspend fun postJson(
         endpoint: String,

@@ -32,6 +32,19 @@ public class DjChange internal constructor(
     public val way: String?,
 )
 
+/** The same songs in the order in which each goes well into the next one (`dulcetDj` version 2). */
+internal object DjOrder {
+    const val VERSION = 2
+    const val ENDPOINT = "getDulcetDjOrder"
+
+    /** Null when there is none; otherwise every song asked for, the first one first. */
+    fun parse(order: JsonObject): List<String>? {
+        fun text(value: JsonObject, name: String) = (value[name] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        if (text(order, "state") != "ready") return null
+        return (order["song"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let { song -> text(song, "id") } }
+    }
+}
+
 /** What the mixer behind the server has for the songs that come. */
 public class DjRow internal constructor(public val isMixerThere: Boolean, public val changes: List<DjChange>) {
     internal companion object {
