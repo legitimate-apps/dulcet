@@ -49,6 +49,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
@@ -83,7 +85,10 @@ import kotlinx.coroutines.flow.first
 import com.legitimateapps.dulcet.shared.R as SharedR
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: AccountConnectViewModel by viewModels()
+    // The library's own factory keeps the first application it ever saw; a test has a new one each time.
+    private val viewModel: AccountConnectViewModel by viewModels {
+        viewModelFactory { initializer { AccountConnectViewModel(application) } }
+    }
     private val searchDependencies: SearchHostDependencies by lazy {
         (application as? SearchHostDependencyOwner)?.searchHostDependencies
             ?: ProductionSearchHostDependencies
