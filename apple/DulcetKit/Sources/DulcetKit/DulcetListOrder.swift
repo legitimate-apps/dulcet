@@ -109,6 +109,14 @@ extension DulcetPresentationStore {
     }
 }
 
+public extension DulcetLibraryWindow {
+    /// In the car: these rows are in another order than `chosen`, and the ones in it are on their way.
+    func awaits(order chosen: String?) -> Bool {
+        guard let chosen, let listOrder, !freshness.isConnectionFailure else { return false }
+        return listOrder != chosen
+    }
+}
+
 extension View {
     /// Rows that are about to give way to another order step back, unless it comes at once.
     func dulcetAwaitingOrder(_ awaits: Bool) -> some View {
