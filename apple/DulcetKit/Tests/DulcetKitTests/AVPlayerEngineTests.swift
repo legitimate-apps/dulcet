@@ -1715,6 +1715,77 @@ struct AVPlayerCrossfadeTests {
         })
         if case let .endedNaturally(_, position) = ended { #expect(abs(position - 6) < 0.1) }
     }
+
+    @Test
+    func shortIncomingTrackEndsActiveCrossfadeOverlapAndRestoresFullVolume() async throws {
+        let engine = DulcetAVPlayerEngine(systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        let first = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 5)), session: "a", attempt: "a")
+        let short = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 1.2)), session: "b", attempt: "b")
+        let third = plan(resource: InMemoryPlaybackResource(data: makePCMWave(duration: 2)), session: "c", attempt: "c")
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .setCrossfade(commandID: .init("cf"), attemptID: first.attemptID, duration: 2.5))
+        _ = await execute(engine, .preloadNext(commandID: .init("preload-b"), plan: short))
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("crossfade into short track never started", engine: engine, timeout: 20) {
+            events.containsAdvance(old: first.attemptID, new: short.attemptID)
+        }
+        #expect(engine.crossfadeStateForTesting() != nil)
+        _ = await execute(engine, .preloadNext(commandID: .init("preload-c"), plan: third))
+        try await waitUntil("short track never advanced to third track", engine: engine, timeout: 20) {
+            events.containsAdvance(old: short.attemptID, new: third.attemptID)
+        }
+        #expect(engine.crossfadeStateForTesting() == nil)
+        try await waitUntil("full volume never restored after overlap ended", engine: engine, timeout: 5) {
+            abs(engine.currentPlayerVolumeForTesting() - 1) < 0.01
+        }
+    }
+
+    @Test
+    func endedQueueStaysPausedThroughCapabilityUpdatesAndInterruptions() async throws {
+        let audioSession = RecordingAudioSession()
+        let clock = ManualAVPlayerEngineClock()
+        let controls = RecordingSystemMediaControls()
+        let engine = DulcetAVPlayerEngine(clock: clock, usesAVFoundationMediaStack: false,
+            audioSession: audioSession, systemMediaControls: controls)
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        let events = PlaybackEventRecorder()
+        engine.setEventListener { events.append($0) }
+        let only = plan()
+        try #require(await execute(engine, .prepare(commandID: .init("prepare"), plan: only)) ==
+            .accepted(commandID: .init("prepare")))
+        engine.reportCurrentItemReadyForTesting(duration: 2, seekability: .seekable)
+        try #require(await execute(engine, .play(commandID: .init("play"))) == .accepted(commandID: .init("play")))
+        clock.tick(isPlaying: true, mediaPosition: 1, monotonicUptimeNanoseconds: 1_000_000_000)
+        engine.updateRemoteCommandCapabilities(
+            DulcetRemoteCommandCapabilities(seekableAttempt: only.attemptID, allowsNext: false, allowsPrevious: true),
+            for: only.playbackSessionID
+        )
+        try await requireEngineQueueDrain(engine)
+
+        engine.reportCurrentItemEndedForTesting()
+        engine.updateRemoteCommandCapabilities(
+            DulcetRemoteCommandCapabilities(seekableAttempt: nil, allowsNext: false, allowsPrevious: false),
+            for: only.playbackSessionID
+        )
+        try await requireEngineQueueDrain(engine)
+        #expect(controls.publications.last?.isPlaying == false)
+        #expect(controls.publications.last?.rate == 0)
+
+        let activationsBefore = audioSession.activationCount
+        let eventsBeforeInterruption = events.snapshot.count
+        audioSession.publish(.interruptionBegan)
+        audioSession.publish(.interruptionEnded(systemAllowsResume: true))
+        try await requireEngineQueueDrain(engine)
+        #expect(audioSession.activationCount == activationsBefore)
+        #expect(controls.transportPlayingStates.last == false)
+        #expect(!events.snapshot.dropFirst(eventsBeforeInterruption).contains {
+            if case .resumed = $0 { return true }
+            return false
+        })
+    }
 }
 
 /// Controls only the first preroll completion; the retry uses AVPlayer's actual preroll.
@@ -1855,6 +1926,17 @@ private final class DeferredCrossfadeSeekPlayer: AVQueuePlayer, @unchecked Senda
             callbackQueue = queue
         }
         return super.addPeriodicTimeObserver(forInterval: interval, queue: queue, using: block)
+    }
+
+    /// Far from the song change nothing samples the time; the start of the fade is then the observer a seek has to fence.
+    nonisolated override func addBoundaryTimeObserver(
+        forTimes times: [NSValue], queue: DispatchQueue?, using block: @escaping @Sendable () -> Void
+    ) -> Any {
+        seekLock.withLock {
+            latestCallback = { _ in block() }
+            callbackQueue = queue
+        }
+        return super.addBoundaryTimeObserver(forTimes: times, queue: queue, using: block)
     }
 
     nonisolated func deliverOriginalTimestamp(_ seconds: Double) -> Bool {
@@ -3403,6 +3485,40 @@ struct AVPlayerEngineTests {
         try await waitUntil("the next song was not heard", engine: engine) { events.progressBeganAttemptIDs.contains(next.attemptID) }
     }
 
+    /// DJ mode. A song that came in through a change plays from a file whose time isn't the song's, and it still has
+    /// to leave where the next change begins: here 3 s into that file, which is 4 s into the song.
+    @Test
+    func aSongThatCameInThroughAChangeLeavesWhereTheNextOneBegins() async throws {
+        let events = PlaybackEventRecorder(), player = AVQueuePlayer()
+        player.isMuted = true
+        let engine = DulcetAVPlayerEngine(player: player, systemMediaControls: RecordingSystemMediaControls())
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        engine.setEventListener { events.append($0) }
+        let wave = makePCMWave(duration: 9)
+        let first = plan(resource: InMemoryPlaybackResource(data: wave))
+        func song(_ name: String, comesIn entrance: DulcetPlaybackEntrance) -> DulcetPlaybackPlan {
+            var song = plan(resource: InMemoryPlaybackResource(data: wave), session: name, attempt: name)
+            song.entrance = entrance
+            return song
+        }
+        let second = song("second", comesIn: .init(after: first.playbackSessionID, exitAt: 2, offset: 1, takesOver: 0.3))
+        let third = song("third", comesIn: .init(after: second.playbackSessionID, exitAt: 4, offset: 0, takesOver: 0.3))
+        _ = await execute(engine, .prepare(commandID: .init("prepare"), plan: first))
+        _ = await execute(engine, .preloadNext(commandID: .init("second"), plan: second))
+        try await waitUntil("preroll", engine: engine) { engine.preparedCrossfadeStateForTesting()?.isReady == true }
+        _ = await execute(engine, .play(commandID: .init("play")))
+        try await waitUntil("the second song did not take over", engine: engine) {
+            events.containsAdvance(old: first.attemptID, new: second.attemptID)
+        }
+        let tookOver = ContinuousClock.now
+        _ = await execute(engine, .preloadNext(commandID: .init("third"), plan: third))
+        try await waitUntil("the third song did not take over", engine: engine) {
+            events.containsAdvance(old: second.attemptID, new: third.attemptID)
+        }
+        let between = tookOver.duration(to: .now)
+        #expect(between > .milliseconds(2_400) && between < .milliseconds(3_600), "\(between)")
+    }
+
     /// A refusal changes nothing: the owner opens the entry afresh.
     @Test(arguments: ["not open", "another song", "paused"])
     func aSongThatCannotTakeOverIsRefused(why: String) async throws {
@@ -3498,6 +3614,19 @@ struct AVPlayerEngineTests {
         _ = await execute(engine, .release(commandID: .init("release")))
     }
     #endif
+
+    @Test
+    func removingThePreloadJustAfterItAdvancedStopsThatSong() async throws {
+        let boundary = try await PreloadBoundary.start()
+        let engine = boundary.engine
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        try await boundary.advance()
+        let id = DulcetPlaybackCommandID("discard")
+        #expect(await execute(engine, .discardPreloaded(commandID: id, attemptID: boundary.next.attemptID))
+            == .completed(commandID: id, result: .withoutData))
+        #expect(engine.currentItemIdentityForTesting() == nil)
+        #expect(boundary.player.items().isEmpty)
+    }
 
     @Test
     func aDiscardedPreloadIsNotAdvancedIntoAndCannotBeDiscardedTwice() async throws {
@@ -4124,6 +4253,22 @@ struct AVPlayerEngineTests {
         engine.withdrawPausedSelection(for: next.attemptID)
         _ = await engine.probeQueueLivenessForTesting()
         #expect(controls.clearCount == clears + 1 && audioSession.deactivationCount == 1, "giving up lets go of both")
+
+        let activations = audioSession.activationCount
+        engine.presentWaitingSelection(waiting, attemptID: next.attemptID, silencing: true)
+        _ = await engine.probeQueueLivenessForTesting()
+        #expect(audioSession.activationCount == activations, "a passive retry cannot take the audio")
+        engine.presentWaitingSelection(waiting, attemptID: next.attemptID, silencing: true) {
+            Issue.record("The person's retry was refused")
+        }
+        try await waitUntil("Try Again did not hold the wait", engine: engine) { silence.isPlaying }
+        #expect(audioSession.activationCount == activations + 1)
+        #expect(controls.publications.last?.isPlaying == true)
+        engine.setWaitingSelectionPlaying(false)
+        _ = await engine.probeQueueLivenessForTesting()
+        #expect(controls.publications.last?.isPlaying == false && !silence.isPlaying)
+        #expect(clock.fireScheduledDeadline())
+        #expect(audioSession.deactivationCount == 2 && controls.clearCount == clears + 1)
         _ = await execute(engine, .release(commandID: .init("release")))
     }
 
@@ -4349,6 +4494,22 @@ struct AVPlayerEngineTests {
             try #require(await execute(engine, .play(commandID: .init("explicit-resume"))) ==
                 .accepted(commandID: .init("explicit-resume")))
             #expect(player.playRequestCount == 2)
+        }
+    }
+
+    @Test
+    func losingOutputBeforeTheFirstItemReachesTheOwner() async throws {
+        let audioSession = RecordingAudioSession()
+        let engine = DulcetAVPlayerEngine(
+            player: AVQueuePlayer(), clock: ManualAVPlayerEngineClock(), usesAVFoundationMediaStack: false,
+            audioSession: audioSession, systemMediaControls: RecordingSystemMediaControls()
+        )
+        defer { engine.execute(.release(commandID: .init("cleanup"))) { _ in } }
+        try await confirmation("lost output") { lost in
+            engine.setOutputLostWithoutItemHandler { lost() }
+            audioSession.publish(.routeChanged(old: .builtIn, new: .bluetooth, becomingNoisy: false))
+            audioSession.publish(.routeChanged(old: .bluetooth, new: .builtIn, becomingNoisy: true))
+            try await requireEngineQueueDrain(engine)
         }
     }
 
@@ -7175,12 +7336,18 @@ private final class DelayedFLACRead: DulcetPlaybackResourceLoading, @unchecked S
     try writeVariableFLAC(url)
     var data = try Data(contentsOf: url)
     let end = data.count
+    // The first frame begins behind the last metadata block; from there every frame's checksum comes out at zero.
+    var start = 4, last = false
+    while !last {
+        last = data[start] & 128 != 0
+        start += 4 + Int(data[start+1]) << 16 + Int(data[start+2]) << 8 + Int(data[start+3])
+    }
     data += Data(count: 262144)
     data += Data("APETAGEX".utf8) + Data(count: 4) + Data([32, 0, 4, 0]) + Data(count: 16)
     data += Data("TAG".utf8) + Data(count: 125)
-    #expect(PaddedFLAC.audioEnd(Array(data), from: 42) == end)
+    #expect(PaddedFLAC.audioEnd(Array(data), from: start) == end)
     let tailBytes = Array(data.suffix(160))
-    #expect(PaddedFLAC.audioEnd(Array(data.prefix(end+32)), from: 42,
+    #expect(PaddedFLAC.audioEnd(Array(data.prefix(end+32)), from: start,
                                 footer: tailBytes, length: data.count) == end)
     let index = try #require(FLACIndex(Array(data), length: data.count))
     let length = 42 + index.pitch * index.frames
@@ -7334,7 +7501,8 @@ private final class CancelFirstFLACRead: DulcetPlaybackResourceLoading, @uncheck
     try await waitUntil("recovered", engine: engine, timeout: 6) {
         let items = engine.decoderItemsForTesting()
         return items.count == 2 && items[0] !== old[0] && items[1] !== old[1] &&
-            items[0].currentTime().seconds >= (playing ? 24.05 : 23.99) &&
+            // A jump lands on the start of its packet, at most 93 ms before the place.
+            items[0].currentTime().seconds >= (playing ? 24.05 : 23.9) &&
             engine.preparedCrossfadeStateForTesting()?.isReady == true
     }
     let replacements = engine.decoderItemsForTesting()

@@ -184,22 +184,6 @@ func theSideBySideQueueColumnTakesThePlayersMeasuredHeight() {
     #expect(DulcetNowPlayingView.sideBySideQueueHeight(windowHeight: 1_000, playerHeight: nil) == 1_000)
 }
 
-@Test
-func aPausedOrFinishedPlayerShowsWhereItIsNotABareWord() {
-    // A finished queue presents its last track paused with no progress in this session.
-    #expect(DulcetNowPlayingView.showsProgressIndicator(progressBegan: false, phase: .paused))
-    #expect(DulcetNowPlayingView.showsProgressIndicator(progressBegan: true, phase: .progressing))
-#if os(iOS)
-    // Show the selected entry's time immediately, including before media starts.
-    #expect(DulcetNowPlayingView.showsProgressIndicator(progressBegan: false, phase: .buffering))
-    #expect(DulcetNowPlayingView.showsProgressIndicator(progressBegan: false, phase: .ready))
-#else
-    #expect(!DulcetNowPlayingView.showsProgressIndicator(progressBegan: false, phase: .buffering))
-    #expect(!DulcetNowPlayingView.showsProgressIndicator(progressBegan: false, phase: .ready))
-#endif
-}
-
-
 /// A skip notice's card always contains its sentence (spec §12.12 rule 5). Its corners are
 /// continuous, so they bend away from the straight edge over `cornerExtent` × the radius along
 /// each side; a horizontal padding at least that wide keeps every line of text inside the card

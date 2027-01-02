@@ -223,6 +223,7 @@ class SmartPlaylists(private val ctx: ServerContext) : AutoCloseable {
             execute("CREATE INDEX IF NOT EXISTS api_playlist_rules_owner ON api_playlist_rules(owner_id)")
             execute("CREATE TABLE IF NOT EXISTS api_playlist_rules_source(playlist_id TEXT NOT NULL REFERENCES playlist(id) ON DELETE CASCADE,source_id TEXT NOT NULL,PRIMARY KEY(playlist_id,source_id)) WITHOUT ROWID")
             execute("CREATE INDEX IF NOT EXISTS api_playlist_rules_source_of ON api_playlist_rules_source(source_id)")
+            execute(com.legitimateapps.dulcet.server.db.Schema.USER_ACCESS)
             execute("CREATE TABLE IF NOT EXISTS api_playlist_due(playlist_id TEXT PRIMARY KEY REFERENCES playlist(id) ON DELETE CASCADE,at INTEGER NOT NULL) WITHOUT ROWID")
             fun mark(name: String, event: String, condition: String, which: String, seconds: Int) =
                 execute("CREATE TRIGGER IF NOT EXISTS api_playlist_due_$name AFTER $event WHEN $condition BEGIN ${due("r.live=1 AND $which", seconds)}; END")
@@ -236,6 +237,10 @@ class SmartPlaylists(private val ctx: ServerContext) : AutoCloseable {
             // Whatever changes songs leaves another stamp: a scan, or a pass that puts something right in them.
             mark("catalog", "UPDATE OF value ON meta", "NEW.key='discover_scan_stamp' AND OLD.value<>NEW.value", "1", SOON)
             mark("catalog_first", "INSERT ON meta", "NEW.key='discover_scan_stamp'", "1", SOON)
+            // Folders a person may hear: any live smart playlist of theirs can gain or lose songs.
+            mark("folders_set", "INSERT ON api_user_access", "NEW.source_ids IS NOT NULL", "r.owner_id=NEW.user_id", SOON)
+            mark("folders", "UPDATE OF source_ids ON api_user_access", "OLD.source_ids IS NOT NEW.source_ids", "r.owner_id=NEW.user_id", SOON)
+            mark("folders_cleared", "DELETE ON api_user_access", "OLD.source_ids IS NOT NULL", "r.owner_id=OLD.user_id", SOON)
             // Other songs in a playlist that rules name, and whether their owner may still read it.
             fun from(id: String) = "r.playlist_id IN (SELECT playlist_id FROM api_playlist_rules_source WHERE source_id=$id)"
             mark("source", "UPDATE OF changed,public ON playlist", "1", from("NEW.id"), SOON)

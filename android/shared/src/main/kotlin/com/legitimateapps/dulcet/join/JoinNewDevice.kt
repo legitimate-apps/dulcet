@@ -57,14 +57,23 @@ class JoinNewDevice internal constructor(
     /** One is in: from the right code until its sign-in is over, and for good once that worked. */
     private val taken = AtomicBoolean()
     private val showing = MutableStateFlow<Shown?>(null)
+
+    @Volatile
+    private var port: Int? = null
     private val steps = MutableStateFlow<Step>(Step.Waiting)
 
     /** Null until somebody could come in with it, so also away from home and while one is being let in. */
     val shown: StateFlow<Shown?> = showing.asStateFlow()
     val step: StateFlow<Step> = steps.asStateFlow()
 
-    /** The page came up, or a key was pressed on it: a code comes back that too many wrong tries had taken away. */
+    /** The page came up: a code comes back that too many wrong tries had taken away. */
     fun openedByPerson() = code.openedByPerson()
+
+    /** The same from a press on the page, and at once. */
+    fun newCode() {
+        openedByPerson()
+        port?.let(::refresh)
+    }
 
     /** What came of the last one is over, and nobody is signed in here: the next may come. */
     fun again() {
@@ -90,6 +99,7 @@ class JoinNewDevice internal constructor(
 
     private suspend fun wait(announce: suspend (Int) -> Unit) {
         val door = JoinDoor(home, allowLoopback)
+        port = door.port
         try {
             coroutineScope {
                 launch { announce(door.port) }
@@ -105,6 +115,7 @@ class JoinNewDevice internal constructor(
                 }
             }
         } finally {
+            port = null
             door.close()
             showing.value = null
         }

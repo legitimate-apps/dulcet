@@ -402,6 +402,21 @@ class PlaybackListeningSessionTest {
         short.controller.replaceAndStart(searchRequest(listOf("a", "b"), 30.seconds))
         assertEquals(Duration.ZERO, short.controller.snapshot().crossfadeIntoNext, "a 30 s track does not overlap 12 s")
         assertFailsWith<IllegalArgumentException> { short.controller.setCrossfade(13.seconds) }
+
+        val shortNext = fixture()
+        shortNext.controller.setCrossfade(10.seconds)
+        shortNext.controller.replaceAndStart(
+            PlaybackQueueRequest(
+                items = listOf(
+                    PlaybackQueueItem(ProviderItemId(SERVER.value, "a"), 180.seconds, albumRawId = "one"),
+                    PlaybackQueueItem(ProviderItemId(SERVER.value, "b"), 5.seconds, albumRawId = "two"),
+                ),
+                sourceContext = QueueSourceContext(QueueSourceKind.Playlist, ProviderItemId(SERVER.value, "p"), "Mix"),
+                startIndex = 0,
+                shuffle = false,
+            ),
+        )
+        assertEquals(Duration.ZERO, shortNext.controller.snapshot().crossfadeIntoNext, "a 5 s next track does not overlap 10 s")
     }
 
     @Test

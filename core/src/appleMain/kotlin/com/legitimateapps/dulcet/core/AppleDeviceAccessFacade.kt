@@ -21,10 +21,11 @@ public class AppleNewDeviceAccountDto internal constructor(public val serverUrl:
 
 public class AppleAskingDeviceDto internal constructor(public val name: String, public val kind: String)
 
-/** Times are ISO 8601, as the server wrote them. */
+/** [letInBy] is what let it in was called, [letInById] who that was. Times are ISO 8601, as the server wrote them. */
 public class AppleOwnDeviceDto internal constructor(
     public val id: String, public val name: String, public val kind: String, public val letInBy: String?,
     public val addedAt: String?, public val lastUsedAt: String?, public val isThisOne: Boolean,
+    public val letInById: String?,
 )
 
 /** The new device's half ([NewDeviceAccess]). Every completion arrives on the main thread, exactly once. */
@@ -60,8 +61,8 @@ public class AppleDeviceAccessClient public constructor(account: AppleServerAdmi
     public fun offeredBy(completion: (AppleDeviceAccessOutcome<String>) -> Unit): Unit =
         scope.answer(completion) { access.offeredBy() ?: throw DeviceAccessFailure(DeviceAccessFailureKind.NotOffered) }
 
-    /** Whether the server still takes this device itself: null, or `signInAgain`. */
-    public fun check(completion: (String?) -> Unit): Unit = scope.answer<Unit>({ completion(it.errorKind) }) { access.check() }
+    /** Whether the server still takes this device itself, or `signInAgain`. The id it lets others in as. */
+    public fun check(completion: (AppleDeviceAccessOutcome<String>) -> Unit): Unit = scope.answer(completion) { access.check() }
 
     public fun asking(code: String, completion: (AppleDeviceAccessOutcome<AppleAskingDeviceDto>) -> Unit): Unit =
         scope.answer(completion) { access.asking(code).let { AppleAskingDeviceDto(it.name, it.kind) } }
@@ -71,7 +72,7 @@ public class AppleDeviceAccessClient public constructor(account: AppleServerAdmi
         scope.answer<Unit>({ completion(it.errorKind) }) { access.answer(code, letIn) }
 
     public fun devices(completion: (AppleDeviceAccessOutcome<List<AppleOwnDeviceDto>>) -> Unit): Unit = scope.answer(completion) {
-        access.devices().map { AppleOwnDeviceDto(it.id, it.name, it.kind, it.letInBy, it.addedAt, it.lastUsedAt, it.isThisOne) }
+        access.devices().map { AppleOwnDeviceDto(it.id, it.name, it.kind, it.letInBy, it.addedAt, it.lastUsedAt, it.isThisOne, it.letInById) }
     }
 
     public fun remove(id: String, completion: (String?) -> Unit): Unit = scope.answer<Unit>({ completion(it.errorKind) }) { access.remove(id) }

@@ -73,7 +73,7 @@ internal fun backfillSearchIndex(database: DulcetDatabase) = database.transactio
 internal class SeenCacheSearch(
     private val cache: BoundSeenCache,
     /** Which of these rows play offline, so a recording's downloaded copy is the one kept. */
-    private val downloads: DownloadedTrackSource = DownloadedTrackSource.None,
+    private val localTrackIds: () -> Set<String> = { emptySet() },
 ) {
     data class Matches(val items: List<SearchResultItem>, val userStates: Map<CacheListMember, CacheUserState>)
 
@@ -120,7 +120,7 @@ internal class SeenCacheSearch(
         val downloaded = if (matches.isEmpty()) {
             emptySet()
         } else {
-            runCatching { downloads.localTrackRawIds(cache.serverId) }.getOrDefault(emptySet())
+            runCatching(localTrackIds).getOrDefault(emptySet())
         }
         val tracks = collapseDuplicateRecordings(matches, downloaded, provider)
         checkCurrent()
@@ -235,7 +235,7 @@ internal class SeenCacheSearch(
             }
             val songs = cache.tracksNamed(names, checkCurrent).filter { it.record?.toSearchResult(provider)?.let(::means) == true }
             val downloaded = if (songs.isEmpty()) emptySet() else {
-                runCatching { downloads.localTrackRawIds(cache.serverId) }.getOrDefault(emptySet())
+                runCatching(localTrackIds).getOrDefault(emptySet())
             }
             val tracks = collapseDuplicateRecordings(songs, downloaded, provider)
             tracks.forEach { userStates[CacheListMember(CacheItemKind.Track, it.rawId)] = it.userState }

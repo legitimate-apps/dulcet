@@ -30,6 +30,37 @@ struct MacSongRowTests {
     }
 
     @Test
+    func playlistPlaybackUsesTheDisplayedSongsWhenTheWindowAlsoHoldsArtistsAndAlbums() {
+        func entry(_ kind: String, _ raw: String) -> DulcetReaderItem {
+            DulcetReaderItem(
+                kind: kind, providerInstanceID: "fixture", rawID: raw, title: raw,
+                artistName: nil, artistRawID: nil, albumTitle: nil, albumRawID: nil,
+                year: nil, genre: nil, durationMilliseconds: 180_000, songCount: nil,
+                albumCount: nil, discNumber: nil, trackNumber: nil,
+                sourceContainer: kind == "track" ? "Mp3" : nil, artworkKey: nil, owner: nil,
+                favourite: nil, rating: nil, playCount: nil,
+                playability: kind == "track" ? "streamable" : nil,
+                detailComplete: true, metadataMissing: false, local: false
+            )!
+        }
+        let window = DulcetLibraryWindow(
+            stored: [entry("artist", "ar1"), entry("album", "al1"), entry("track", "s1"), entry("track", "s2"), entry("track", "s3")],
+            header: nil
+        )
+        let songs = window.items.filter { $0.kind == .track }
+        let rows = DulcetMacPlaylistRow.rows(of: DulcetMacPlaylistRow.listed(songs: songs, in: window))
+        let picked = DulcetMacPlaylistRow.playback(startingAt: rows[2], songs: songs, in: window)
+        #expect(picked.tracks.map(\.id.rawID) == ["s1", "s2", "s3"])
+        #expect(picked.startIndex == 2)
+
+        let arranged = [songs[2], songs[0], songs[1]]
+        let arrangedRows = DulcetMacPlaylistRow.rows(of: DulcetMacPlaylistRow.listed(arranged: arranged, songs: songs, in: window))
+        let moved = DulcetMacPlaylistRow.playback(startingAt: arrangedRows[0], arranged: arranged, songs: songs, in: window)
+        #expect(moved.tracks.map(\.id.rawID) == ["s3", "s1", "s2"])
+        #expect(moved.startIndex == 0)
+    }
+
+    @Test
     func spaceGoesToTheMenuExceptFromATextFieldOrAControlThePersonReached() throws {
         // The application first: a window made before it is unknown to it.
         let application = NSApplication.shared

@@ -35,7 +35,6 @@ struct DulcetReaderItemArtwork: View {
     }
 }
 
-#if !os(tvOS)
 /// Play and Shuffle for a library track collection that has a name but no server playlist ID.
 struct DulcetTrackCollectionActions: View {
     @Environment(DulcetPresentationStore.self) private var store
@@ -53,7 +52,15 @@ struct DulcetTrackCollectionActions: View {
     }
 
     var body: some View {
-#if os(iOS)
+#if os(tvOS)
+        Button(action: playOrPause) { DulcetPlayLabel(isPlaying: isPlaying) }
+            .disabled(tracks.isEmpty)
+            .dulcetTakesFocusOnArrival(isEnabled: !tracks.isEmpty)
+            .accessibilityIdentifier("\(identifier).play")
+        Button { play(shuffle: true) } label: { Label(DulcetStrings.shuffle, systemImage: "shuffle") }
+            .disabled(tracks.isEmpty)
+            .accessibilityIdentifier("\(identifier).shuffle")
+#elseif os(iOS)
         if isOverList {
             DulcetListPlayActions(identifier: identifier, shuffleName: "shuffle", isEnabled: !tracks.isEmpty, isPlaying: isPlaying,
                                   play: playOrPause) { play(shuffle: true) }
@@ -65,6 +72,7 @@ struct DulcetTrackCollectionActions: View {
 #endif
     }
 
+#if !os(tvOS)
     private var underCover: some View {
         DulcetCollectionActions {
             DulcetHeaderPlayAction(isEnabled: !tracks.isEmpty, isCollectionAction: true, isPlaying: isPlaying, action: playOrPause)
@@ -74,6 +82,7 @@ struct DulcetTrackCollectionActions: View {
             .accessibilityIdentifier("\(identifier).shuffle")
         }
     }
+#endif
 
     private func playOrPause() {
         if isPlaying { store.sendPlaybackControl(.pause) } else { play(shuffle: false) }
@@ -83,7 +92,6 @@ struct DulcetTrackCollectionActions: View {
         store.playReaderTracks(tracks, shuffle: shuffle, sourceKind: .library, sourceID: nil, sourceName: sourceName)
     }
 }
-#endif
 
 // MARK: - The Playlists section
 
@@ -182,8 +190,8 @@ private struct DulcetPlaylistsListPage: View {
         // What was typed while this page still had a field would go on hiding playlists.
         .onAppear { store.showAllPlaylists(in: library) }
 #endif
-        .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate) { name in
-            store.playlistEditor?.createPlaylist(named: name, with: nil, inServerLibrary: library == .server, folder: folder?.rawID)
+        .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate) { [editor = store.playlistEditor] name in
+            editor?.createPlaylist(named: name, with: nil, inServerLibrary: library == .server, folder: folder?.rawID)
         }
     }
 
@@ -262,6 +270,9 @@ private struct DulcetPlaylistPageContent: View {
     @State private var editing = false
     @State private var renaming = false
     @State private var confirmingDelete = false
+#if os(macOS)
+    @Environment(\.undoManager) private var undoManager
+#endif
     @State private var addingSongs = false
     @State private var showsPeople = false
 #if os(iOS)
@@ -286,10 +297,12 @@ private struct DulcetPlaylistPageContent: View {
                 initial: model.window?.header?.displayTitle ?? "",
                 confirm: DulcetStrings.playlistRename
             ) { name in
+                guard store.isSessionItem(id) else { return }
                 DulcetUIProofMarkers.detail("playlist.rename.submit", context: "id=\(id.rawID)")
                 store.playlistEditor?.perform(.rename(playlistID: id.rawID, name: name))
             }
             .dulcetPlaylistDeleteConfirmation(name: model.window?.header?.displayTitle, isPresented: $confirmingDelete) {
+                guard store.isSessionItem(id) else { return }
                 store.playlistEditor?.perform(.delete(playlistID: id.rawID)) { result in
                     guard result.record == .pending || result.record == .compactedAway else { return }
                     store.popReader(to: Array(store.readerPath.dropLast()))
@@ -471,6 +484,7 @@ private struct DulcetPlaylistPageContent: View {
         let arrangement = DulcetDetailHeaderArrangement.forWidth(width, accessibilitySize: accessibilitySize)
         let item = window.header
         let playable = window.playableTracks
+        let download = store.playlistDownload(for: id)
         DulcetDetailHeader(
             title: item?.displayTitle ?? DulcetStrings.playlistUntitledName,
             titleIdentifier: "dulcet.playlist.title",
@@ -500,20 +514,20 @@ private struct DulcetPlaylistPageContent: View {
                     .dulcetForeground(.secondaryTextOnWindow)
                     .accessibilityIdentifier("dulcet.playlist.status")
             }
-            DulcetPlaylistDownloadStatus(id: id)
+            if store.canDownload || download?.isComplete == true { DulcetPlaylistDownloadStatus(download: download) }
 #if !os(tvOS)
             if let item { DulcetPlaylistUpdateStatus(item: item) }
 #endif
         } actions: {
-            if !playable.isEmpty {
+            if !window.items.isEmpty {
 #if os(iOS)
                 DulcetSongListActions {
                     shuffleButton(window, playable: playable)
                 } play: {
                     playButton(window, playable: playable, fillsWidth: true)
                 } download: {
-                    if store.offersPlaylistDownloads {
-                        DulcetCollectionDownloadAction(state: .init(playlist: store.playlistDownload(for: id)),
+                    if store.offersPlaylistDownloads, store.canDownload || download?.isComplete == true {
+                        DulcetCollectionDownloadAction(state: .init(playlist: download),
                                                        identifier: "dulcet.playlist.downloadAction") { now in
                             if now { store.downloadPlaylistNow(id) } else { store.setPlaylistDownload(id, wanted: true) }
                         } remove: {
@@ -533,7 +547,8 @@ private struct DulcetPlaylistPageContent: View {
     }
 
     private func playButton(_ window: DulcetLibraryWindow, playable: [DulcetTrack], fillsWidth: Bool = false) -> some View {
-        DulcetHeaderPlayAction(fillsWidth: fillsWidth, isCollectionAction: true, isPlaying: store.playsTarget(playTarget(window))) {
+        DulcetHeaderPlayAction(isEnabled: !playable.isEmpty, fillsWidth: fillsWidth, isCollectionAction: true,
+                               isPlaying: store.playsTarget(playTarget(window))) {
             store.pressPlay(playTarget(window)) {
                 store.playReaderTracks(playable, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: window.header?.displayTitle ?? "")
             }
@@ -542,7 +557,7 @@ private struct DulcetPlaylistPageContent: View {
     }
 
     private func shuffleButton(_ window: DulcetLibraryWindow, playable: [DulcetTrack]) -> some View {
-        DulcetHeaderShuffleAction(isEnabled: true) {
+        DulcetHeaderShuffleAction(isEnabled: !playable.isEmpty) {
             store.playReaderTracks(playable, shuffle: true, sourceKind: playlistSourceKind(window), sourceID: playlistSourceID(window), sourceName: window.header?.displayTitle ?? "")
         }
         .accessibilityIdentifier("dulcet.playlist.shuffle")
@@ -727,7 +742,6 @@ private struct DulcetPlaylistPageContent: View {
 
     @ViewBuilder
     private func trackRows(_ window: DulcetLibraryWindow, model: DulcetLibraryWindowModel) -> some View {
-        let playable = window.playableTracks
 #if os(iOS)
         let showsDuration = false
 #else
@@ -745,9 +759,11 @@ private struct DulcetPlaylistPageContent: View {
                                         sourceID: playlistSourceID(window), sourceDisplayName: window.header?.displayTitle ?? "")
                 }
             ) { track in
+                let picked = window.items.playableStarting(at: index)
                 store.playReaderTracks(
-                    playable,
+                    picked.tracks,
                     startingAt: track,
+                    startIndex: picked.startIndex,
                     sourceKind: playlistSourceKind(window),
                     sourceID: playlistSourceID(window),
                     sourceName: window.header?.displayTitle ?? ""
@@ -765,6 +781,14 @@ private struct DulcetPlaylistPageContent: View {
         EmptyView()
     }
 #else
+    private func remove(_ edit: DulcetPlaylistEdit) {
+#if os(macOS)
+        store.playlistEditor?.perform(inOrder: [edit], undoManager: undoManager)
+#else
+        store.playlistEditor?.perform(edit)
+#endif
+    }
+
     private func editList(_ window: DulcetLibraryWindow, context: DulcetPlaylistEditContext) -> some View {
         let title = window.header?.displayTitle ?? DulcetStrings.playlistUntitledName
 #if os(iOS)
@@ -793,7 +817,7 @@ private struct DulcetPlaylistPageContent: View {
                 HStack(spacing: DulcetSpacing.xs) {
 #if os(macOS)
                     Button {
-                        store.playlistEditor?.perform(context.remove(index))
+                        remove(context.remove(index))
                     } label: {
                         Image(systemName: "minus.circle.fill").symbolRenderingMode(.multicolor)
                     }
@@ -812,7 +836,7 @@ private struct DulcetPlaylistPageContent: View {
                     if index < window.items.count - 1 {
                         Button(DulcetStrings.playlistMoveDown) { store.playlistEditor?.perform(context.move(index, to: index + 1)) }
                     }
-                    Button(DulcetStrings.playlistRemove) { store.playlistEditor?.perform(context.remove(index)) }
+                    Button(DulcetStrings.playlistRemove) { remove(context.remove(index)) }
                 }
             }
             .onMove { source, destination in
@@ -820,7 +844,7 @@ private struct DulcetPlaylistPageContent: View {
                 store.playlistEditor?.perform(edit)
             }
             .onDelete { offsets in
-                store.playlistEditor?.perform(context.remove(offsets))
+                remove(context.remove(offsets))
             }
         }
 #if os(iOS)
@@ -888,6 +912,7 @@ private struct DulcetPlaylistEditIdentity: View {
 struct DulcetPlaylistEditContext: Equatable {
     let playlistID: String
     let expected: [String]
+    private let original: [String]?
 
     init?(window: DulcetLibraryWindow, id: DulcetProviderItemID) {
         guard let header = window.header, header.isEditable,
@@ -898,15 +923,16 @@ struct DulcetPlaylistEditContext: Equatable {
         case .loading, .unavailable: return nil
         }
         playlistID = id.rawID
-        expected = window.items.map(\.id.rawID)
+        expected = window.items.map { $0.playlistEntryKey ?? $0.id.rawID }
+        original = window.items.contains { $0.playlistEntryKey != nil } ? window.items.map(\.id.rawID) : nil
     }
 
     func remove(_ index: Int) -> DulcetPlaylistEdit {
-        .remove(playlistID: playlistID, indices: [index], expected: expected)
+        .remove(playlistID: playlistID, indices: [index], expected: expected, original: original)
     }
 
     func remove(_ offsets: IndexSet) -> DulcetPlaylistEdit {
-        .remove(playlistID: playlistID, indices: Array(offsets), expected: expected)
+        .remove(playlistID: playlistID, indices: Array(offsets), expected: expected, original: original)
     }
 
     func move(_ from: Int, to: Int) -> DulcetPlaylistEdit {
@@ -921,19 +947,6 @@ struct DulcetPlaylistEditContext: Equatable {
             defer { view.insert(view.remove(at: step.from), at: step.to) }
             return .move(playlistID: playlistID, from: step.from, to: step.to, expected: view)
         }
-    }
-
-    /// Puts removed rows back where they were: added at the end, then moved up one by one.
-    func undoing(removalOf offsets: IndexSet) -> [DulcetPlaylistEdit] {
-        let removed = offsets.map { expected[$0] }
-        var view = expected.enumerated().filter { !offsets.contains($0.offset) }.map(\.element)
-        let end = view.count
-        view += removed
-        return [.append(playlistID: playlistID, songs: removed)]
-            + offsets.enumerated().filter { end + $0.offset != $0.element }.map { place, offset in
-                defer { view.insert(view.remove(at: end + place), at: offset) }
-                return .move(playlistID: playlistID, from: end + place, to: offset, expected: view)
-            }
     }
 
     /// `List.onMove` names the gap to drop into, counted before the row is taken out; the core
@@ -1059,13 +1072,13 @@ struct DulcetPlaylistDownloadMenuItem: View {
     var body: some View {
         if item.kind == .playlist, store.offersPlaylistDownloads {
             if let download = store.playlistDownload(for: item.id), download.wanted {
-                if download.isWaitingForWiFi {
+                if store.canDownload, download.isWaitingForWiFi {
                     Button(DulcetStrings.downloadNow, systemImage: "arrow.down.circle") {
                         store.downloadPlaylistNow(item.id)
                     }
                     .accessibilityIdentifier("dulcet.playlist.downloadNow")
-                } else if download.isWaitingForSpace, download.automatic {
-                    Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
+                } else if store.canDownload, download.isWaitingForSpace && download.automatic || download.hasGivenUp {
+                    DulcetDownloadButton {
                         store.setPlaylistDownload(item.id, wanted: true)
                     }
                     .accessibilityIdentifier("dulcet.playlist.download")
@@ -1074,8 +1087,8 @@ struct DulcetPlaylistDownloadMenuItem: View {
                     store.setPlaylistDownload(item.id, wanted: false)
                 }
                 .accessibilityIdentifier("dulcet.playlist.removeDownload")
-            } else {
-                Button(DulcetStrings.download, systemImage: "arrow.down.circle") {
+            } else if store.canDownload {
+                DulcetDownloadButton {
                     store.setPlaylistDownload(item.id, wanted: true)
                 }
                 .accessibilityIdentifier("dulcet.playlist.download")
@@ -1087,11 +1100,10 @@ struct DulcetPlaylistDownloadMenuItem: View {
 /// A downloaded playlist's state under its header: how far its download has come, or that it is
 /// all here. Nothing while the playlist is not downloaded.
 struct DulcetPlaylistDownloadStatus: View {
-    @Environment(DulcetPresentationStore.self) private var store
-    let id: DulcetProviderItemID
+    let download: DulcetPlaylistDownload?
 
     var body: some View {
-        if let download = store.playlistDownload(for: id), download.wanted, download.songCount > 0 || !download.songsKnown {
+        if let download, download.wanted, download.songCount > 0 || !download.songsKnown {
             Group {
 #if os(iOS)
                 // The circle after Play says the rest.
@@ -1099,12 +1111,14 @@ struct DulcetPlaylistDownloadStatus: View {
                     Label(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
                 } else if download.isWaitingForWiFi {
                     Label(DulcetStrings.downloadWaitingForWiFi, systemImage: "arrow.down.circle.dotted")
-                } else if !download.isComplete, !download.isDownloading {
+                } else if !download.isComplete, !download.isDownloading, !download.hasGivenUp {
                     Label(DulcetStrings.playlistDownloadWaiting, systemImage: "arrow.down.circle.dotted")
                 }
 #else
                 if download.isComplete {
                     Label(DulcetStrings.downloaded, systemImage: "arrow.down.circle.fill")
+                } else if download.hasGivenUp {
+                    Label(DulcetStrings.downloadFailed, systemImage: "exclamationmark.circle.fill")
                 } else if download.isWaitingForSpace {
                     Label(DulcetStrings.downloadNotEnoughSpace, systemImage: "arrow.down.circle.dotted")
                 } else if download.isWaitingForWiFi {
@@ -1150,12 +1164,18 @@ struct DulcetPlaylistDownloadRing: View {
 
 /// "Add to Playlist…" for one track.
 struct DulcetAddTrackToPlaylistMenuItem: View {
+#if os(macOS)
+    @Environment(\.dulcetShowsLibrary) private var showsLibrary
+#endif
     @Environment(DulcetPresentationStore.self) private var store
     let track: DulcetTrack
 
     var body: some View {
         if let editor = store.playlistEditor, store.isSessionItem(track.id) {
             Button(DulcetStrings.playlistAddToEllipsis, systemImage: "text.badge.plus") {
+#if os(macOS)
+                showsLibrary()
+#endif
                 editor.addition = .songs([track.id.rawID], title: track.title)
             }
             .accessibilityIdentifier("dulcet.track.addToPlaylist")
@@ -1239,7 +1259,7 @@ private struct DulcetPlaylistSheets: ViewModifier {
                 get: { editor?.addition },
                 set: { editor?.addition = $0 }
             )) { addition in
-                DulcetAddToPlaylistSheet(addition: addition)
+                DulcetAddToPlaylistSheet(editor: editor, addition: addition)
                     .environment(store)
             }
             .dulcetPlaylistDeleteConfirmation(name: editor?.deletionNameToConfirm, isPresented: Binding(
@@ -1309,6 +1329,7 @@ private extension View {
 private struct DulcetAddToPlaylistSheet: View {
     @Environment(DulcetPresentationStore.self) private var store
     @State private var naming = false
+    let editor: DulcetPlaylistEditor?
     let addition: DulcetPlaylistAddition
 
     var body: some View {
@@ -1328,7 +1349,7 @@ private struct DulcetAddToPlaylistSheet: View {
                         .accessibilityIdentifier("dulcet.addToPlaylist.new")
                         ForEach(editable) { item in
                             Button {
-                                store.playlistEditor?.add(addition, to: item.id.rawID)
+                                editor?.add(addition, to: item.id.rawID)
                             } label: {
                                 HStack(spacing: DulcetSpacing.sm) {
                                     DulcetArtworkView(artwork: item.artwork, size: 72)
@@ -1363,7 +1384,7 @@ private struct DulcetAddToPlaylistSheet: View {
                         .accessibilityIdentifier("dulcet.addToPlaylist.new")
                     ForEach((model.window?.items ?? []).filter(\.isEditable)) { item in
                         Button {
-                            store.playlistEditor?.add(addition, to: item.id.rawID)
+                            editor?.add(addition, to: item.id.rawID)
                         } label: {
                             HStack(spacing: DulcetSpacing.sm) {
                                 DulcetReaderItemArtwork(item: item, size: DulcetMetrics.denseRowArtworkSize)
@@ -1391,7 +1412,7 @@ private struct DulcetAddToPlaylistSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(DulcetStrings.playlistCancel) {
-                        store.playlistEditor?.addition = nil
+                        editor?.addition = nil
                     }
                 }
             }
@@ -1400,7 +1421,7 @@ private struct DulcetAddToPlaylistSheet: View {
         .frame(minWidth: 360, minHeight: 420)
 #endif
         .dulcetPlaylistNamePrompt(isPresented: $naming, title: DulcetStrings.playlistNew, initial: "", confirm: DulcetStrings.playlistCreate) { name in
-            store.playlistEditor?.createPlaylist(named: name, with: addition)
+            editor?.createPlaylist(named: name, with: addition)
         }
 #endif
     }

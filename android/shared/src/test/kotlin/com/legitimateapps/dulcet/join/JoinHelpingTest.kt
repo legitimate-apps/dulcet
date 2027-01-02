@@ -78,9 +78,7 @@ class JoinHelpingTest {
 
             override suspend fun offeredBy() = if (silent) throw AndroidDeviceProblemException(AndroidDeviceProblem.Unreachable) else id
 
-            override suspend fun check() {
-                if (removed) throw AndroidDeviceProblemException(AndroidDeviceProblem.SignInAgain)
-            }
+            override suspend fun check() = if (removed) throw AndroidDeviceProblemException(AndroidDeviceProblem.SignInAgain) else "me"
 
             override suspend fun asking(code: String) = renames ?: asked.last()
 

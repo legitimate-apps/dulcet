@@ -203,6 +203,46 @@ class PlaybackQueueSnapshotReadTest {
         }
     }
 
+    @Test
+    fun batchEnqueueRewritesTheQueueOnceForPlayNextPlayLaterAndBeforeAutoplay() {
+        val fixture = Fixture()
+        try {
+            fixture.controller.setAutoplay(true)
+            fixture.apply(fixture.controller.replaceAndStart(request("a", listOf("1", "2"), startIndex = 0)))
+            val ask = assertNotNull(fixture.controller.takeAutoplayRequest())
+            fixture.driver.queueRewrites = 0
+            fixture.controller.appendAutoplay(
+                ask.key,
+                listOf("auto1", "auto2").map { PlaybackQueueItem(ProviderItemId("a", it), 180.seconds) },
+            )
+            assertEquals(1, fixture.driver.queueRewrites, "AutoPlay batch writes once")
+
+            fixture.driver.queueRewrites = 0
+            val afterNext = fixture.controller.enqueue(insertion("a", listOf("n1", "n2", "n3"), QueueInsertionMode.PlayNext)).snapshot
+            assertEquals(1, fixture.driver.queueRewrites, "Play Next batch writes once")
+            assertEquals(listOf("1", "n1", "n2", "n3", "2", "auto1", "auto2"), afterNext.entries.map { it.itemId.rawId })
+
+            fixture.driver.queueRewrites = 0
+            val afterLater = fixture.controller.enqueue(insertion("a", listOf("l1", "l2", "l3"), QueueInsertionMode.Append)).snapshot
+            assertEquals(1, fixture.driver.queueRewrites, "Play Later before AutoPlay writes once")
+            assertEquals(
+                listOf("1", "n1", "n2", "n3", "2", "l1", "l2", "l3", "auto1", "auto2"),
+                afterLater.entries.map { it.itemId.rawId },
+            )
+
+            fixture.controller.setAutoplay(false)
+            fixture.driver.queueRewrites = 0
+            val afterPlainLater = fixture.controller.enqueue(insertion("a", listOf("t1", "t2"), QueueInsertionMode.Append)).snapshot
+            assertEquals(1, fixture.driver.queueRewrites, "Play Later batch writes once")
+            assertEquals(
+                listOf("1", "n1", "n2", "n3", "2", "l1", "l2", "l3", "t1", "t2"),
+                afterPlainLater.entries.map { it.itemId.rawId },
+            )
+        } finally {
+            fixture.close()
+        }
+    }
+
     private class Fixture {
         val driver = QueueReadCountingDriver(createTestDriver())
         private val database = DulcetDatabaseStore.open(driver).database
@@ -259,6 +299,20 @@ class PlaybackQueueSnapshotReadTest {
 /** Counts reads of the persisted queue tables. */
 private class QueueReadCountingDriver(private val delegate: SqlDriver) : SqlDriver by delegate {
     var queueReads = 0
+    var queueRewrites = 0
+
+    override fun execute(
+        identifier: Int?,
+        sql: String,
+        parameters: Int,
+        binders: (SqlPreparedStatement.() -> Unit)?,
+    ): QueryResult<Long> {
+        val statement = sql.trimStart().lowercase()
+        if (statement.startsWith("delete") && "queue_entry" in statement) {
+            queueRewrites += 1
+        }
+        return delegate.execute(identifier, sql, parameters, binders)
+    }
 
     override fun <R> executeQuery(
         identifier: Int?,

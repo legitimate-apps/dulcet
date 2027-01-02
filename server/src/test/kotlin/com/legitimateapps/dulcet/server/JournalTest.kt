@@ -110,6 +110,36 @@ class JournalTest {
         Db.open(copy).use { assertNotEquals(restored,Journal(it,folder).instanceId) }
     }
 
+    @Test fun serverIdSurvivesUpgradeAndMoveWhileCopyStillRotatesSyncCursors() {
+        val original = createTempDirectory("dulcet-move-origin")
+        val file = original.resolve("library.db")
+        val existingId: String
+        val cursor: String
+        Db.open(file).use { db ->
+            val journal = Journal(db, original)
+            existingId = journal.instanceId
+            cursor = journal.cursor("u", "track")
+            // Simulate a database upgraded from a version before api_server_id existed.
+            db.write { execute("DELETE FROM meta WHERE key='api_server_id'") }
+        }
+        Db.open(file).use { db ->
+            val upgraded = Journal(db, original)
+            assertEquals(existingId, upgraded.serverId)
+            assertEquals(existingId, upgraded.instanceId)
+        }
+        val moved = createTempDirectory("dulcet-move-dest")
+        val movedDb = moved.resolve("library.db")
+        Files.copy(file, movedDb)
+        Files.copy(original.resolve("api-timeline"), moved.resolve("api-timeline"))
+        Files.copy(original.resolve("api-cursor-key"), moved.resolve("api-cursor-key"))
+        Db.open(movedDb).use { db ->
+            val copy = Journal(db, moved)
+            assertEquals(existingId, copy.serverId)
+            assertNotEquals(existingId, copy.instanceId)
+            assertTrue(assertFailsWith<Journal.CursorException> { copy.decodeCursor("u", "track", cursor) }.expired)
+        }
+    }
+
     @Test fun sharedPlaylistVisibilityInvalidatesCursorsWithoutLeakingPrivateDeletes() {
         Db.temporary().use { db ->
             val journal=Journal(db,createTempDirectory("dulcet-journal"))

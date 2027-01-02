@@ -90,10 +90,13 @@ fun AndroidOwnDevice.lines(context: Context): List<String> {
         if (now - then < DateUtils.HOUR_IN_MILLIS) context.getString(R.string.devices_used_lately)
         else context.getString(R.string.devices_last_used, DateUtils.getRelativeTimeSpanString(then, now, DateUtils.HOUR_IN_MILLIS).toString())
     }
-    val added = moment(addedAt)?.atZoneSameInstant(ZoneId.systemDefault())?.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
+    val added = added()
     val by = letInBy?.takeIf { it.isNotBlank() }
     val letIn = added?.let { if (by != null) context.getString(R.string.devices_let_in_by, by, it) else context.getString(R.string.devices_let_in, it) }
     return listOfNotNull(used, letIn)
 }
+
+/** When it was let in, for a sentence. */
+fun AndroidOwnDevice.added(): String? = moment(addedAt)?.atZoneSameInstant(ZoneId.systemDefault())?.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
 
 private fun moment(iso: String?): OffsetDateTime? = iso?.let { runCatching { OffsetDateTime.parse(it) }.getOrNull() }

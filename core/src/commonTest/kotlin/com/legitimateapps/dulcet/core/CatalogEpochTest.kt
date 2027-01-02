@@ -57,7 +57,7 @@ class CatalogEpochTest {
     @Test
     fun scanStatusParsing() {
         val body = """{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":3,"lastScan":"2026-09-22T20:49:36.441652-04:00"}}}"""
-        assertEquals(ScanStatusReading("2026-09-22T20:49:36.441652-04:00", false), parseScanStatus(body))
+        assertEquals(ScanStatusReading("2026-09-22T20:49:36.441652-04:00", false, songs = 3), parseScanStatus(body))
         assertEquals(ScanStatusReading(null, true), parseScanStatus("""{"subsonic-response":{"status":"ok","scanStatus":{"scanning":true}}}"""))
         assertFailsWith<LibraryRequestFailure> {
             parseScanStatus("""{"subsonic-response":{"status":"ok","scanStatus":{"lastScan":"x"}}}""")

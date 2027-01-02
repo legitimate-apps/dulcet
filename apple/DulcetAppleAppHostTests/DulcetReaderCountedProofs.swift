@@ -229,6 +229,8 @@ final class DulcetReaderCountedProofs {
         let sentOffline = try await fixture.proxy.requests(since: offlineMark).map(\.description)
         XCTAssertEqual(sentOffline, [], "A change made offline sends nothing")
 
+        // Under an unchanged scan, a list read within the last minute isn't read again when the connection returns.
+        try await fixture.server.scan()
         // The last row's read is held, so the sequence has a step left when the rest is answered.
         try await fixture.proxy.rule("hold", endpoint: "getStarred2")
         let mark = try await fixture.proxy.total()
@@ -602,6 +604,19 @@ struct CountedServer {
     let baseURL: String
     let username: String
     let password: String
+
+    /// A finished scan. It changes no file, only the stamp of the last scan.
+    func scan() async throws {
+        func status() async throws -> [String: Any] { try await call("getScanStatus", [])["scanStatus"] as? [String: Any] ?? [:] }
+        let before = try await status()["lastScan"] as? String
+        _ = try await call("startScan", [])
+        for _ in 0..<600 {
+            let now = try await status()
+            if now["scanning"] as? Bool != true, let stamp = now["lastScan"] as? String, stamp != before { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw CountedProofError.unexpected("The scan did not finish with a new stamp")
+    }
 
     func call(_ endpoint: String, _ query: [URLQueryItem]) async throws -> [String: Any] {
         let salt = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()

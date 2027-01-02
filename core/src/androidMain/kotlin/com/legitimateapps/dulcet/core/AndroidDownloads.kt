@@ -311,6 +311,7 @@ public class AndroidDownloadController internal constructor(
     private val verificationRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     /** Database-thread confined; server-away hold and consecutive failures not charged to a song. */
     private var serverAwayUntil: Long? = null
+    private var checkedDownloads = false
     private var unreachableAttempts: Int = 0
     private val unreachableDeferredIds = mutableSetOf<String>()
     public val allowDownloadsOnCurrentNetwork: Boolean get() = allowMobileData || !networkMetered
@@ -344,6 +345,9 @@ public class AndroidDownloadController internal constructor(
     /** Every download of the account, by raw id, with the transfer under way's progress. */
     public val statuses: StateFlow<Map<String, AndroidDownloadStatus>> = mutableStatuses
 
+    private val mutableCanDownload = MutableStateFlow(true)
+    public val canDownload: StateFlow<Boolean> = mutableCanDownload
+
     @Volatile private var playableRawIds: Set<String> = emptySet()
 
     /** Availability only: queue scans never open files or refresh streaming-cache LRU. */
@@ -354,8 +358,13 @@ public class AndroidDownloadController internal constructor(
         // would let startup automation consume the previous endpoint/user's seen membership.
         // A removal queued behind the bind above leaves this controller stillborn, not a thrown constructor:
         // its reconciliation fails quietly and it runs and schedules nothing.
-        runBlocking(database) { if (engine.isMediaBindingCurrent()) cache() }
         instances += this
+        runBlocking(database) {
+            if (engine.isMediaBindingCurrent()) {
+                cache()
+                mutableCanDownload.value = DownloadAccess(store.database.libraryDepthQueries, providerInstanceId).allowed()
+            }
+        }
         mediaBinding.purgedDownloadIds.forEach { tasks.cancel(it.value) }
         scope.launch {
             var missingOnReconcile = emptySet<String>()
@@ -425,16 +434,15 @@ public class AndroidDownloadController internal constructor(
 
     /** Downloads [items]; when [downloadNow] is true, permits transfer on metered networks for these rows. */
     public suspend fun download(items: List<AndroidDownloadItem>, downloadNow: Boolean) {
-        if (items.isEmpty() || !awaitReconciled()) return
+        if (items.isEmpty() || !awaitReconciled() || !canDownload.value) return
         val tappedIds = items.mapTo(mutableSetOf()) { it.rawId }
         val pausedIds = whileBound {
             clearUnreachableBackoffLocked()
             enospcHoldUntil = null
             for (item in items) {
                 val identity = identity(item.rawId)
-                val priorState = engine.record(identity)?.state
                 store.database.transaction {
-                    engine.prepareManualRetryIfNeeded(identity, wall())
+                    startOverLocked(identity)
                     val enqueued = engine.enqueueRetained(DownloadRequest(
                         identity = identity,
                         expectedContainer = item.sourceContainer,
@@ -448,10 +456,6 @@ public class AndroidDownloadController internal constructor(
                     if (downloadNow) {
                         authorizeMeteredDownloadLocked(enqueued)
                         activeTransfers[enqueued.downloadId.value]?.allowMetered = true
-                    } else if (enqueued.state == DownloadState.Queued &&
-                        priorState in setOf(DownloadState.Interrupted, DownloadState.Complete, DownloadState.Stale)
-                    ) {
-                        clearMeteredOverrideLocked(enqueued.downloadId)
                     }
                 }
             }
@@ -471,7 +475,7 @@ public class AndroidDownloadController internal constructor(
     public suspend fun allowDownloadNow(rawIds: Collection<String>, stillCurrent: () -> Boolean = { true }) {
         if (rawIds.isEmpty() || !awaitReconciled()) return
         val pausedIds = whileBound {
-            if (!stillCurrent()) return@whileBound null
+            if (!canDownload.value || !stillCurrent()) return@whileBound null
             clearUnreachableBackoffLocked()
             enospcHoldUntil = null
             val idSet = rawIds.toSet()
@@ -494,7 +498,7 @@ public class AndroidDownloadController internal constructor(
     public fun setAllowMobileData(enabled: Boolean) {
         if (closed || allowMobileData == enabled) return
         allowMobileData = enabled
-        if (!allowDownloadsOnCurrentNetwork) pauseActiveUnmeteredTransfers(emptySet())
+        if (!allowDownloadsOnCurrentNetwork) pauseActiveTransfers(emptySet())
         scope.launch { applyNetworkPolicyChange(requeueIdleSlots = true, clearUnreachableBackoff = false) }
     }
 
@@ -502,7 +506,7 @@ public class AndroidDownloadController internal constructor(
     public fun setNetworkMetered(metered: Boolean) {
         if (closed || networkMetered == metered) return
         networkMetered = metered
-        if (!allowDownloadsOnCurrentNetwork) pauseActiveUnmeteredTransfers(emptySet())
+        if (!allowDownloadsOnCurrentNetwork) pauseActiveTransfers(emptySet())
         scope.launch { applyNetworkPolicyChange(requeueIdleSlots = false, clearUnreachableBackoff = true) }
     }
 
@@ -516,7 +520,7 @@ public class AndroidDownloadController internal constructor(
         if (closed || !awaitReconciled()) return
         val overrides = whileBound { meteredDownloadIdentifiersLocked() } ?: return
         if (!allowDownloadsOnCurrentNetwork) {
-            pauseActiveUnmeteredTransfers(overrides)
+            pauseActiveTransfers(overrides)
         }
         val pausedIds = whileBound {
             if (clearUnreachableBackoff) clearUnreachableBackoffLocked()
@@ -550,9 +554,9 @@ public class AndroidDownloadController internal constructor(
             }
     }
 
-    private fun pauseActiveUnmeteredTransfers(overrides: Set<String>) {
+    private fun pauseActiveTransfers(overrides: Set<String>) {
         activeTransfers.values.forEach { active ->
-            if (!active.allowMetered && active.downloadId !in overrides) {
+            if (!canDownload.value || (!active.allowMetered && active.downloadId !in overrides)) {
                 pausedForWiFi.add(active.downloadId)
                 active.closeStream?.let { close -> scope.launch { try { close() } catch (_: Exception) { } } }
                 active.job.cancel()
@@ -580,9 +584,11 @@ public class AndroidDownloadController internal constructor(
     public suspend fun setPlaylistDownload(playlistId: String, wanted: Boolean) {
         if (closed || playlistId.isBlank() || !awaitReconciled()) return
         val result = whileBound {
+            if (wanted && !canDownload.value) return@whileBound null
             enospcHoldUntil = null
             offline.setPlaylistDownload(account.providerInstanceId, playlistId, wanted, wall())
-            val allowNew = wanted || AndroidLibraryReader.currentFor(account.providerInstanceId)?.automaticDownloadsMayStart == true
+            if (wanted) offline.failedPlaylistDownloads(account.providerInstanceId, playlistId).forEach(::startOverLocked)
+            val allowNew = wanted || (canDownload.value && AndroidLibraryReader.currentFor(account.providerInstanceId)?.automaticDownloadsMayStart == true)
             offline.reconcileFromSeenCache(account.providerInstanceId, CREDENTIAL_GENERATION, wall(), allowNewDownloads = allowNew).also { changes ->
                 changes.queued.forEach { cache().pin(CacheItemKind.Track, it.identity.rawId, CachePinReason.Download) }
                 changes.removed.forEach { clearMeteredOverrideLocked(it.downloadId) }
@@ -677,7 +683,8 @@ public class AndroidDownloadController internal constructor(
         }
         publish()
         val removedRawIds = release.removed.mapTo(mutableSetOf()) { it.identity.rawId }
-        if (removedRawIds.isNotEmpty()) onDownloadedChanged(removedRawIds)
+        val changed = removedRawIds + release.deferredProtectedRawIds
+        if (changed.isNotEmpty()) onDownloadedChanged(changed)
         scheduleNext()
         return AndroidDownloadRemovalOutcome(
             removedRawIds = removedRawIds,
@@ -696,7 +703,7 @@ public class AndroidDownloadController internal constructor(
     }
 
     private suspend fun scheduleNextLocked() {
-        if (closed || AndroidServerIdentity.isRejected(account.providerInstanceId)) return
+        if (closed || !canDownload.value || AndroidServerIdentity.isRejected(account.providerInstanceId)) return
         var evictedCacheRawIds = emptySet<String>()
         var holdChanged = false
         val decision = whileBound {
@@ -888,6 +895,14 @@ public class AndroidDownloadController internal constructor(
     public suspend fun awaitTasksStopped(timeoutMilliseconds: Long): Boolean =
         withTimeoutOrNull(timeoutMilliseconds) { runningTasks.first { it == 0 } } != null
 
+    private fun rememberDownloadAccess(server: String, allowed: Boolean) {
+        DownloadAccess(store.database.libraryDepthQueries, server).remember(allowed)
+        downloadAccessChanged(server, allowed)
+    }
+
+    private fun isDulcetServer(): Boolean =
+        ServerIdentityPolicy.isDulcetServer(ServerIdentityStore(store.database).read(account.providerInstanceId))
+
     private suspend fun runTaskCounted(downloadId: String): AndroidDownloadRunOutcome {
         if (closed || AndroidServerIdentity.isRejected(account.providerInstanceId) || !awaitReconciled()) return AndroidDownloadRunOutcome.NotRunnable
         val id = DownloadId(downloadId)
@@ -899,7 +914,7 @@ public class AndroidDownloadController internal constructor(
         } ?: return AndroidDownloadRunOutcome.NotRunnable
         // Before the first byte: a task queued under an older version or before the mobile-data
         // setting was switched off must still stop on a metered network when not permitted.
-        if (!allowDownloadsOnCurrentNetwork && !allowMetered) {
+        if (!canDownload.value || (!allowDownloadsOnCurrentNetwork && !allowMetered)) {
             return pauseForWiFi(id, publishNow = true)
         }
         val startedWith = account
@@ -926,8 +941,23 @@ public class AndroidDownloadController internal constructor(
                 publish()
                 return AndroidDownloadRunOutcome.WillRetry
             }
-            // The waits start short again only with a whole song: this one may break off before its first byte.
-            whileBound { serverAwayUntil = null }
+            val server = startedWith.providerInstanceId
+            val epoch = AndroidServerIdentity.authorizationEpoch(server)
+            withContext(database) {
+                ensureServerNotRejected(epoch)
+                if (closed || !engine.isMediaBindingCurrent()) return@withContext
+                AndroidServerIdentity.downloadChecks(server).check(force = !checkedDownloads || serverAwayUntil != null,
+                    remember = { rememberDownloadAccess(server, it) }) {
+                    val role = requests?.askDownloadRole(startedWith.username)
+                    role.takeIf { !closed && account == startedWith && engine.isMediaBindingCurrent() &&
+                        epoch == AndroidServerIdentity.authorizationEpoch(server) }
+                }
+                ensureServerNotRejected(epoch)
+                checkedDownloads = true
+                // The waits start short again only with a whole song.
+                serverAwayUntil = null
+            }
+            if (!canDownload.value) return pauseForWiFi(id, publishNow = true)
         }
         val authorization = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
         ensureServerNotRejected(authorization)
@@ -937,8 +967,9 @@ public class AndroidDownloadController internal constructor(
         val transferJob = Job(currentCoroutineContext()[Job])
         val active = ActiveTransfer(downloadId, transferJob, allowMetered)
         activeTransfers[downloadId] = active
+        val bytesBefore = temporary.length()
         val outcome = try {
-            if (!allowDownloadsOnCurrentNetwork && !active.allowMetered) throw PauseForWiFiException()
+            if (!canDownload.value || (!allowDownloadsOnCurrentNetwork && !active.allowMetered)) throw PauseForWiFiException()
             val transferred = withContext(transferJob) {
                 transfer(row, temporary, authorization, active)
             }
@@ -957,8 +988,17 @@ public class AndroidDownloadController internal constructor(
                     is DownloadPromotionResult.Rejected -> {
                         // A rejected body is never kept: it is not the file, and a retry starts over.
                         temporary.delete()
-                        engine.recordFailure(id, promoted.error, wall())
-                        AndroidDownloadRunOutcome.WillRetry
+                        if (promoted.error == DomainError.Auth.Forbidden && isDulcetServer()) {
+                            val server = account.providerInstanceId
+                            rememberDownloadAccess(server, false)
+                            AndroidServerIdentity.downloadChecks(server).answered(false)
+                            engine.clearResumeData(id)
+                            engine.yieldDownload(id, wall())
+                            AndroidDownloadRunOutcome.PausedForWiFi
+                        } else {
+                            engine.recordFailure(id, promoted.error, wall())
+                            AndroidDownloadRunOutcome.WillRetry
+                        }
                     }
                     DownloadPromotionResult.MissingTemporaryFile -> {
                         engine.recordFailure(id, DomainError.Transport.Unreachable, wall())
@@ -1007,7 +1047,8 @@ public class AndroidDownloadController internal constructor(
                     if (closed || authorization == null || authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId) || !engine.isMediaBindingCurrent())
                         return@withContext AndroidDownloadRunOutcome.NotRunnable
                     if (!failure.keepsPartialFile()) temporary.delete()
-                    if (recordFailureLocked(id, error, wall(), serverAnswered, startedWith)) AndroidDownloadRunOutcome.WillRetry
+                    val gotFurther = temporary.length() > bytesBefore
+                    if (recordFailureLocked(id, error, wall(), serverAnswered, startedWith, gotFurther)) AndroidDownloadRunOutcome.WillRetry
                     else AndroidDownloadRunOutcome.NotRunnable
                 }
             }
@@ -1040,6 +1081,7 @@ public class AndroidDownloadController internal constructor(
 
     private fun recordFailureLocked(
         id: DownloadId, error: DomainError, now: Long, serverAnswered: Boolean, startedWith: PlaybackEndpointAccount,
+        gotFurther: Boolean = false,
     ): Boolean {
         val row = engine.record(id) ?: return false
         if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return false
@@ -1052,7 +1094,7 @@ public class AndroidDownloadController internal constructor(
         serverAwayUntil = null
         unreachableAttempts = 0
         unreachableDeferredIds.remove(id.value)
-        return engine.recordFailure(id, error, now) != null
+        return engine.recordFailure(id, error, now, gotFurther) != null
     }
 
     /**
@@ -1063,11 +1105,7 @@ public class AndroidDownloadController internal constructor(
         val row = engine.record(id) ?: return false
         if (row.state == DownloadState.Complete || row.state == DownloadState.Stale) return false
         unreachableAttempts += 1
-        val exponent = (unreachableAttempts - 1).coerceAtMost(8)
-        val baseDelayMs = (5_000L * (1L shl exponent)).coerceAtMost(UNREACHABLE_BACKOFF_CAP_MS)
-        val retryAfterMs = (error as? DomainError.Server.Busy)?.retryAfter?.inWholeMilliseconds ?: 0L
-        val delayMs = maxOf(baseDelayMs, retryAfterMs)
-        val retryAt = if (delayMs > Long.MAX_VALUE - now) Long.MAX_VALUE else now + delayMs
+        val retryAt = serverRetryAt(now, unreachableAttempts, error)
         serverAwayUntil = retryAt
         store.database.transaction {
             store.database.downloadsQueries.updateDownloadRetry(
@@ -1340,7 +1378,7 @@ public class AndroidDownloadController internal constructor(
             is PlaybackResolutionResult.Resolved -> resolved.plan
         }
         val isTranscoded = resolvedPlan.isTranscoded()
-        val plan = resolvedPlan.asDownload()
+        val plan = resolvedPlan.asDownload(withContext(database) { isDulcetServer() })
         val effectiveQuality = if (isTranscoded) activeQuality else DownloadQuality.Original
         val supportsByteRanges = if (!isTranscoded) true else discoverMp3RangesSupported(wireClient)
         withContext(database) {
@@ -1425,7 +1463,7 @@ public class AndroidDownloadController internal constructor(
                     throw AndroidDownloadTransferFailure(when (response.status) {
                         401 -> DomainError.Auth.InvalidCredentials
                         403 -> DomainError.Auth.Forbidden
-                        429 -> DomainError.Server.Busy(parseRetryAfterSeconds(response.headers.retryAfter))
+                        429, 503 -> DomainError.Server.Busy(parseRetryAfterSeconds(response.headers.retryAfter))
                         in 200..299 -> DomainError.Protocol.UnexpectedBinary
                         else -> DomainError.Server.Unknown(response.status)
                     })
@@ -1517,6 +1555,7 @@ public class AndroidDownloadController internal constructor(
         try {
             withContext(database) {
                 if (closed || !engine.isMediaBindingCurrent()) return@withContext
+                val removed = store.database.deferredRemovals()
                 val rows = engine.records(account.providerInstanceId)
                 val now = wall()
                 val waiting = waitingForWiFiPredicateLocked()
@@ -1529,8 +1568,9 @@ public class AndroidDownloadController internal constructor(
                     if (closed || !engine.isMediaBindingCurrent()) return@synchronized
                     mutableOfflineSettings.value = offline.settings(account.providerInstanceId)
                     mutableOfflineStats.value = offline.stats(account.providerInstanceId, waiting)
-                    playableRawIds = rows.filter { it.state == DownloadState.Complete || it.state == DownloadState.Stale }
-                        .mapTo(mutableSetOf()) { it.identity.rawId }
+                    playableRawIds = rows.filter {
+                        it.identity !in removed && (it.state == DownloadState.Complete || it.state == DownloadState.Stale)
+                    }.mapTo(mutableSetOf()) { it.identity.rawId }
                     val nonCache = rows.filterNot { engine.isCacheOnly(it.identity) }
                     mutableLacksSpace.value = hold == SpaceHold.DeviceFull && nonCache.any(::heldBySpace)
                     mutableReachedAccountLimit.value = hold == SpaceHold.AccountLimit && nonCache.any(::heldBySpace)
@@ -1571,7 +1611,7 @@ public class AndroidDownloadController internal constructor(
 
     /** Reuses the durable download policy and worker queue; membership expansion is common policy. */
     public suspend fun reconcileMyLibrary(allowExpansion: Boolean = true) {
-        if (closed || !awaitReconciled()) return
+        if (closed || !awaitReconciled() || !canDownload.value) return
         val result = whileBound {
             offline.reconcileFromSeenCache(account.providerInstanceId, CREDENTIAL_GENERATION, wall(),
                 allowNewDownloads = AndroidLibraryReader.currentFor(account.providerInstanceId)?.automaticDownloadsMayStart == true).also { changes ->
@@ -1620,7 +1660,7 @@ public class AndroidDownloadController internal constructor(
     }
 
     public suspend fun setAutomaticDownloadsEnabled(enabled: Boolean) {
-        if (!awaitReconciled() || closed) return
+        if (!awaitReconciled() || closed || !canDownload.value) return
         val result = whileBound {
             if (!enabled) enospcHoldUntil = null
             offline.setAutomaticDownloadsEnabled(account.providerInstanceId, enabled).also { changes ->
@@ -1693,6 +1733,15 @@ public class AndroidDownloadController internal constructor(
         // A second same-binding controller may be opened by a task while playback still owns
         // leases from the first. Neither policy may evict the other's resolving/prepared files.
         targets.forEach { it.offline.setProtectedIdentities(identities) }
+    }
+
+    /** Download was tapped for a song that was asked for before, alone or with its playlist. */
+    private fun startOverLocked(identity: DownloadIdentity) {
+        val priorState = engine.record(identity)?.state
+        val row = engine.prepareManualRetryIfNeeded(identity, wall()) ?: return
+        if (row.state == DownloadState.Queued &&
+            priorState in setOf(DownloadState.Interrupted, DownloadState.Complete, DownloadState.Stale)
+        ) clearMeteredOverrideLocked(row.downloadId)
     }
 
     private fun authorizeMeteredDownloadLocked(row: DownloadRecord) {
@@ -1846,6 +1895,13 @@ public class AndroidDownloadController internal constructor(
             controller.scope.launch { controller.publish() }
             return true
         }
+        internal fun downloadAccessChanged(serverId: String, allowed: Boolean) {
+            instances.filter { it.providerInstanceId == serverId && !it.closed }.forEach { controller ->
+                if (!controller.mutableCanDownload.compareAndSet(!allowed, allowed)) return@forEach
+                if (allowed) controller.scope.launch { controller.reconcileMyLibrary() }
+                else controller.pauseActiveTransfers(emptySet())
+            }
+        }
         internal fun resumeAfterRejection(serverId: String) {
             instances.filter { it.providerInstanceId == serverId && !it.closed }.forEach { controller ->
                 controller.scope.launch { controller.scheduleNext() }
@@ -1869,7 +1925,6 @@ public class AndroidDownloadController internal constructor(
         const val COVER_WAIT_MILLISECONDS = 30_000L
         const val PROGRESS_STEP_BYTES = 256L * 1024
         const val STORED_FILES_VERIFICATION_INTERVAL_MS = 10L * 60_000L
-        const val UNREACHABLE_BACKOFF_CAP_MS = 15L * 60_000L
         private const val METERED_DOWNLOAD_CATEGORY = "download.meteredOverride"
 
         /** Free bytes on [root]'s volume, or null when the filesystem can't say. */

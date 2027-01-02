@@ -615,6 +615,12 @@ struct DulcetSearchView: View {
         let line = namesKind ? DulcetStrings.searchResultSubtitle(kind: result.kind.displayTitle, detail: result.subtitle) : result.subtitle
         let row = readerRow(result.id)
         let muted = row?.isUnavailableOffline == true
+        let readerItem = DulcetReaderItem(found: result, row: row)
+        let route: DulcetReaderRoute? = switch result.kind {
+        case .album: .album(result.id)
+        case .artist: .artist(result.id)
+        case .track: nil
+        }
         return Button {
             activate(result.id)
         } label: {
@@ -648,12 +654,37 @@ struct DulcetSearchView: View {
             .frame(width: Self.tvTileWidth, alignment: .leading)
         }
         .dulcetMediaButtonStyle(hover: .lift, circular: result.kind == .artist)
+        .dulcetTakesFocusOnReturn(to: route)
+        .modifier(DulcetTVSearchTileActions(result: result, readerItem: readerItem, readerRow: row) {
+            activate(result.id)
+        })
         .accessibilityIdentifier(identifier)
         .accessibilityLabel(DulcetStrings.searchResultAccessibility(
             title: result.displayTitle,
             subtitle: result.spokenSubtitle,
             kind: result.kind.displayTitle
         ))
+    }
+
+    private struct DulcetTVSearchTileActions: ViewModifier {
+        let result: DulcetSearchResult
+        let readerItem: DulcetReaderItem?
+        let readerRow: DulcetReaderSearchRow?
+        let activate: () -> Void
+
+        @ViewBuilder func body(content: Content) -> some View {
+            if let readerItem {
+                content
+                    .dulcetTVPlaysOnPlayPause(readerItem)
+                    .dulcetReaderItemContextMenu(readerItem)
+            } else {
+                content
+                    .modifier(DulcetTVPlayKey(target: .song(result.id), play: activate))
+                    .contextMenu {
+                        DulcetSearchResultMenuItems(result: result, readerRow: readerRow, onActivate: activate)
+                    }
+            }
+        }
     }
 #elseif os(macOS)
     /// What was found as Music shows it: the best matches on plates, then artists, albums and songs, each
@@ -1049,8 +1080,8 @@ struct DulcetSearchView: View {
             onDownload: store.downloadAction(for: track),
             activationIdentifier: isCard ? "dulcet.search.top.\(rank)" : "dulcet.search.result.\(rank)"
         ) {
-            if let row {
-                DulcetFavouriteIndicator(id: row.id, published: row.isFavourite)
+            if let row, let target = row.favouriteTarget {
+                DulcetFavouriteIndicator(target: target, published: row.isFavourite)
             }
         }
         .showingDuration(false)
@@ -1270,6 +1301,7 @@ struct DulcetSearchFieldEdge: ViewModifier {
 #endif
     }
 }
+#endif
 
 private struct DulcetSearchResultMenuItems: View {
     @Environment(DulcetPresentationStore.self) private var store
@@ -1325,7 +1357,6 @@ private struct DulcetSearchResultMenuItems: View {
         }
     }
 }
-#endif
 
 #if !os(tvOS)
 /// A search result's picture: a circle for an artist, a cover for everything else.
@@ -1385,8 +1416,8 @@ private struct DulcetSearchResultRowLabel: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let readerRow, readerRow.favouriteTarget != nil {
-                DulcetFavouriteIndicator(id: readerRow.id, published: readerRow.isFavourite)
+            if let readerRow, let target = readerRow.favouriteTarget {
+                DulcetFavouriteIndicator(target: target, published: readerRow.isFavourite)
             }
         }
         .modifier(DulcetSongRowHeight(artwork: true))

@@ -28,6 +28,7 @@ struct DulcetMacPlaylistRow: Identifiable {
     struct ID: Hashable {
         let song: DulcetProviderItemID
         let copy: Int
+        var entryKey: String? = nil
     }
 
     let id: ID
@@ -39,8 +40,13 @@ struct DulcetMacPlaylistRow: Identifiable {
         return items.enumerated().map { index, item in
             let copy = copies[item.id, default: 0]
             copies[item.id] = copy + 1
-            return DulcetMacPlaylistRow(id: ID(song: item.id, copy: copy), index: index, item: item)
+            return DulcetMacPlaylistRow(id: ID(song: item.id, copy: item.playlistEntryKey == nil ? copy : 0,
+                                                entryKey: item.playlistEntryKey), index: index, item: item)
         }
+    }
+
+    static func matching(_ id: ID, in rows: [DulcetMacPlaylistRow]) -> DulcetMacPlaylistRow? {
+        rows.first { $0.id == id } ?? rows.first { $0.id.song == id.song }
     }
 
     /// The songs still chosen once the list went from `old` to `new`. With one copy more or fewer a count
@@ -58,6 +64,19 @@ struct DulcetMacPlaylistRow: Identifiable {
         order.move(fromOffsets: source, toOffset: destination)
         let moved = order.map(\.item)
         return (moved, Set(zip(order, rows(of: moved)).filter { chosen.contains($0.0.id) }.map(\.1.id)))
+    }
+
+    static func listed(arranged: [DulcetReaderItem]? = nil, songs: [DulcetReaderItem]? = nil, in window: DulcetLibraryWindow) -> [DulcetReaderItem] {
+        arranged ?? songs ?? window.items
+    }
+
+    static func playback(
+        startingAt row: DulcetMacPlaylistRow,
+        arranged: [DulcetReaderItem]? = nil,
+        songs: [DulcetReaderItem]? = nil,
+        in window: DulcetLibraryWindow
+    ) -> (tracks: [DulcetTrack], startIndex: Int?) {
+        listed(arranged: arranged, songs: songs, in: window).playableStarting(at: row.index)
     }
 }
 
@@ -101,7 +120,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
 
     var body: some View {
         let words = words
-        let all = Row.rows(of: arranged ?? songs ?? window.items)
+        let all = Row.rows(of: Row.listed(arranged: arranged, songs: songs, in: window))
         let rows = words.isEmpty ? all : all.filter { words.matches($0.item) }
         GeometryReader { geometry in
             let inset = DulcetLibraryMetrics.horizontalInset(forWidth: geometry.size.width)
@@ -128,7 +147,7 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                     }
                     .onMove(perform: words.isEmpty && edits != nil ? { move($0, to: $1) } : nil)
                     if rows.isEmpty, !words.isEmpty {
-                        DulcetMacNothingFound().frame(maxWidth: .infinity).listRowSeparator(.hidden).selectionDisabled()
+                        DulcetMacNothingFound(underHeader: true).frame(maxWidth: .infinity).listRowSeparator(.hidden).selectionDisabled()
                     }
                 }
                 .listStyle(.plain)
@@ -149,7 +168,8 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                     let chosen = rows.filter { ids.contains($0.id) }
                     if !chosen.isEmpty { menu(for: chosen) }
                 } primaryAction: { ids in
-                    if let row = rows.first(where: { ids.contains($0.id) }) { play(row) }
+                    let chosen = rows.filter { ids.contains($0.id) }
+                    if !chosen.isEmpty { play(chosen) }
                 }
                 .dulcetSongShareHost(pointsAtMouse: true)
                 .onDeleteCommand(perform: edits == nil ? nil : { remove(rows.filter { selection.contains($0.id) }) })
@@ -160,7 +180,9 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                     if store.songSelection.selected != nil { tellSelection(in: rows) }
                     if items.map(\.id) == arranged?.map(\.id) { arranged = nil }
                 }
-                .task(id: store.songSelection.songToReveal) { await reveal(store.songSelection.songToReveal, in: rows, proxy) }
+                .task(id: Reveal(row: store.songSelection.rowToReveal, finds: !words.isEmpty, count: all.count)) {
+                    reveal(store.songSelection.rowToReveal, in: rows, of: all, proxy)
+                }
             }
         }
         .background(Color.dulcetWindow)
@@ -190,7 +212,15 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
     private func tellSelection(in rows: [Row]) {
         let chosen = rows.filter { selection.contains($0.id) }
         guard let first = chosen.first else { return store.songSelection.clear() }
-        store.songSelection.select(.init(song: first.item.id, index: first.index), menu: { AnyView(menu(for: chosen)) }) { play(first) }
+        store.songSelection.select(.init(song: first.item.id, index: first.index), menu: { AnyView(menu(for: chosen)) }) { play(chosen) }
+    }
+
+    private func play(_ chosen: [Row]) {
+        if let row = chosen.first, chosen.count == 1 {
+            play(row)
+        } else {
+            store.play(selected: chosen.map(\.item), sourceName: title, sourceKind: sourceKind, sourceID: sourceID)
+        }
     }
 
     /// The song plays on into the ones after it, as from any list.
@@ -201,7 +231,9 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
                 ? DulcetStrings.downloadMissingOfflineHint : DulcetStrings.readerPlaysOnReconnect)
             return
         }
-        store.playReaderTracks(window.playableTracks, startingAt: track, sourceKind: sourceKind, sourceID: sourceID, sourceName: title)
+        let picked = Row.playback(startingAt: row, arranged: arranged, songs: songs, in: window)
+        store.playReaderTracks(picked.tracks, startingAt: track, startIndex: picked.startIndex,
+                               sourceKind: sourceKind, sourceID: sourceID, sourceName: title)
     }
 
     // MARK: Changing one's own playlist
@@ -218,20 +250,13 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
         let offsets = IndexSet(rows.map(\.index))
         var items = window.items
         items.remove(atOffsets: offsets)
-        if let editor = store.playlistEditor {
-            let undo = edits.undoing(removalOf: offsets)
-            undoManager?.registerUndo(withTarget: editor) { editor in
-                MainActor.assumeIsolated { editor.perform(inOrder: undo, showsResult: true) { _ in } }
-            }
-            undoManager?.setActionName(DulcetStrings.playlistRemove)
-        }
         make([edits.remove(offsets)], leaving: items)
     }
 
     private func make(_ edits: [DulcetPlaylistEdit], leaving items: [DulcetReaderItem]) {
         guard let editor = store.playlistEditor, !edits.isEmpty else { return }
         arranged = items
-        editor.perform(inOrder: edits) { isRecorded in
+        editor.perform(inOrder: edits, undoManager: undoManager) { isRecorded in
             guard isRecorded else { return arranged = nil }
             // The reader shows it at once. If it shows another list by then, that is the playlist.
             Task {
@@ -272,12 +297,23 @@ struct DulcetMacPlaylistSongs<Header: View>: View {
             tracks.map(\.id.rawID), title: tracks.count == 1 ? tracks[0].title : DulcetStrings.trackCount(tracks.count)))
     }
 
-    /// Go to Current Song.
-    private func reveal(_ song: DulcetProviderItemID?, in rows: [Row], _ proxy: ScrollViewProxy) async {
-        guard let song, let row = rows.first(where: { $0.item.id == song }) else { return }
+    private struct Reveal: Hashable {
+        let row: Row.ID?
+        let finds: Bool
+        let count: Int
+    }
+
+    /// Go to Current Song. A song that Find leaves out is shown once Find is empty again.
+    private func reveal(_ id: Row.ID?, in rows: [Row], of all: [Row], _ proxy: ScrollViewProxy) {
+        guard !Task.isCancelled, let id, let row = Row.matching(id, in: all) else { return }
+        guard rows.contains(where: { $0.id == row.id }) else {
+            typed = ""
+            return
+        }
         proxy.scrollTo(row.id, anchor: .center)
         hasKeyboard = true
         selection = [row.id]
+        tellSelection(in: rows)
     }
 }
 

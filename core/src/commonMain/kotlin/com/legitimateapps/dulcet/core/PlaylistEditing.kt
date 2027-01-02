@@ -78,8 +78,7 @@ import kotlinx.serialization.json.longOrNull
  * if it lands (`sent`), and — for an append — the songs it appends. Before a retry the re-read shows
  * whether it landed: the server holds `target`; or `sent`, or `sent` without song ids this device
  * added that the server does not know (it drops those silently, OBSERVED) — this device's own write,
- * even after a later edit changed `target`; or, for an append whose list changed elsewhere as well,
- * a list ending with the songs appended (ASSUMED to be this device's). A server still holding the
+ * even after a later edit changed `target`. A server still holding the
  * list the write was sent onto holds a write that never arrived, which is sent again. The songs an
  * append in doubt carried travel with its row through later edits. One reshaped here (one of its
  * songs removed or moved) that landed is positional against the list it was sent onto, never
@@ -306,8 +305,10 @@ internal sealed interface PendingPlaylistRow {
         val sent: List<String>? = null,
         /** For an append in doubt: the songs that request appended, a prefix of those still to add. */
         val sentAdded: List<String>? = null,
-        /** For an append: how many of its songs are known to be on the server (earlier batches). */
-        val appended: Int = 0,
+        /** Original positions in target order. Negative positions are additions made here. */
+        val order: List<Int>? = null,
+        val places: PlaylistPlaces? = null,
+        val sentOrder: List<Int>? = null,
     ) : PendingPlaylistRow {
         override val kind: PlaylistRowKind get() = PlaylistRowKind.Entries
 
@@ -315,12 +316,12 @@ internal sealed interface PendingPlaylistRow {
             require((base == null) == (target == null))
             require(base != null || suffix.isNotEmpty())
             require(base == null || suffix.isEmpty())
-            require(appended >= 0)
         }
 
         /** Only additions at the end: sent as an append, which no concurrent edit can misplace. */
         val appendOnly: Boolean
-            get() = base == null || (target!!.size > base.size && target.subList(0, base.size) == base)
+            get() = base == null || (target!!.size > base.size && target.subList(0, base.size) == base &&
+                (order == null || base.indices.all { order[it] == it }))
 
         /** For an append: every song it adds, in order — those already on the server first. */
         val added: List<String>
@@ -622,11 +623,13 @@ internal class PlaylistOutbox(
                     ),
                 )
                 is PendingPlaylistRow.Entries -> {
+                    row.order?.let { put("order", JsonArray(it.map(::JsonPrimitive))) }
+                    row.sentOrder?.let { put("sentOrder", JsonArray(it.map(::JsonPrimitive))) }
+                    row.places?.let { put("places", JsonPrimitive(it.toCacheText())) }
                     row.base?.let { put("base", it.json()) }
                     row.target?.let { put("target", it.json()) }
                     row.sent?.let { put("sent", it.json()) }
                     row.sentAdded?.let { put("sentAdded", it.json()) }
-                    if (row.appended > 0) put("appended", JsonPrimitive(row.appended))
                     put("suffix", row.suffix.json())
                     put("attempted", JsonPrimitive(row.attempted))
                 }
@@ -645,6 +648,7 @@ internal fun decodePendingPlaylistRow(targetId: String, field: String, value: St
         return null
     }
     val failures = (json["failures"] as? JsonPrimitive)?.intOrNull ?: 0
+    fun positions(name: String) = (json[name] as? JsonArray)?.map { (it as JsonPrimitive).content.toInt() }
     fun number(name: String) = (json[name] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
     fun bool(name: String) = (json[name] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
     fun text(name: String) = (json[name] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
@@ -667,11 +671,19 @@ internal fun decodePendingPlaylistRow(targetId: String, field: String, value: St
                 if (fields.isEmpty()) return null
                 PendingPlaylistRow.Details(targetId, fields, localSequence, wallClock, failures)
             }
-            PlaylistRowKind.Entries -> PendingPlaylistRow.Entries(
-                targetId, json["base"].strings(), json["target"].strings(), json["suffix"].strings().orEmpty(),
-                bool("attempted") ?: false, localSequence, wallClock, failures, json["sent"].strings(),
-                json["sentAdded"].strings(), number("appended")?.toInt() ?: 0,
-            )
+            PlaylistRowKind.Entries -> {
+                // Older rows counted successful append batches separately from the base.
+                val done = number("appended")?.toInt() ?: 0
+                val base = json["base"].strings()
+                val target = json["target"].strings()
+                PendingPlaylistRow.Entries(
+                    targetId, if (done == 0 || base == null) base else target?.take(base.size + done),
+                    target, json["suffix"].strings().orEmpty().drop(done),
+                    bool("attempted") ?: false, localSequence, wallClock, failures, json["sent"].strings(),
+                    json["sentAdded"].strings(), positions("order").takeIf { done == 0 },
+                    text("places")?.let(::playlistPlaces), positions("sentOrder"),
+                )
+            }
             PlaylistRowKind.Delete -> PendingPlaylistRow.Delete(targetId, bool("attempted") ?: false, localSequence, wallClock, failures)
         }
     } catch (_: IllegalArgumentException) {
@@ -697,9 +709,10 @@ private fun JsonElement?.strings(): List<String>? =
 internal class PlaylistEditor(
     private val database: DulcetDatabase,
     private val readerProvider: () -> LibraryReader,
-    private val formPost: Boolean,
+    private val formPostOverride: Boolean? = null,
 ) : LibraryPlaylistOverlay {
     private val reader: LibraryReader get() = readerProvider()
+    private val formPost: Boolean get() = formPostOverride ?: reader.rememberedFormPost()
     private val cache: BoundSeenCache get() = reader.cache
     private val outbox by lazy { PlaylistOutbox(database, cache) }
     private val lock = Mutex()
@@ -852,6 +865,16 @@ internal class PlaylistEditor(
         }
     }
 
+    /**
+     * Creates a playlist that holds an album's tracks in its order. The album is read first when its tracks are not
+     * cached; without them nothing is created, for an empty playlist is not what was asked for.
+     */
+    suspend fun createFromAlbum(name: String, albumRawId: String, isPublic: Boolean? = null): PlaylistCreateRecord {
+        if (name.isBlank()) return PlaylistCreateRecord(PlaylistEditRecord.Invalid, null)
+        val songs = albumSongs(albumRawId) ?: return PlaylistCreateRecord(PlaylistEditRecord.NotCached, null)
+        return create(name, songs, isPublic = isPublic)
+    }
+
     fun rename(playlistId: String, name: String): PlaylistEditRecord {
         val trimmed = name.trim()
         // The reference server ignores an empty name (OBSERVED), so one is never queued.
@@ -881,10 +904,10 @@ internal class PlaylistEditor(
                         val existing = outbox.find(target.id, PlaylistRowKind.Entries) as PendingPlaylistRow.Entries?
                         val row = when {
                             existing == null && target.cachedEntries != null ->
-                                PendingPlaylistRow.Entries(target.id, target.cachedEntries, target.cachedEntries + songs, emptyList(), false, 0, 0)
+                                PendingPlaylistRow.Entries(target.id, target.cachedEntries, target.cachedEntries + songs, emptyList(), false, 0, 0, places = cache.cachedPlaces(target.id))
                             existing == null -> PendingPlaylistRow.Entries(target.id, null, null, songs, false, 0, 0)
                             existing.base == null -> existing.copy(suffix = existing.suffix + songs)
-                            else -> existing.copy(target = existing.target!! + songs)
+                            else -> existing.copy(target = existing.target!! + songs, order = existing.order?.let { it + it.newPlaces(songs.size, existing.sentOrder) })
                         }
                         outbox.put(row)
                         PlaylistEditRecord.Pending
@@ -896,21 +919,23 @@ internal class PlaylistEditor(
     }
 
     /** Appends an album's tracks in its order. Reads the album first when its tracks are not cached. */
-    suspend fun appendAlbum(playlistId: String, albumRawId: String): PlaylistEditRecord {
+    suspend fun appendAlbum(playlistId: String, albumRawId: String): PlaylistEditRecord =
+        append(playlistId, albumSongs(albumRawId) ?: return PlaylistEditRecord.NotCached)
+
+    /** An album's tracks in its order, read first when they are not cached; null when they can't be had. */
+    private suspend fun albumSongs(albumRawId: String): List<String>? {
         reader.checkConfined()
         val cached = cache.album(albumRawId)
         var album = albumRawId
         if (cached == null || !cached.detailComplete) {
-            if (!reader.online) return PlaylistEditRecord.NotCached
+            if (!reader.online) return null
             when (val read = reader.readAlbumDetail(albumRawId)) {
                 DetailReadResult.Read -> Unit
                 is DetailReadResult.Replaced -> album = read.rawId
-                else -> return PlaylistEditRecord.NotCached
+                else -> return null
             }
         }
-        val tracks = cache.albumTracks(album).map { it.rawId }
-        if (tracks.isEmpty()) return PlaylistEditRecord.NotCached
-        return append(playlistId, tracks)
+        return cache.albumTracks(album).map { it.rawId }.ifEmpty { null }
     }
 
     /**
@@ -920,21 +945,43 @@ internal class PlaylistEditor(
     fun remove(playlistId: String, indices: Set<Int>, expectedEntries: List<String>): PlaylistEditRecord =
         positional(playlistId, expectedEntries) { view ->
             if (indices.isEmpty() || indices.any { it !in view.indices }) null
-            else view.filterIndexed { index, _ -> index !in indices }
+            else view.indices.filterNot { it in indices }
         }
+
+    /** Match surviving copies in order. Each removed run follows its nearest surviving predecessor. */
+    fun restore(playlistId: String, indices: Set<Int>, original: List<String>, entryKeys: List<String>? = null): PlaylistEditRecord {
+        if (entryKeys != null && entryKeys.size != original.size) return PlaylistEditRecord.Invalid
+        if (indices.isEmpty() || indices.any { it !in original.indices || original[it].isBlank() }) return PlaylistEditRecord.Invalid
+        val sorted = indices.sorted()
+        return positional(playlistId, null, sorted.map(original::get), entryKeys?.let { keys -> sorted.map(keys::get) }) { view ->
+            val positions = view.indices.groupBy { view[it] }.mapValues { it.value.iterator() }
+            val after = mutableMapOf<Int, MutableList<Int>>()
+            var anchor = -1
+            var restored = 0
+            original.forEachIndexed { index, song ->
+                if (index in indices) {
+                    after.getOrPut(anchor) { mutableListOf() }.add(--restored)
+                } else {
+                    val copies = positions[entryKeys?.get(index) ?: song]
+                    if (copies != null && copies.hasNext()) anchor = copies.next()
+                }
+            }
+            after[-1].orEmpty() + view.indices.flatMap { listOf(it) + after[it].orEmpty() }
+        }
+    }
 
     /** Moves the entry at [from] to [to] (both positions in [expectedEntries]). */
     fun move(playlistId: String, from: Int, to: Int, expectedEntries: List<String>): PlaylistEditRecord =
         positional(playlistId, expectedEntries) { view ->
             if (from !in view.indices || to !in view.indices || from == to) null
-            else view.toMutableList().also { it.add(to, it.removeAt(from)) }
+            else view.indices.toMutableList().also { it.add(to, it.removeAt(from)) }
         }
 
     /** Inserts [songs] before position [at] of [expectedEntries] (`at == size` appends). */
     fun insert(playlistId: String, songs: List<String>, at: Int, expectedEntries: List<String>): PlaylistEditRecord =
-        positional(playlistId, expectedEntries) { view ->
+        positional(playlistId, expectedEntries, songs) { view ->
             if (songs.isEmpty() || songs.any(String::isBlank) || at !in 0..view.size) null
-            else view.subList(0, at) + songs + view.subList(at, view.size)
+            else view.indices.take(at) + songs.indices.map { -1 - it } + view.indices.drop(at)
         }
 
     fun delete(playlistId: String): PlaylistEditRecord {
@@ -1010,8 +1057,12 @@ internal class PlaylistEditor(
 
     private fun positional(
         playlistId: String,
-        expectedEntries: List<String>,
-        edit: (List<String>) -> List<String>?,
+        /** Null for songs put back: they find their places in whatever the list is now. */
+        expectedEntries: List<String>?,
+        inserted: List<String> = emptyList(),
+        restoredKeys: List<String>? = null,
+        /** The places of the entries that stay, in their new order; `-1 - n` for the nth of [inserted]. */
+        edit: (List<String>) -> List<Int>?,
     ): PlaylistEditRecord {
         reader.checkConfined()
         return recording(playlistId, { PlaylistEditRecord.NotRecorded }) {
@@ -1019,8 +1070,9 @@ internal class PlaylistEditor(
                 when (val target = resolveTarget(playlistId)) {
                     is Target.Refused -> target.record
                     is Target.Local -> {
-                        if (target.row.songs != expectedEntries) return@transactionWithResult PlaylistEditRecord.StaleView
-                        val songs = edit(target.row.songs) ?: return@transactionWithResult PlaylistEditRecord.Invalid
+                        val view = target.row.songs
+                        if (expectedEntries != null && view != expectedEntries) return@transactionWithResult PlaylistEditRecord.StaleView
+                        val songs = edit(view)?.map { if (it < 0) inserted[-1 - it] else view[it] } ?: return@transactionWithResult PlaylistEditRecord.Invalid
                         outbox.put(target.row.copy(songs = songs))
                         PlaylistEditRecord.Pending
                     }
@@ -1028,35 +1080,42 @@ internal class PlaylistEditor(
                         val existing = outbox.find(target.id, PlaylistRowKind.Entries) as PendingPlaylistRow.Entries?
                         val cachedEntries = target.cachedEntries
                         val view = viewOf(existing, cachedEntries) ?: return@transactionWithResult PlaylistEditRecord.NotCached
-                        if (view != expectedEntries) return@transactionWithResult PlaylistEditRecord.StaleView
-                        val next = edit(view) ?: return@transactionWithResult PlaylistEditRecord.Invalid
-                        // A positional edit carries the base it will be verified against: what the
-                        // server holds if nobody else changed it. Over a pending append that is the
-                        // list the append was made on plus its songs already known to be there.
-                        val base: List<String>
-                        val sent: List<String>?
-                        if (existing != null && existing.appendOnly) {
-                            base = (existing.base ?: cachedEntries!!) + existing.added.take(existing.appended)
-                            // An append in doubt is this device's own write only if it was sent onto
-                            // that very list; one sent onto a list another client had changed is not,
-                            // and this edit must meet that change, not write over it.
-                            sent = existing.sent
-                        } else {
-                            base = existing?.base ?: cachedEntries!!
-                            sent = existing?.sent
-                        }
-                        // The songs an append in doubt carried travel with its list: an edit that
-                        // still only adds at the end must not send them a second time, and one that
-                        // reshapes them is verified against the list they were sent onto.
-                        val sentAdded = existing?.sentAdded
+                        val base = existing?.base ?: cachedEntries!!
                         val attempted = existing?.attempted ?: false
-                        if (next == base && !attempted) {
+                        val prior = when {
+                            existing?.order != null -> existing.order
+                            existing == null || existing.appendOnly -> appendPositions(base.size, view.size)
+                            else -> originalPositions(base, view) ?: return@transactionWithResult PlaylistEditRecord.StaleView
+                        }
+                        val places = existing?.places ?: cache.cachedPlaces(target.id)
+                        val keys = when {
+                            places?.ids == null || (expectedEntries == null && restoredKeys == null) -> view
+                            else -> prior.mapIndexed { at, position ->
+                                places.entryKey(position, view[at]) ?: return@transactionWithResult PlaylistEditRecord.StaleView
+                            }
+                        }
+                        if (expectedEntries != null && keys != expectedEntries) return@transactionWithResult PlaylistEditRecord.StaleView
+                        val indices = edit(keys) ?: return@transactionWithResult PlaylistEditRecord.Invalid
+                        val next = indices.map { if (it < 0) inserted[-1 - it] else view[it] }
+                        val new = prior.newPlaces(inserted.size, existing?.sentOrder).toMutableList()
+                        // Songs put back before their removal was sent are the same entries again.
+                        if (expectedEntries == null) {
+                            val removed = base.indices.minus(prior.toSet()).toMutableList()
+                            inserted.forEachIndexed { at, song ->
+                                removed.firstOrNull {
+                                    base[it] == song && (restoredKeys == null || places.entryKey(it, song) == restoredKeys[at])
+                                }?.let { new[at] = it; removed -= it }
+                            }
+                        }
+                        val order = indices.map { if (it < 0) new[-1 - it] else prior[it] }
+                        if (next == base && !attempted && order.indices.all { order[it] == it }) {
                             outbox.remove(target.id, PlaylistRowKind.Entries)
                             PlaylistEditRecord.CompactedAway
                         } else {
                             // An in-doubt send's list travels on: the server holding it is this
                             // device's own write — and an undo over it must still be sent.
-                            outbox.put(PendingPlaylistRow.Entries(target.id, base, next, emptyList(), attempted, 0, 0, sent = sent, sentAdded = sentAdded))
+                            outbox.put(PendingPlaylistRow.Entries(target.id, base, next, emptyList(), attempted, 0, 0,
+                                sent = existing?.sent, sentAdded = existing?.sentAdded, order = order, places = places, sentOrder = existing?.sentOrder))
                             PlaylistEditRecord.Pending
                         }
                     }
@@ -1121,8 +1180,11 @@ internal class PlaylistEditor(
      */
     private fun cachedEntries(playlistId: String): List<String>? {
         val listKey = playlistDetailListKey(playlistId)
-        cache.listState(listKey) ?: return null
-        return cache.listRows(listKey).map { it.rawId }
+        val state = cache.listState(listKey) ?: return null
+        if (state.coverage != CacheCoverage.Complete) return null
+        val entries = cache.listRows(listKey).map { it.rawId }
+        // A server can count songs whose files are gone and leave them out: its positions are then not ours.
+        return entries.takeIf { it.size == state.endLoadedOffset && it.size >= (cache.playlist(playlistId)?.record?.songCount ?: 0) }
     }
 
     private fun viewOf(row: PendingPlaylistRow.Entries?, cachedEntries: List<String>?): List<String>? = when {
@@ -1230,17 +1292,32 @@ internal class PlaylistEditor(
         if (create != null) return PlaylistOverlayView(localHeader(create), trackItems(create.songs), deletedLocally = false)
         val pendingEntries = entriesAfter(rawId, rows)
         val shownEntries = pendingEntries?.let(::trackItems) ?: entries
-        return PlaylistOverlayView(header?.let { overlayHeader(it, rows, pendingEntries) }, withAdders(rawId, header, shownEntries), deletedLocally = false)
+        return PlaylistOverlayView(header?.let { overlayHeader(it, rows, pendingEntries) }, withPlaces(rawId, header, shownEntries, rows.filterIsInstance<PendingPlaylistRow.Entries>().firstOrNull()), deletedLocally = false)
     }
 
-    /** A playlist several people share says who put each song in. One added here that the server has not answered for is one's own. */
-    private fun withAdders(rawId: String, header: LibraryItem.Playlist?, entries: List<LibraryItem>?): List<LibraryItem>? {
-        if (entries == null || header?.people == null) return entries
-        val known = guarded(emptyMap()) { cache.playlistAdders(rawId) }
-        val read = guarded(null) { cachedEntries(rawId) }?.toSet()
-        return entries.map { item ->
-            if (item !is LibraryItem.Track) return@map item
-            item.copy(addedBy = known[item.rawId] ?: PlaylistAdder.Me.takeIf { read != null && item.rawId !in read })
+    private fun PlaylistPlaces?.entryKey(position: Int, song: String): String? {
+        val ids = this?.ids ?: return null
+        return if (position < 0) "local:$position:$song" else ids.getOrNull(position)?.let { "entry:$it" }
+    }
+
+    private fun withPlaces(
+        rawId: String, header: LibraryItem.Playlist?, entries: List<LibraryItem>?, pending: PendingPlaylistRow.Entries?,
+    ): List<LibraryItem>? {
+        if (entries == null) return null
+        val places = pending?.places ?: guarded(null) { cache.cachedPlaces(rawId) }
+        if (places?.ids == null && header?.people == null) return entries
+        val originalSize = pending?.base?.size ?: (entries.size - pending?.suffix.orEmpty().size)
+        return entries.mapIndexed { at, item ->
+            if (item !is LibraryItem.Track) return@mapIndexed item
+            val position = pending?.order?.get(at) ?: appendPosition(originalSize, at)
+            val who = when {
+                header?.people == null -> null
+                position < 0 -> PlaylistAdder.Me
+                places == null -> null
+                places.bySong -> places.adders[item.rawId]
+                else -> places.adders[position.toString()]
+            }
+            item.copy(addedBy = who, playlistEntryKey = places.entryKey(position, item.rawId))
         }
     }
 
@@ -1359,6 +1436,7 @@ internal class PlaylistEditor(
             if (tally.stoppedBy != null) break
             // A create waiting for the person's choice is passed over, never sent on a guess.
             val row = outbox.all().firstOrNull { it.key !in tally.deferred && !(it is PendingPlaylistRow.Create && it.awaitsChoice) } ?: break
+            if (formPostOverride == null) reader.resolveFormPost()
             val thrown = try {
                 deliver(row, tally)
                 null
@@ -1512,7 +1590,7 @@ internal class PlaylistEditor(
                     // One slot from the re-read to the write (step 3 of the class comment).
                     reader.withOneSlot { slot -> sendEntries(row, EntriesSend(slot, epoch, tally)) }
                 }
-                if (end is EntriesEnd.Finish) finish(end.row, end.outcome, tally)
+                if (end is EntriesEnd.Finish && outbox.current(end.row) != null) finish(end.row, end.outcome, tally)
             }
         }
     }
@@ -1547,53 +1625,64 @@ internal class PlaylistEditor(
     private suspend fun sendEntries(row: PendingPlaylistRow.Entries, send: EntriesSend): EntriesEnd {
         val read = send.read(row.playlistId)
         val server = read.ids
-        val target = row.target
-        if (target != null && server == target) {
-            // Already there: an earlier send whose answer was lost, or the same edit elsewhere.
-            return EntriesEnd.Finish(row, PlaylistEditOutcome.Saved(row.playlistId, PlaylistRowKind.Entries))
-        }
         val sent = row.sent
-        val inDoubt = row.sentAdded
-        // An append in doubt that never arrived — the server still holds the list it was sent onto —
-        // leaves nothing to resolve: what remains is the row's own edit, and one that only adds is
-        // an append, however it was reshaped here, never a whole list (§18.6).
-        val neverArrived = inDoubt != null && sent != null && sent.size >= inDoubt.size &&
-            server == sent.subList(0, sent.size - inDoubt.size)
-        // An append in doubt whose songs no longer head the songs still to add was reshaped here:
-        // one of its songs removed or moved. If it landed, those songs are on the server, so what
-        // remains is positional against that list, not an append. Only check row.added when
-        // row.appendOnly holds, since a row that shrank has target.size < base.size.
-        if (row.base == null || (row.appendOnly && (inDoubt == null || neverArrived || row.added.drop(row.appended).take(inDoubt.size) == inDoubt))) {
-            return sendAppend(row, read, send)
-        }
-        val rowBase = row.base
-        var base = rowBase
-        // The list an append in doubt was sent onto must be the one this edit was made on: one sent
-        // onto a list another client had changed cannot vouch for this edit's base.
-        val ownList = inDoubt == null || sent == rowBase + inDoubt
-        if (row.attempted && sent != null && ownList) {
-            if (server == sent) {
-                // This device's own write in doubt landed: the list is verified as that one.
-                base = sent
-            } else if (server != rowBase && droppedOnly(server, sent, introduced = sent.toSet() - rowBase.toSet())) {
-                // (A server still holding the list the write was sent onto holds a write that
-                // never arrived, which is sent again — never one whose every new id was dropped.)
-                // It landed, less song ids this device added that the server does not know: told
-                // and marked gone as on a first attempt.
-                val missing = droppedIds(server, sent, introduced = sent.toSet() - rowBase.toSet())
-                noteDroppedTracks(read.issueSeq, missing)
-                if (target == sent) {
-                    return EntriesEnd.Finish(row, PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, server, target, droppedCount = sent.size - server.size))
+        val onto = row.sentAdded?.let { sent?.dropLast(it.size) }
+        val base = row.base ?: onto ?: server
+        val target = row.target ?: (base + row.suffix)
+        val known = row.places?.ids
+        fun conflict() = EntriesEnd.Finish(row, PlaylistEditOutcome.ChangedElsewhere(row.playlistId, server))
+        fun saved() = EntriesEnd.Finish(row, PlaylistEditOutcome.Saved(row.playlistId, PlaylistRowKind.Entries))
+
+        // Resolve the last send in its own coordinates before deciding what the next edit does.
+        val atBase = server == base && (known == null || known == read.entryIds)
+        val landed = if (!row.attempted) null else {
+            if (sent == null || (onto != null && onto != base)) return conflict()
+            val sentOrder = row.sentOrder ?: if (onto != null) appendPositions(base.size, sent.size) else originalPositions(base, sent)
+            when {
+                server == sent && read.matches(known, sentOrder) -> sentOrder ?: return conflict()
+                atBase -> null
+                else -> {
+                    val missing = droppedIds(server, sent, introduced = sent.toSet() - base.toSet())
+                    if (missing.isEmpty()) return conflict()
+                    noteDroppedTracks(read.issueSeq, missing)
+                    return EntriesEnd.Finish(row, PlaylistEditOutcome.Diverged(
+                        row.playlistId, PlaylistRowKind.Entries, server, target, droppedCount = sent.size - server.size,
+                    ))
                 }
-                base = server
             }
         }
-        if (server != base) {
-            // The stale-index hazard, prevented: the list moved since the edit was made.
-            return EntriesEnd.Finish(row, PlaylistEditOutcome.ChangedElsewhere(row.playlistId, server))
+
+        val order = row.order ?: when {
+            row.appendOnly -> appendPositions(base.size, target.size)
+            else -> originalPositions(base, target) ?: return conflict()
         }
-        val removed = removedPositions(base, target!!)
-        return if (removed != null) sendRemoval(row, base, removed, send) else sendWholeList(row, read, target, send)
+        val positions = if (landed == null) order else {
+            val now = landed.withIndex().associate { it.value to it.index }
+            order.mapIndexed { at, place -> now[place] ?: (-1 - at) }
+        }
+        val verifiedBase = if (landed == null) base else server
+        if (positions.size != target.size || positions.indices.any { positions[it] >= 0 && verifiedBase.getOrNull(positions[it]) != target[it] }) {
+            return conflict()
+        }
+        if (server == target && read.matches(if (landed == null) known else read.entryIds, positions)) return saved()
+        val verified = row.copy(base = verifiedBase, target = target, suffix = emptyList(), order = positions,
+            places = if (atBase || landed != null) read.playlist.places else row.places,
+            attempted = false, sent = null, sentOrder = null, sentAdded = null)
+        if (verified.appendOnly) return sendAppend(verified, read, send)
+        if (!atBase && landed == null) return conflict()
+        val removed = removedPositions(server.size, positions)
+        return if (removed != null) sendRemoval(verified, server, removed, send) else sendWholeList(verified, read, target, send)
+    }
+
+    private fun PlaylistDetailRead.matches(known: List<String>?, order: List<Int>?): Boolean {
+        if (known == null) return true
+        val ids = entryIds ?: return false
+        if (order == null || ids.size != order.size) return false
+        val originals = known.toSet()
+        return order.indices.all { at ->
+            val from = order[at]
+            if (from < 0) ids[at] !in originals else ids[at] == known.getOrNull(from)
+        }
     }
 
     /**
@@ -1605,22 +1694,34 @@ internal class PlaylistEditor(
     private suspend fun sendRemoval(row: PendingPlaylistRow.Entries, base: List<String>, removed: List<Int>, send: EntriesSend): EntriesEnd {
         var current = row
         var expected = base
-        val batches = batches(listOf("playlistId" to row.playlistId), removed.sortedDescending()) { "songIndexToRemove" to it.toString() }
+        val ids = row.places?.ids
+        fun parameter(at: Int) = if (ids == null) "songIndexToRemove" to at.toString() else "dulcetEntryIdToRemove" to ids[at]
+        val batches = batches(listOf("playlistId" to row.playlistId), removed.sortedDescending(), ::parameter)
         for ((index, batch) in batches.withIndex()) {
             val positions = batch.toSet()
-            val after = expected.filterIndexed { position, _ -> position !in positions }
-            current = mark(current) { it.copy(base = expected, attempted = true, sent = after, sentAdded = null) } ?: return EntriesEnd.Replaced
+            val after = if (index == batches.lastIndex) row.target!! else expected.filterIndexed { position, _ -> position !in positions }
+            val kept = expected.indices.filterNot { it in positions }
+            val remaining = current.order?.let { order ->
+                val index = IntArray(expected.size)
+                kept.forEachIndexed { at, old -> index[old] = at }
+                order.map { index[it] }
+            }
+            current = mark(current) { current.copy(base = expected, attempted = true, sent = after, sentAdded = null, sentOrder = kept) }
+                ?: return EntriesEnd.Replaced
             send.tally.sent += 1
-            send.writeAfterRead(current, "updatePlaylist", listOf("playlistId" to row.playlistId) + batch.map { "songIndexToRemove" to it.toString() })
-            val readBack = send.read(row.playlistId).ids
+            send.writeAfterRead(current, "updatePlaylist", listOf("playlistId" to row.playlistId) + batch.map(::parameter))
+            val detail = send.read(row.playlistId)
+            val readBack = detail.ids
             // Kept only if exactly the chosen entries went missing and nothing else changed.
-            if (readBack != after) return EntriesEnd.Finish(current, PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, readBack, row.target))
+            if (readBack != after || current.places?.ids?.let { old -> kept.map { old[it] } != detail.entryIds } == true)
+                return EntriesEnd.Finish(current, PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, readBack, row.target))
             expected = readBack
             if (index < batches.lastIndex) {
                 // A verified batch is progress: the rest resumes from the list just read back, so a
                 // later batch that fails leaves a row the next flush continues, never a list that
                 // looks changed elsewhere.
-                current = rewriteCurrent(current) { it.copy(base = readBack, attempted = false, sent = null, sentAdded = null) } ?: return EntriesEnd.Replaced
+                current = rewriteCurrent(current) { it.copy(base = readBack, attempted = false, sent = null, sentAdded = null,
+                    order = remaining, places = detail.playlist.places, sentOrder = null) } ?: return EntriesEnd.Replaced
             }
         }
         return EntriesEnd.Finish(current, PlaylistEditOutcome.Saved(row.playlistId, PlaylistRowKind.Entries))
@@ -1633,14 +1734,22 @@ internal class PlaylistEditor(
      * told, since it means another client was editing too (§18.6).
      */
     private suspend fun sendWholeList(row: PendingPlaylistRow.Entries, before: PlaylistDetailRead, target: List<String>, send: EntriesSend): EntriesEnd {
-        val parameters = listOf("playlistId" to row.playlistId) + target.map { "songId" to it }
+        val ids = before.playlist.places?.ids
+        val parameters = buildList {
+            add("playlistId" to row.playlistId)
+            target.forEach { add("songId" to it) }
+            if (ids != null && row.order != null) {
+                ids.forEach { add("dulcetBaseEntryId" to it) }
+                row.order.forEach { add("dulcetEntryPosition" to it.toString()) }
+            }
+        }
         if (!formPost && encodedLength(parameters) > QUERY_BUDGET_BYTES) {
             // The protocol has no other way to write this, and as a query string it would not fit
             // what a proxy can be assumed to accept: refused with a reason, nothing written.
             val refusal = DomainError.CapabilityUnsupported(CapabilityFeature.PlaylistWholeListWrite)
             return EntriesEnd.Finish(row, PlaylistEditOutcome.NotSaved(row.playlistId, PlaylistRowKind.Entries, refusal))
         }
-        val attempted = mark(row) { it.copy(base = before.ids, attempted = true, sent = target, sentAdded = null) } ?: return EntriesEnd.Replaced
+        val attempted = mark(row) { row.copy(attempted = true, sent = target, sentAdded = null, sentOrder = row.order) } ?: return EntriesEnd.Replaced
         send.tally.sent += 1
         send.writeAfterRead(attempted, "createPlaylist", parameters)
         val after = send.read(row.playlistId)
@@ -1653,6 +1762,7 @@ internal class PlaylistEditor(
                 val droppedCount = if (missing.isNotEmpty()) target.size - after.ids.size else 0
                 PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, after.ids, target, droppedCount)
             }
+            !after.matches(ids, row.order) -> PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, after.ids, target)
             after.playlist.header() != before.playlist.header() -> PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, after.ids, target)
             else -> PlaylistEditOutcome.Saved(row.playlistId, PlaylistRowKind.Entries)
         }
@@ -1667,68 +1777,36 @@ internal class PlaylistEditor(
      * server so a later failure never sends it again.
      */
     private suspend fun sendAppend(row: PendingPlaylistRow.Entries, read: PlaylistDetailRead, send: EntriesSend): EntriesEnd {
-        val server = read.ids
-        var appended = row.appended
-        // Entries of an append in doubt that landed less song ids the server does not know.
-        var droppedInDoubt = 0
-        val inDoubt = row.sentAdded
-        val sent = row.sent
-        // The caller sends an append here only while the songs in doubt still head those to add, or
-        // when they never arrived.
-        if (row.attempted && inDoubt != null && sent != null) {
-            val onto = sent.subList(0, sent.size - inDoubt.size)
-            val landed = when {
-                server == sent -> true
-                // Still the list it was sent onto: it never arrived (sending it again is harmless
-                // even if it did and the server dropped every id).
-                server == onto -> false
-                droppedOnly(server, sent, introduced = inDoubt.toSet() - onto.toSet()) -> true.also {
-                    // Told and marked gone as on a first attempt (§18.6).
-                    noteDroppedTracks(read.issueSeq, droppedIds(server, sent, introduced = inDoubt.toSet() - onto.toSet()))
-                    droppedInDoubt = sent.size - server.size
-                }
-                // ASSUMED (§18.6): the list also changed elsewhere, and a list that ends with the
-                // songs that request appended ends with this device's own songs.
-                server.endsWith(inDoubt) -> true
-                else -> false
-            }
-            if (landed) appended += inDoubt.size
-        }
-        val pending = row.added.drop(appended)
-        if (pending.isEmpty()) {
-            val outcome = if (droppedInDoubt > 0) {
-                PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, server, sent, droppedCount = droppedInDoubt)
-            } else PlaylistEditOutcome.Saved(row.playlistId, PlaylistRowKind.Entries)
-            return EntriesEnd.Finish(row, outcome)
-        }
         var current = row
-        var expected = server
-        val chunks = batches(listOf("playlistId" to row.playlistId), pending) { "songIdToAdd" to it }
+        var before = read
+        val target = if (read.ids == row.base) row.target!! else read.ids + row.added
+        val chunks = batches(listOf("playlistId" to row.playlistId), row.added) { "songIdToAdd" to it }
         for ((index, songs) in chunks.withIndex()) {
-            val onto = expected
-            val done = appended
-            current = mark(current) { it.copy(attempted = true, sent = onto + songs, sentAdded = songs, appended = done) } ?: return EntriesEnd.Replaced
+            val onto = before.ids
+            val expected = target.take(onto.size + songs.size)
+            val sentOrder = current.order!!.take(expected.size)
+            current = mark(current) {
+                current.copy(attempted = true, sent = expected, sentAdded = songs, sentOrder = sentOrder)
+            } ?: return EntriesEnd.Replaced
             send.tally.sent += 1
             send.writeAfterRead(current, "updatePlaylist", listOf("playlistId" to row.playlistId) + songs.map { "songIdToAdd" to it })
-            expected = onto + songs
-            appended += songs.size
+            val after = send.read(row.playlistId)
+            val readBack = after.ids
+            if (readBack != expected || !after.matches(before.playlist.places?.ids, appendPositions(onto.size, expected.size))) {
+                val missing = droppedIds(readBack, expected, introduced = songs.toSet() - onto.toSet())
+                noteDroppedTracks(after.issueSeq, missing)
+                val droppedCount = if (missing.isNotEmpty()) expected.size - readBack.size else 0
+                return EntriesEnd.Finish(current, PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, readBack, target, droppedCount))
+            }
             if (index < chunks.lastIndex) {
-                val progress = appended
-                current = rewriteCurrent(current) { it.copy(attempted = false, sent = null, sentAdded = null, appended = progress) } ?: return EntriesEnd.Replaced
+                current = rewriteCurrent(current) {
+                    it.copy(base = readBack, target = target, order = appendPositions(readBack.size, target.size),
+                        places = after.playlist.places, attempted = false, sent = null, sentOrder = null, sentAdded = null)
+                } ?: return EntriesEnd.Replaced
+                before = after
             }
         }
-        val after = send.read(row.playlistId)
-        val readBack = after.ids
-        val outcome = if (readBack == expected && droppedInDoubt == 0) {
-            PlaylistEditOutcome.Saved(row.playlistId, PlaylistRowKind.Entries)
-        } else {
-            // A drop found now adds to one an append in doubt already showed.
-            val missing = droppedIds(readBack, expected, introduced = pending.toSet() - server.toSet())
-            noteDroppedTracks(after.issueSeq, missing)
-            val droppedCount = droppedInDoubt + if (missing.isNotEmpty()) expected.size - readBack.size else 0
-            PlaylistEditOutcome.Diverged(row.playlistId, PlaylistRowKind.Entries, readBack, expected, droppedCount)
-        }
-        return EntriesEnd.Finish(current, outcome)
+        return EntriesEnd.Finish(current, PlaylistEditOutcome.Saved(row.playlistId, PlaylistRowKind.Entries))
     }
 
     private suspend fun deliverDetails(row: PendingPlaylistRow.Details, tally: Tally) {
@@ -1758,7 +1836,18 @@ internal class PlaylistEditor(
         } ?: return
         tally.sent += 1
         writeChecked(attempted, "updatePlaylist", listOf("playlistId" to row.playlistId) + toSend.map { (field, change) -> field.wireName to change.value })
-        reader.readPlaylistDetail(row.playlistId, reader.sessionEpoch)
+        try {
+            reader.readPlaylistDetail(row.playlistId, reader.sessionEpoch)
+        } catch (thrown: LibraryRequestFailure) {
+            // An admin taking somebody else's playlist out of the server library cannot read it back.
+            if (thrown.error.isNotFound() && toSend.size == 1 && toSend[PlaylistDetailField.Public]?.value == "false" && !isThisAccount(cached?.record?.owner)) {
+                cache.markPlaylistNotFound(cache.issue(), row.playlistId)
+                finish(attempted, PlaylistEditOutcome.Saved(row.playlistId, PlaylistRowKind.Details), tally)
+                reader.rereadList(LibraryQuery.Playlists)
+                return
+            }
+            throw thrown
+        }
         val readBack = serverDetails(row.playlistId)
         finish(
             attempted,
@@ -1857,6 +1946,7 @@ internal class PlaylistEditor(
             sentSongs = songs
         }
         var readBackIssueSeq = 0L
+        var unsentExtra = emptyMap<PlaylistDetailField, PendingFieldChange>()
         val deletedMeanwhile = reader.listLock(playlistDetailListKey(id)).withLock {
             // Checked as late as it can be, just before the first write to [id]: deleted here while the
             // flush looked for it — or waited for this lock — a playlist found by inference is named,
@@ -1868,13 +1958,13 @@ internal class PlaylistEditor(
                 row.isPublic?.let { add(PlaylistDetailField.Public to it.toString()) }
             }
             if (extra.isNotEmpty()) {
-                // `createPlaylist` takes no comment or visibility. A failure here keeps them as a
-                // pending header change of the new playlist, sent like any other.
+                // `createPlaylist` takes no comment or visibility. A failure here is queued only
+                // once the create settles, so a later edit or delete of the pending create wins.
                 try {
                     tally.sent += 1
                     reader.sendChecked("updatePlaylist", mapOf("playlistId" to id) + extra.map { (f, v) -> f.wireName to v })
-                } catch (thrown: LibraryRequestFailure) {
-                    database.transaction { putDetails(id, extra.associate { (f, v) -> f to PendingFieldChange(v, null) }) }
+                } catch (_: LibraryRequestFailure) {
+                    unsentExtra = extra.associate { (f, v) -> f to PendingFieldChange(v, null) }
                 }
             }
             readBackIssueSeq = reader.readPlaylistDetail(id, reader.sessionEpoch).issueSeq
@@ -1883,7 +1973,7 @@ internal class PlaylistEditor(
         if (deletedMeanwhile) return nameInsteadOfDeleting(row.playlistId, sentName, id)
         // Edits made while the create was in flight folded into its row; from here they are the
         // new playlist's own changes, never a second create.
-        if (!settleCreate(row.copy(name = sentName), id, sentSongs, inferred)) return nameInsteadOfDeleting(row.playlistId, sentName, id)
+        if (!settleCreate(row.copy(name = sentName), id, sentSongs, inferred, unsentExtra)) return nameInsteadOfDeleting(row.playlistId, sentName, id)
         created[row.playlistId] = id
         tally.saved += 1
         reader.rereadList(LibraryQuery.Playlists)
@@ -1914,7 +2004,13 @@ internal class PlaylistEditor(
      * deleted only when [id] was the server's own answer; one [inferred] is not, and false is
      * returned — nothing settled, the row gone, for the caller to name the playlist to the person.
      */
-    private fun settleCreate(sent: PendingPlaylistRow.Create, id: String, createSongs: List<String>, inferred: Boolean): Boolean {
+    private fun settleCreate(
+        sent: PendingPlaylistRow.Create,
+        id: String,
+        createSongs: List<String>,
+        inferred: Boolean,
+        unsentExtra: Map<PlaylistDetailField, PendingFieldChange>,
+    ): Boolean {
         val askedAgain = mutableListOf<PlaylistEditOutcome.PossibleDuplicate>()
         val settled = database.transactionWithResult {
             val latest = outbox.find(sent.playlistId, PlaylistRowKind.Create) as PendingPlaylistRow.Create? ?: sent
@@ -1943,13 +2039,27 @@ internal class PlaylistEditor(
                 return@transactionWithResult true
             }
             val fields = buildMap {
+                putAll(unsentExtra)
                 if (latest.name != sent.name) put(PlaylistDetailField.Name, PendingFieldChange(latest.name, sent.name))
-                if (latest.comment != sent.comment) put(PlaylistDetailField.Comment, PendingFieldChange(latest.comment.orEmpty(), sent.comment.orEmpty()))
-                latest.isPublic?.takeIf { it != sent.isPublic }?.let { put(PlaylistDetailField.Public, PendingFieldChange(it.toString(), (sent.isPublic == true).toString())) }
+                if (latest.comment != sent.comment) put(
+                    PlaylistDetailField.Comment,
+                    PendingFieldChange(latest.comment.orEmpty(), if (PlaylistDetailField.Comment in unsentExtra) null else sent.comment.orEmpty()),
+                )
+                latest.isPublic?.takeIf { it != sent.isPublic }?.let {
+                    put(
+                        PlaylistDetailField.Public,
+                        PendingFieldChange(it.toString(), if (PlaylistDetailField.Public in unsentExtra) null else (sent.isPublic == true).toString()),
+                    )
+                }
             }
             if (fields.isNotEmpty()) putDetails(id, fields)
-            // Verified against the list just read back — the songs sent, less any the server dropped.
-            if (latest.songs != createSongs) outbox.put(PendingPlaylistRow.Entries(id, cachedEntries(id) ?: createSongs, latest.songs, emptyList(), false, 0, 0))
+            // Verified against the list just read back, so any songs the server dropped from the
+            // first part do not keep the rest from being appended.
+            if (latest.songs != createSongs) {
+                val base = cachedEntries(id) ?: createSongs
+                val target = if (latest.songs.startsWith(createSongs)) base + latest.songs.drop(createSongs.size) else latest.songs
+                if (target != base) outbox.put(PendingPlaylistRow.Entries(id, base, target, emptyList(), false, 0, 0))
+            }
             true
         }
         askedAgain.forEach { outcome ->
@@ -2360,9 +2470,6 @@ internal class PlaylistEditor(
     }
 }
 
-private fun List<String>.endsWith(suffix: List<String>): Boolean =
-    size >= suffix.size && subList(size - suffix.size, size) == suffix
-
 private fun List<String>.startsWith(prefix: List<String>): Boolean =
     size >= prefix.size && subList(0, prefix.size) == prefix
 
@@ -2391,16 +2498,37 @@ internal fun droppedOnly(server: List<String>, sent: List<String>, introduced: S
  */
 private class PlaylistWriteAfterReadFailure(error: DomainError, mayHaveArrived: Boolean) : LibraryRequestFailure(error, mayHaveArrived)
 
-/**
- * The positions of [base] a change to [target] removes, when [target] is [base] with entries
- * removed and nothing else; null otherwise. Duplicates are matched earliest first: which of two
- * equal entries goes does not change the list that results.
- */
-internal fun removedPositions(base: List<String>, target: List<String>): List<Int>? {
+internal fun LibraryPublication.playlistEditKeys() = items.map { (it as? LibraryItem.Track)?.playlistEntryKey ?: it.rawId }
+
+private fun appendPosition(baseSize: Int, at: Int) = if (at < baseSize) at else baseSize - at - 1
+
+private fun appendPositions(baseSize: Int, size: Int) = List(size) { appendPosition(baseSize, it) }
+
+private fun List<Int>.newPlaces(count: Int, sent: List<Int>?): List<Int> {
+    val start = minOf(minOrNull() ?: 0, sent?.minOrNull() ?: 0, 0)
+    return List(count) { start - it - 1 }
+}
+
+/** An older outbox kept only songs. Never guess which duplicate was removed. */
+private fun originalPositions(base: List<String>, target: List<String>): List<Int>? {
+    val places = base.indices.groupBy { base[it] }
+    val used = mutableMapOf<String, Int>()
+    val positions = target.mapIndexed { at, song ->
+        val next = used[song] ?: 0
+        used[song] = next + 1
+        places[song]?.getOrNull(next) ?: -1 - at
+    }
+    if (used.any { (song, count) -> count < (places[song]?.size ?: 0) }) return null
+    return positions
+}
+
+private fun removedPositions(size: Int, order: List<Int>): List<Int>? {
     val removed = mutableListOf<Int>()
     var next = 0
-    base.forEachIndexed { index, id -> if (next < target.size && target[next] == id) next += 1 else removed += index }
-    return if (next == target.size) removed else null
+    for (index in 0 until size) {
+        if (order.getOrNull(next) == index) next++ else removed += index
+    }
+    return removed.takeIf { next == order.size }
 }
 
 /** The bytes [parameters] take in a query string, percent-encoded as UTF-8, with their separators. */

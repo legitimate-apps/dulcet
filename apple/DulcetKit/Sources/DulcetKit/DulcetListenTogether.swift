@@ -153,7 +153,8 @@ public struct DulcetListenState: Codable, Equatable, Sendable {
             entries.insert(contentsOf: fresh, at: position(after: anchor) ?? entries.endIndex)
         case let .remove(ids):
             // The song that is playing leaves by a skip, never by being removed under everyone.
-            entries.removeAll { $0.id != current && ids.contains($0.id) }
+            let removed = Set(ids)
+            entries.removeAll { $0.id != current && removed.contains($0.id) }
         case let .arrange(ids):
             arrange(ids)
         case let .go(leaving, to, plays, byItself):

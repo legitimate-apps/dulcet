@@ -13,7 +13,6 @@ import com.legitimateapps.dulcet.server.discover.CoverArtClient
 import com.legitimateapps.dulcet.server.discover.PinnedImageHttp
 import com.legitimateapps.dulcet.server.media.Artwork
 import com.legitimateapps.dulcet.server.media.Image
-import com.legitimateapps.dulcet.server.media.TranscodeBusyException
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -37,6 +36,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
 import java.net.InetAddress
 import java.net.URI
@@ -83,15 +85,21 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     /** A song in use, from the moment somebody asks for it. */
     private class Playing(val song: ServiceSong, val player: Players.Player) {
         lateinit var open: Deferred<OpenSong>
-        private val asked = System.nanoTime()
+        private var readers = 0
+        private var left = System.nanoTime()
+        @Synchronized fun enter() { readers++ }
+        @Synchronized fun leave() { if (--readers == 0) left = System.nanoTime() }
+        @Synchronized fun idle(now: Long) = if (readers == 0) now - left else -1L
         private var sound: OpenSong? = null
         private var stopped = false
         val broken @Synchronized get() = stopped || open.isCancelled || sound?.failed == true
-        val used @Synchronized get() = sound?.used ?: asked
         @Synchronized fun plays(it: OpenSong) = sound === it
         @Synchronized fun opened(it: OpenSong): OpenSong { sound = it; if (stopped) it.close(); return it }
         /** Ends the sound, at once also while it is still being opened. */
         @Synchronized fun stop() { stopped = true; open.cancel(); sound?.close() }
+    }
+    private class Reader(val playing: Playing, val sound: OpenSong) : AutoCloseable {
+        override fun close() = playing.leave()
     }
     private val playing = LinkedHashMap<String, Playing>()
     private val opening = Mutex()
@@ -109,22 +117,36 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     /** Whether a single account uses what belongs to nobody at Music Assistant, so that what was played there was played by them. */
     internal val onlyOne = settings?.users?.size == 1
 
-    /** Until when somebody gets no more new songs, after several in a row did not start. */
-    private val quietUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    /** The songs that lately did not start, for each person. */
-    private val failures = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
-    /** By person, the song that last came from another account than theirs. */
-    private val elsewhere = java.util.concurrent.ConcurrentHashMap<String, String>()
-    /** By person, the song that last found every stream of its account taken. */
-    private val crowded = java.util.concurrent.ConcurrentHashMap<String, String>()
-    private fun quiet(userId: String) = quietUntil[userId]?.let { System.nanoTime() < it } ?: false
+    private data class Connection(val user: String, val instance: String)
+    private val ServiceSong.connection get() = Connection(userId, instance)
+    private val quietUntil = java.util.concurrent.ConcurrentHashMap<Connection, Long>()
+    private val failures = java.util.concurrent.ConcurrentHashMap<Connection, Pair<String, Long>>()
+    private val retries = java.util.concurrent.ConcurrentHashMap<Pair<Connection, String>, Long>()
+
+    internal fun quiet(userId: String, instance: String) =
+        quietUntil[Connection(userId, instance)]?.let { it > System.nanoTime() } == true
+
+    private fun quiet(userId: String) = services!!.of(userId).all { quiet(userId, it.instance) }
+
+    private fun retry(song: ServiceSong): Boolean {
+        val now = System.nanoTime()
+        val key = song.connection to song.id
+        var first = false
+        retries.compute(key) { _, previous ->
+            if (previous != null && previous > now) previous else (now + QUIET_NANOS).also { first = true }
+        }
+        return first
+    }
 
     /** Signs on at Music Assistant. It fetches the players' descriptions at once, so this server has to be listening. */
     fun start() {
         val players = players ?: return
         services!!.changed = { userId ->
-            // What did not start came from services as they were before.
-            quietUntil.remove(userId); failures.remove(userId)
+            val there = services.of(userId).map { it.instance }
+            fun gone(key: Connection) = key.user == userId && key.instance !in there
+            quietUntil.keys.removeIf(::gone)
+            failures.keys.removeIf(::gone)
+            retries.keys.removeIf { gone(it.first) }
             finder!!.again(userId); lookup!!.forget(userId)
         }
         scope.launch {
@@ -166,10 +188,18 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         }
         if (settings != null) scope.launch {
             while (isActive) {
-                delay(15_000)
-                runCatching { opening.withLock { playing.values.filter { System.nanoTime() - it.used > IDLE_NANOS }.forEach { close(it) } } }
+                delay(5_000)
+                expire()
+                val now = System.nanoTime()
+                quietUntil.values.removeIf { it <= now }
+                failures.values.removeIf { it.second <= now }
+                retries.values.removeIf { it <= now }
             }
         }
+    }
+
+    internal suspend fun expire(now: Long = System.nanoTime()) = opening.withLock {
+        playing.values.filter { it.idle(now) >= IDLE_NANOS }.forEach(::close)
     }
 
     // ---- the table -----------------------------------------------------------------------------
@@ -224,6 +254,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         song.isrc?.let { strings("isrc", listOf(it)) }
         song.gain?.let { gain -> child("replayGain") { this["trackGain"] = Math.round(gain * 100) / 100.0 } }
         this["dulcetService"] = song.service
+        this["dulcetMayPreload"] = song.service !in WAIT_FOR_PLAY
     }
 
     /** One of [userId]'s new songs for Discovery's picture, or null while there are too few to begin with and more are looked for. It has the library's between them where they are few. */
@@ -314,7 +345,7 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
      */
     suspend fun shown(userId: String, station: String, artists: () -> List<TasteArtist>): List<Shown> {
         val finder = finder ?: return emptyList()
-        if (!connected(userId)) return withTimeoutOrNull(FIRST_MILLIS) { scope.async(Dispatchers.IO) { finder.finds(userId, pool(station), artists) }.await() }.orEmpty().map { Shown(it.id, it.row.title, it.row.artist) }
+        if (!connected(userId)) return withTimeoutOrNull(FIRST_MILLIS) { finder.finds(userId, pool(station), artists) }.orEmpty().map { Shown(it.id, it.row.title, it.row.artist) }
         // Whoever asks has this station on, most likely since before the service was connected: its own search starts now, not with its next page.
         val pool = pool(station)
         if (pool.isEmpty()) finder.refresh(userId) else finder.refresh(userId, pool, artists = artists)
@@ -348,10 +379,14 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     // ---- sound ---------------------------------------------------------------------------------
 
     /** The song, opened by the first who asks; whoever asks while it opens waits for the same one. */
-    private suspend fun open(song: ServiceSong, ahead: Boolean = false): OpenSong? {
+    private suspend fun open(song: ServiceSong, ahead: Boolean): Reader? {
+        if (ahead && (song.service in WAIT_FOR_PLAY || quiet(song.userId, song.instance))) return null
         val it = opening.withLock {
-            // Asked for last, so last to be let go.
-            val held = playing.remove(song.id)?.let { held -> if (held.broken) null.also { close(held) } else held }
+            // A song keeps its id when a new connection takes the old one's place.
+            val held = playing[song.id]?.let { held ->
+                if (!held.broken && held.song.uri == song.uri && held.song.userId == song.userId) held
+                else if (ahead) return null else null.also { close(held) }
+            }
             (held ?: run {
                 val players = players ?: throw SubsonicError.notFound("Song")
                 if (players.ready.isEmpty()) throw MusicAssistantFailure(0, "no player is signed on")
@@ -361,21 +396,21 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
                 if (ahead && free.size < SPARE) return null
                 val player = free.firstOrNull() ?: run {
                     // One whose song is still opening is never taken: that song's address could arrive for the next.
-                    val longest = playing.values.filter { it.open.isCompleted }.minByOrNull { it.used }
-                    if (longest == null || System.nanoTime() - longest.used < BUSY_NANOS) throw TranscodeBusyException()
+                    val now = System.nanoTime()
+                    val longest = playing.values.filter { it.open.isCompleted }.maxByOrNull { it.idle(now) }
+                    if (longest == null || longest.idle(now) < BUSY_NANOS) throw busy(song)
                     playing.remove(longest.song.id)
                     longest.stop()
                     longest.player
                 }
                 Playing(song, player).also { new -> new.open = scope.async { new.opened(start(players, player, song)) } }
-            }).also { playing[song.id] = it }
+            }).also { playing[song.id] = it; it.enter() }
         }
-        return try { it.open.await() } catch (error: CancellationException) {
-            // Whoever waited is still there: the song was let go under them.
-            if (currentCoroutineContext().isActive) throw TranscodeBusyException()
-            throw error
-        } catch (error: Exception) {
+        return try { Reader(it, it.open.await()) } catch (error: Throwable) {
+            it.leave()
+            if (error is CancellationException && !currentCoroutineContext().isActive) throw error
             opening.withLock { if (playing[song.id] === it) close(it) }
+            if (error is CancellationException) throw busy(song)
             throw error
         }
     }
@@ -401,31 +436,55 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         val coming = station.drop(place + 1).take(NEAR).filter(::isId).take(AHEAD)
         if (coming.isEmpty() || quiet(userId)) return
         scope.launch {
-            // What was passed makes room, all but the last one, which Back would want.
-            val passed = station.take(place).filter(::isId).dropLast(1)
-            opening.withLock { passed.forEach { gone -> playing[gone]?.takeIf { System.nanoTime() - it.used > PASSED_NANOS }?.let(::close) } }
             val songs = byId(userId, coming)
-            for (next in coming) try { songs[next]?.let { open(it, ahead = true) } } catch (error: CancellationException) { throw error } catch (error: Exception) {
+            for (next in coming) try { songs[next]?.let { open(it, ahead = true)?.close() } } catch (error: CancellationException) { throw error } catch (error: Exception) {
                 log.info("a song could not be opened ahead: {}", reason(error))
-                break
             }
         }
     }
 
+    private class MissingSong : SongFailure("the service has no such song")
+    private class SignedOut : SongFailure("its account is switched off or needs a new sign-in")
+
+    /** An administrator can give a connection to somebody else without changing its instance. */
+    private suspend fun checkAccount(song: ServiceSong) {
+        val source = services!!.of(song.userId).firstOrNull { it.instance == song.instance } ?: throw OtherAccount()
+        val config = assistant!!.call("config/providers/get") { put("instance_id", song.instance) } as? JsonObject ?: throw SongFailure("no connection")
+        val status = config.text("status")
+        if (config.text("enabled") != "true" || status == "auth_required") throw SignedOut()
+        if (status != null && status != "loaded" || (config["last_error"] ?: JsonNull) != JsonNull) throw SongFailure("the service is not ready")
+        val owner = (config["access"] as? JsonObject)?.text("owner")
+        if (source.own) {
+            if (owner == null || owner != (services.ask(song.userId, "auth/me") as? JsonObject)?.text("user_id")) throw OtherAccount()
+        } else if (!source.nobodys || owner != null) throw OtherAccount()
+    }
+
     private suspend fun start(players: Players, player: Players.Player, song: ServiceSong): OpenSong {
         val asked = System.nanoTime()
+        suspend fun prove() {
+            // An instance URI is a preference. Even a later range can be served by a substitute.
+            if (players.source(player) != song.instance) {
+                players.release(player)
+                throw OtherAccount()
+            }
+        }
         // As the person it is for, so it comes from their account.
         suspend fun play() = players.play(player, song.uri) { command, timeout, arguments ->
-            // Asked last of all: with that account switched off, Music Assistant plays the song from one that belongs to nobody.
-            if (!services!!.works(song.instance)) throw SongFailure("its account is switched off or needs a new sign-in")
-            services.ask(song.userId, command, timeout, arguments)
-        }.address
-        suspend fun prove() { if (players.source(player) != song.instance) throw OtherAccount() }
-        val size = size(song, play(), ::prove)
+            checkAccount(song)
+            try { services!!.ask(song.userId, command, timeout, arguments) } catch (error: MusicAssistantFailure) {
+                // A player that went away also gets a 404. Players knows how to find it again.
+                if (error.status == 404 && !error.details.startsWith("Queue ") && !error.details.startsWith("Player ")) throw MissingSong()
+                throw error
+            }
+        }.address.also { prove() }
+        val first = play()
+        val size = size(song, first, ::prove)
+        var address: URI? = first
         log.info("{} ready after {} ms", song.service, (System.nanoTime() - asked) / 1_000_000)
         return OpenSong(size, http, scope, ::prove) { broken ->
             // An address stops working when Music Assistant restarts or has let go of the song.
-            player.address?.takeIf { broken == null } ?: play()
+            if (broken != null) address = null
+            address ?: play().also { address = it }
         }
     }
 
@@ -436,9 +495,9 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
     private suspend fun size(song: ServiceSong, address: URI, prove: suspend () -> Unit): Long {
         ctx.db.read { single("SELECT size FROM service_song WHERE id=?", song.id) { it.longOrNull("size") } }?.let { return it }
         val response = http.sendAsync(HttpRequest.newBuilder(address).timeout(Duration.ofSeconds(20)).header("Range", "bytes=0-1").build(), HttpResponse.BodyHandlers.discarding()).await()
+        prove()
         val size = response.headers().firstValue("Content-Range").orElse("").substringAfterLast('/').toLongOrNull()
             ?.takeIf { response.statusCode() == 206 && it in 1..MAX_BYTES } ?: throw SongFailure("the song has no length, status ${response.statusCode()}")
-        prove()
         ctx.db.later("size ${song.id}") { execute("UPDATE service_song SET size=? WHERE id=?", size, song.id) }
         return size
     }
@@ -451,38 +510,71 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         scope.launch { try { players?.release(it.player) } finally { leaving.remove(it.player) } }
     }
 
-    /** Notes that song [id] did not start. When another one does not either, the station goes on without new ones for a while. */
-    private fun missed(userId: String, id: String, error: Exception): SubsonicError {
-        log.warn("a song did not start: {}", reason(error))
-        if (failures.merge(userId, setOf(id), Set<String>::plus)!!.size >= 2) {
-            quietUntil[userId] = System.nanoTime() + QUIET_NANOS; failures.remove(userId)
-            val instance = find(userId, id)?.instance
-            if (instance != null) scope.launch { try { services?.check(userId, instance) } catch (error: CancellationException) { throw error } catch (error: Exception) { log.info("a service was not checked: {}", reason(error)) } }
-        }
-        return SubsonicError.notFound("Song")
+    private fun busy(song: ServiceSong, retry: Boolean = true) =
+        SubsonicError(92, "${ServiceKind.name(song.service)} is busy. Try again shortly.", "service-busy", if (retry) 1L else null)
+
+    private val MusicAssistantFailure.needsSignIn get() = translationKey == "auth_failed" || translationKey == "playback_auth_required"
+
+    private fun temporary(error: Exception) = when (error) {
+        is MissingSong, is SignedOut, is OtherAccount -> false
+        is java.io.IOException -> true
+        is MusicAssistantFailure -> !error.needsSignIn && error.status !in setOf(400, 401, 403, 409)
+        else -> false
     }
 
-    suspend fun serve(call: Call, id: String) {
+    private suspend fun failed(song: ServiceSong, error: Exception): Exception {
+        if (error !is java.io.IOException && error !is MusicAssistantFailure) return error
+        log.warn("a song did not start: {}", reason(error))
+        val user = song.userId
+        val id = song.id
+        val name = ServiceKind.name(song.service)
+        fun unavailable(retryAfter: Long? = null) = SubsonicError(91, "$name couldn't play this song. Try again shortly.", "service-unavailable", retryAfter)
+        fun account() = SubsonicError(95, "Check your $name account in Streaming Services.", "service-account")
+        if (error is MusicAssistantFailure && error.status == 409) {
+            if (error.translationKey == "provider_stream_held") {
+                return SubsonicError(93, "$name is already playing on another device. Stop it there and try again.", "service-playing-elsewhere")
+            }
+            if (!retry(song)) return busy(song, retry = false)
+            opening.withLock { playing.values.filter { it.song.userId == user && it.song.instance == song.instance && it.song.id != id && it.idle(System.nanoTime()) >= 0 }.forEach(::close) }
+            return busy(song)
+        }
+        if (error is OtherAccount) return account()
+        if (temporary(error)) return unavailable(if (retry(song)) 1L else null)
+        // A service whose sign-in ended can answer as though each song were missing.
+        val now = System.nanoTime()
+        val remaining = failures.compute(song.connection) { _, last ->
+            if (last != null && last.first != id && last.second > now) null else id to (now + QUIET_NANOS)
+        }
+        if (remaining == null) {
+            if (error !is MissingSong) quietUntil[song.connection] = now + QUIET_NANOS
+            scope.launch { try { services?.check(user, song.instance) } catch (error: CancellationException) { throw error } catch (error: Exception) { log.info("a service was not checked: {}", reason(error)) } }
+        }
+        return when {
+            error is MissingSong -> SubsonicError.notFound("Song")
+            error is SignedOut || error is MusicAssistantFailure && error.needsSignIn ->
+                SubsonicError(94, "Reconnect $name in Streaming Services.", "service-sign-in")
+            error is MusicAssistantFailure && error.status in setOf(401, 403) -> account()
+            else -> unavailable()
+        }
+    }
+
+    suspend fun serve(call: Call, id: String, prefetch: Boolean) {
         val user = call.user.id
         val song = find(user, id) ?: throw SubsonicError.notFound("Song")
-        // Once more from the beginning is worth a try; after that the app goes on to the next song.
-        fun onceMore(error: Exception): Exception {
-            // The person's own account was only busy, so this says nothing about whether new songs play.
-            if (error is OtherAccount) { log.warn("a song did not start: {}", reason(error)); return if (elsewhere.put(user, id) == id) SubsonicError.notFound("Song") else TranscodeBusyException() }
-            val again = failures[user]?.contains(id) == true
-            return missed(user, id, error).let { if (again) it else TranscodeBusyException() }
+        suspend fun begin(retry: Boolean): Reader = try { open(song, prefetch) ?: throw SubsonicError(0, "Wait for playback") } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (prefetch) throw SubsonicError(0, "Wait for playback")
+            if (!retry || !temporary(error)) throw failed(song, error)
+            delay(500)
+            begin(false)
         }
-        val open = try { open(song)!! } catch (error: java.io.IOException) { throw if (error is OtherAccount) onceMore(error) else missed(user, id, error) } catch (error: MusicAssistantFailure) {
-            // All the streams the account may have are taken by songs that are still arriving. The person's others
-            // make room for the one they want to hear; if that didn't help either, the app goes on to the next song.
-            if (error.status == 409) {
-                if (crowded.put(user, id) == id) { crowded.remove(user); throw SubsonicError.notFound("Song") }
-                opening.withLock { playing.values.filter { it.song.userId == user && it.song.id != id }.forEach(::close) }
-                throw TranscodeBusyException()
-            }
-            throw missed(user, id, error)
-        }
-        ahead(call.user.id, id)
+        begin(true).use { send(call, song, it.sound, prefetch) }
+    }
+
+    private suspend fun send(call: Call, song: ServiceSong, open: OpenSong, prefetch: Boolean) {
+        val user = song.userId
+        val id = song.id
+        if (!prefetch) ahead(user, id)
         val range = call.ktor.request.headers[HttpHeaders.Range]?.let { parseRange(it, open.size) }
         val headers = call.ktor.response.headers
         headers.append(HttpHeaders.AcceptRanges, "bytes")
@@ -498,12 +590,13 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         // Before the headers go out, so a song that never comes is an error and not half an answer.
         val first = try { open.read(start, minOf(PART.toLong(), end - start + 1).toInt()) } catch (error: Exception) {
             if (error !is java.io.IOException && error !is MusicAssistantFailure) throw error
+            if (prefetch) throw SubsonicError(0, "Wait for playback")
             opening.withLock { playing[id]?.takeIf { it.plays(open) }?.let(::close) }
-            throw onceMore(error)
+            throw failed(song, error)
         }
-        failures.remove(user)
-        elsewhere.remove(user, id)
-        crowded.remove(user, id)
+        failures.remove(song.connection)
+        quietUntil.remove(song.connection)
+        retries.remove(song.connection to id)
         call.ktor.respond(object : OutgoingContent.WriteChannelContent() {
             override val contentType = ContentType.parse("audio/mpeg")
             override val contentLength = end - start + 1
@@ -609,8 +702,11 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         /** How many songs of a station's order are stored; one that plays longer than a day is ordered anew after a restart. */
         private const val ORDER = 400
         private const val MAX_BYTES = 200_000_000L
-        /** A song nobody reads any more is gone after this long; a paused one is fetched again from where it stopped. */
-        private const val IDLE_NANOS = 600_000_000_000L
+        // Both apps retry up to a minute apart, with 15 s to connect. After a longer pause or outage
+        // the same id and saved length let a new player serve the next range at the old position.
+        private const val IDLE_NANOS = 75_000_000_000L
+        // An extra stream can interrupt playback on TIDAL and Spotify or count as a listen on Deezer and Qobuz.
+        private val WAIT_FOR_PLAY = setOf("tidal", "spotify", "deezer", "qobuz")
         private const val AHEAD = 2
         private const val FIRST = 5
         /** With this many new songs Discovery opens while more are looked for. */
@@ -625,8 +721,6 @@ class ServiceSongs(private val ctx: ServerContext, private val settings: MusicAs
         private const val NEAR = 5
         private const val SPARE = 3
         private const val QUIET_NANOS = 600_000_000_000L
-        /** A listener's own player reads on every few seconds, on a second device too. */
-        private const val PASSED_NANOS = 15_000_000_000L
         private const val BUSY_NANOS = 20_000_000_000L
         private fun newId() = PREFIX + UUID.randomUUID().toString().replace("-", "")
 

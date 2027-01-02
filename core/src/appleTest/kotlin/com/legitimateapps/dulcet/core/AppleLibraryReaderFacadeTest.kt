@@ -428,7 +428,10 @@ class AppleLibraryReaderFacadeTest {
      */
     @Test
     fun aViewportQueuedBeforeItsWindowClosesLeavesAnotherWindowsLookAheadAlone() = facadeTest { h ->
-        val c = h.client(config = LibraryReaderConfig(lookAheadMaxPerViewport = 24, lookAheadSettleMillis = 300))
+        val c = h.client(
+            config = LibraryReaderConfig(lookAheadMaxPerViewport = 24, lookAheadSettleMillis = 300),
+            foreground = true, // Nothing is read ahead in the background.
+        )
         val a = WindowRecorder()
         val subA = c.client.subscribeLibraryWindow(GRID, a)
         pumpUntil("a live A") { a.any { it.freshness.kind == "live" } }

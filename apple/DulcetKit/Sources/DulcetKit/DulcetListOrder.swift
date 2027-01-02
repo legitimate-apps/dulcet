@@ -100,6 +100,31 @@ extension DulcetListOrder {
     }
 }
 
+extension DulcetPresentationStore {
+    /// The rows on screen are still in the order before the one just chosen: the server hasn't answered yet.
+    func awaitsOrder(_ category: String?, _ model: DulcetLibraryWindowModel) -> Bool {
+        guard let category, let window = model.window, window.hasContent, let shown = window.listOrder else { return false }
+        let chosen = DulcetListOrders(category: category, offered: window.orders).chosen(librarySession?.libraryDepth.sorts[category])
+        return chosen.map { $0.name != shown } ?? false
+    }
+}
+
+public extension DulcetLibraryWindow {
+    /// In the car: these rows are in another order than `chosen`, and the ones in it are on their way.
+    func awaits(order chosen: String?) -> Bool {
+        guard let chosen, let listOrder, !freshness.isConnectionFailure else { return false }
+        return listOrder != chosen
+    }
+}
+
+extension View {
+    /// Rows that are about to give way to another order step back, unless it comes at once.
+    func dulcetAwaitingOrder(_ awaits: Bool) -> some View {
+        opacity(awaits ? 0.4 : 1)
+            .animation(awaits ? .easeOut(duration: 0.25).delay(0.3) : .easeOut(duration: 0.15), value: awaits)
+    }
+}
+
 #if os(iOS)
 /// The orders of a list, in sight under its title: a tap puts the list in one, a tap on the one it is in turns it round.
 struct DulcetListOrderBar: View {

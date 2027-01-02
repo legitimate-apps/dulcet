@@ -23,6 +23,23 @@ struct DulcetCatalogIndexTests {
         #expect(DulcetCatalogIndex.begins("A", after: nil) && DulcetCatalogIndex.begins("B", after: "A"))
         #expect(DulcetCatalogIndex.begins("#", after: "Z") && DulcetCatalogIndex.begins("A", after: "#"))
         #expect(!DulcetCatalogIndex.begins("A", after: "A") && !DulcetCatalogIndex.begins("A", after: "B"))
+
+        let marked = ["“Heroes”", "’Til I Can Make It on My Own", "¿Cómo así?", "(Sittin’ On) The Dock of the Bay",
+                      "…Baby One More Time", "\u{2060}Alpha", "#1 Hit", "$ome $exy", "★★★", "&"]
+        #expect(marked.map { DulcetCatalogIndex.letter(of: $0, skipsArticle: false) } == ["H", "T", "C", "S", "B", "A", "#", "#", "#", "#"])
+        #expect(DulcetCatalogIndex.letter(of: "The “Heroes”", skipsArticle: true) == "H")
+        #expect(DulcetCatalogIndex.letter(of: "“The Heroes”", skipsArticle: true) == "T")
+
+        // Dulcet Server order: a mark-prefixed row joins its section or opens one confirmed by the next unmarked row.
+        let dulcetOrder = ["Alpha", "“Heroes”", "Home", "Indigo", "“Intro”", "100 gecs"].map { ($0, false) }
+        #expect(DulcetCatalogIndex.rowLetters(of: dulcetOrder) == ["A", "H", "H", "I", "I", "#"])
+        let alone = ["Indigo", "“Jazz”", "Kite", "’Zoo", "100 gecs"]
+        #expect(DulcetCatalogIndex.rowLetters(of: alone.map { ($0, false) }) == ["I", "J", "K", "Z", "#"])
+        #expect(DulcetCatalogIndex.rowLetters(of: alone.reversed().map { ($0, false) }) == ["#", "Z", "K", "J", "I"])
+
+        // Another server keeping marks in front: none of them starts a bogus letter heading ahead of A.
+        let marksFirst = ["(Sittin’ On)", "“Heroes”", "“Alpha”", "#1 Hit", "Alpha", "Beta"].map { ($0, false) }
+        #expect(DulcetCatalogIndex.rowLetters(of: marksFirst) == ["#", "#", "#", "#", "A", "B"])
     }
 
     @Test

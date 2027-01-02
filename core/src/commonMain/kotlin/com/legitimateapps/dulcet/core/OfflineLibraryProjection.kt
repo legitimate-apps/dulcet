@@ -188,7 +188,7 @@ internal class OfflineLibraryProjection(private val database: DulcetDatabase) {
             if (!known) { complete = false; missing += id }
             val cached = database.seenCacheQueries.selectListMembers(serverId, playlistDetailListKey(id)).executeAsList()
                 .filter { it.item_kind == "track" }.map { it.raw_id }
-            val songs = create?.songs ?: edit?.target ?: (cached + edit?.suffix.orEmpty().drop(edit?.appended ?: 0))
+            val songs = create?.songs ?: edit?.target ?: (cached + edit?.suffix.orEmpty())
             val rank = maxOf(create?.wallClock ?: edit?.wallClock ?: header?.fetched_at_wall ?: 0, downloadedAt[id] ?: 0)
             songs.forEach { tracks[it] = maxOf(tracks[it] ?: Long.MIN_VALUE, rank) }
         }
@@ -283,13 +283,18 @@ internal class OfflineLibraryReconcilePlanner(private val database: DulcetDataba
         )
     }
 
-    /** The rows behind the download states of a server's songs; null when the stored binding is not [mediaBindingEpoch]. */
-    fun downloads(serverId: String, mediaBindingEpoch: String?): DownloadsRead? = database.transactionWithResult {
+    fun <T> readBound(serverId: String, mediaBindingEpoch: String?, read: (DulcetDatabase) -> T): T? = database.transactionWithResult {
         val stored = database.libraryDepthQueries.selectEntry(serverId, MEDIA_BINDING_CATEGORY, MEDIA_BINDING_KEY)
             .executeAsOneOrNull()
-        if (!sameMediaBindingEpoch(mediaBindingEpoch, stored)) null
-        else DownloadsRead(
-            readDownloadRecords(database, serverId).groupBy { it.identity.rawId },
+        if (sameMediaBindingEpoch(mediaBindingEpoch, stored)) read(database) else null
+    }
+
+    /** The rows behind the download states of a server's songs; null when the stored binding is not [mediaBindingEpoch]. */
+    fun downloads(serverId: String, mediaBindingEpoch: String?): DownloadsRead? = readBound(serverId, mediaBindingEpoch) {
+        DownloadsRead(
+            it.deferredRemovals().let { removed ->
+                readDownloadRecords(it, serverId).filterNot { row -> row.identity in removed }.groupBy { row -> row.identity.rawId }
+            },
             database.offlineLibraryQueries.selectServerRetentions(serverId).executeAsList()
                 .filter { it.explicit_download == 0L && it.automatic_download == 0L }
                 .mapTo(mutableSetOf()) { DownloadIdentity(it.server_id, it.raw_id, it.transcode_profile) },

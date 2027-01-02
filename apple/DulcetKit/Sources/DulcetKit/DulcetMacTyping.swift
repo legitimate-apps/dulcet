@@ -19,12 +19,17 @@ private struct DulcetMacTypedNames: NSViewRepresentable {
     let onType: ((String) -> Void)?
 
     func makeNSView(context: Context) -> DulcetMacTypedNamesView { DulcetMacTypedNamesView() }
-    func updateNSView(_ view: DulcetMacTypedNamesView, context: Context) { view.onType = onType }
+    func updateNSView(_ view: DulcetMacTypedNamesView, context: Context) {
+        view.onType = onType
+        view.isOn = context.environment.isEnabled
+    }
     static func dismantleNSView(_ view: DulcetMacTypedNamesView, coordinator: ()) { view.stop() }
 }
 
 final class DulcetMacTypedNamesView: NSView {
     var onType: ((String) -> Void)?
+    /// Not while the player covers the page.
+    var isOn = true
     private var monitor: Any?
     private var typed = ""
     private var lastKey: TimeInterval = 0
@@ -48,13 +53,14 @@ final class DulcetMacTypedNamesView: NSView {
 
     /// The event for whoever has the keyboard, which can now be the list, or nil once it was taken here.
     func handle(_ event: NSEvent) -> NSEvent? {
-        guard let window, event.windowNumber == window.windowNumber, window.attachedSheet == nil,
+        guard isOn, let window, event.windowNumber == window.windowNumber, window.attachedSheet == nil,
               !isHiddenOrHasHiddenAncestor, !(window.firstResponder is NSText),
               event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
               let characters = event.charactersIgnoringModifiers, let first = characters.first,
               first.isLetter || first.isNumber || continuesName(first, at: event.timestamp) else { return event }
-        if let list = list(in: window.contentView), window.firstResponder !== list { window.makeFirstResponder(list) }
-        guard let onType else { return event }
+        let shown = list(in: window.contentView)
+        if let shown, window.firstResponder !== shown { window.makeFirstResponder(shown) }
+        guard let onType = onType ?? (shown as? DulcetMacSongNSTableView)?.onName else { return event }
         // As long a pause as AppKit's lists allow before a letter begins a new name.
         typed = event.timestamp - lastKey > 1 ? characters : typed + characters
         lastKey = event.timestamp
@@ -64,7 +70,7 @@ final class DulcetMacTypedNamesView: NSView {
 
     /// A space inside a name being typed is part of it. Before one it is Play.
     private func continuesName(_ character: Character, at time: TimeInterval) -> Bool {
-        character == " " && onType != nil && !typed.isEmpty && time - lastKey <= 1
+        character == " " && !typed.isEmpty && time - lastKey <= 1
     }
 
     /// The list drawn over this view.

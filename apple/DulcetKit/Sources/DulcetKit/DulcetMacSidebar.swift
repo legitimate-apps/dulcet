@@ -63,6 +63,8 @@ struct DulcetMacSidebar: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
             DulcetSidebarServerStatus(store: store)
         }
+        // Before the width: set after it, the column forgets its width and is 140 points (OBSERVED on macOS 26.7).
+        .toolbar(removing: store.selectedDestination == .nowPlaying ? .sidebarToggle : nil)
         .navigationSplitViewColumnWidth(min: columnWidth.min, ideal: columnWidth.ideal, max: columnWidth.max)
         .onAppear {
             store.restoreSidebarRow()

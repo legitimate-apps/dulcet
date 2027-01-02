@@ -69,7 +69,7 @@ struct DulcetTVScrubber: View {
             }
         }
         /// Where the hand has the playhead, until the song goes there.
-        private var aim: Double?
+        private var state = DulcetTVScrubberHold()
         private var held: Task<Void, Never>?
         private var resting: Task<Void, Never>?
         private let pan = UIPanGestureRecognizer()
@@ -92,7 +92,13 @@ struct DulcetTVScrubber: View {
         override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
             super.didUpdateFocus(in: context, with: coordinator)
             let focused = context.nextFocusedView === self
-            if !focused { go() }
+            if !focused {
+                held?.cancel(); held = nil
+                resting?.cancel(); resting = nil
+                pan.isEnabled = false
+                pan.isEnabled = true
+                if state.focusLost() { remote.onEditingChanged(false) }
+            }
             if remote.isFocused != focused { remote.isFocused = focused }
         }
 
@@ -109,11 +115,14 @@ struct DulcetTVScrubber: View {
         }
 
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            switch presses.first?.type {
-            case .leftArrow: hold(-1)
-            case .rightArrow: hold(1)
-            case .select: if aim == nil { remote.onPress() } else { go() }
-            default: super.pressesBegan(presses, with: event)
+            if presses.contains(where: { $0.type == .leftArrow }) {
+                hold(-1)
+            } else if presses.contains(where: { $0.type == .rightArrow }) {
+                hold(1)
+            } else if presses.contains(where: { $0.type == .select }) {
+                if state.aim == nil { remote.onPress() } else { go() }
+            } else {
+                super.pressesBegan(presses, with: event)
             }
         }
 
@@ -129,23 +138,31 @@ struct DulcetTVScrubber: View {
         override func accessibilityDecrement() { move(by: -10); rest() }
 
         private func hold(_ direction: Double) {
-            held?.cancel()
-            move(by: 10 * direction)
+            held?.cancel(); held = nil
+            resting?.cancel()
+            guard let step = state.beginHold(direction, value: remote.value, duration: remote.duration, isSeekable: remote.isSeekable) else { return }
+            if step.began { remote.onEditingChanged(true) }
+            remote.value = step.value
             held = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(450))
                 while !Task.isCancelled {
-                    self?.move(by: 5 * direction)
+                    guard let self, self.isFocused,
+                          let next = self.state.stepHold(value: self.remote.value, duration: self.remote.duration, isSeekable: self.remote.isSeekable) else { return }
+                    self.resting?.cancel()
+                    self.remote.value = next
                     try? await Task.sleep(for: .milliseconds(100))
                 }
             }
         }
 
         private func letGo(_ presses: Set<UIPress>) -> Bool {
-            switch presses.first?.type {
-            case .leftArrow, .rightArrow: held?.cancel(); held = nil; rest(); return true
-            case .select: return true
-            default: return false
+            if presses.contains(where: { $0.type == .leftArrow || $0.type == .rightArrow }) {
+                held?.cancel(); held = nil
+                if state.releaseHold() { rest() }
+                return true
             }
+            if presses.contains(where: { $0.type == .select }) { return true }
+            return false
         }
 
         /// A stroke along the pad, not one that is on its way up or down.
@@ -157,28 +174,27 @@ struct DulcetTVScrubber: View {
 
         @objc private func panned(_ pan: UIPanGestureRecognizer) {
             switch pan.state {
-            case .changed where held == nil:
+            case .changed where !state.isHolding && isFocused:
                 // Slow strokes set it to the second, quick ones cross the song.
                 let gain = min(3, max(1, abs(pan.velocity(in: self).x) / 900))
                 move(by: Double(pan.translation(in: self).x / max(bounds.width, 1) * gain) * remote.duration / 4)
                 pan.setTranslation(.zero, in: self)
-            case .ended, .cancelled, .failed: rest()
+            case .ended, .cancelled, .failed:
+                if isFocused { rest() }
             default: break
             }
         }
 
         private func move(by seconds: Double) {
-            guard remote.isSeekable else { return }
             resting?.cancel()
-            if aim == nil { remote.onEditingChanged(true) }
-            let next = min(max(0, (aim ?? remote.value) + seconds), remote.duration)
-            aim = next
-            remote.value = next
+            guard let step = state.move(by: seconds, value: remote.value, duration: remote.duration, isSeekable: remote.isSeekable) else { return }
+            if step.began { remote.onEditingChanged(true) }
+            remote.value = step.value
         }
 
         /// Presses that follow each other make one jump.
         private func rest() {
-            guard aim != nil else { return }
+            guard state.aim != nil else { return }
             resting?.cancel()
             resting = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(400))
@@ -188,19 +204,65 @@ struct DulcetTVScrubber: View {
 
         private func go() {
             resting?.cancel()
-            guard aim != nil else { return }
-            aim = nil
-            remote.onEditingChanged(false)
+            if state.commit() { remote.onEditingChanged(false) }
         }
 
         /// What the hand was doing goes nowhere: a key still held or a stroke still going on begins again with the next one.
         private func forget() {
             held?.cancel(); held = nil
             resting?.cancel(); resting = nil
-            aim = nil
+            state.forget()
             pan.isEnabled = false
             pan.isEnabled = true
         }
     }
 }
 #endif
+
+/// The scrubber's scrub and hold state, kept platform-neutral so focus loss is testable off tvOS.
+struct DulcetTVScrubberHold: Sendable {
+    private(set) var aim: Double?
+    private(set) var direction: Double?
+
+    var isHolding: Bool { direction != nil }
+
+    mutating func beginHold(_ direction: Double, value: Double, duration: Double, isSeekable: Bool) -> (began: Bool, value: Double)? {
+        guard isSeekable else { return nil }
+        self.direction = direction
+        return move(by: 10 * direction, value: value, duration: duration, isSeekable: true)
+    }
+
+    mutating func stepHold(value: Double, duration: Double, isSeekable: Bool) -> Double? {
+        guard let direction, isSeekable else { return nil }
+        return move(by: 5 * direction, value: value, duration: duration, isSeekable: true)?.value
+    }
+
+    mutating func releaseHold() -> Bool {
+        direction = nil
+        return aim != nil
+    }
+
+    mutating func move(by seconds: Double, value: Double, duration: Double, isSeekable: Bool) -> (began: Bool, value: Double)? {
+        guard isSeekable else { return nil }
+        let began = aim == nil
+        let next = min(max(0, (aim ?? value) + seconds), duration)
+        aim = next
+        return (began, next)
+    }
+
+    mutating func focusLost() -> Bool {
+        direction = nil
+        return commit()
+    }
+
+    mutating func commit() -> Bool {
+        guard aim != nil else { return false }
+        aim = nil
+        return true
+    }
+
+    mutating func forget() {
+        direction = nil
+        aim = nil
+    }
+}

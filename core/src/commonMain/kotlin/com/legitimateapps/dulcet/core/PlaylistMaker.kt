@@ -139,10 +139,10 @@ internal class PlaylistMakerSource(private val send: suspend (endpoint: String, 
 }
 
 /** [PlaylistMakerSource] through an account's reader: its offline rule, request bound and identity apply. */
-internal class PlaylistMakerReader(private val reader: LibraryReader, private val store: DiscoverStore, formPost: Boolean) {
+internal class PlaylistMakerReader(private val reader: LibraryReader, private val store: DiscoverStore, private val formPost: () -> Boolean) {
     private val source = PlaylistMakerSource { endpoint, parameters ->
         try {
-            reader.sendRepeatedChecked(endpoint, parameters, formPost).response
+            reader.sendRepeatedChecked(endpoint, parameters, formPost()).response
         } catch (failure: LibraryRequestFailure) {
             // The limit is on playlists made, so only this one request is told of a busy server: the reader goes on reading.
             throw if (failure.reason == "rate-limited") LibraryRequestFailure(DomainError.Server.Busy(null)) else failure

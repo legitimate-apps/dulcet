@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -37,6 +38,26 @@ class PlaylistEditingTest {
     }
 
     @Test
+    fun undoRestoresRunsAfterTheirSurvivingCopiesInOneEdit() = playlistTest { env ->
+        val original = listOf("song-1", "song-2", "song-2", "song-3", "song-2", "song-4")
+        val p = env.server.add("Mix", original)
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        session.setOnline(false)
+        val edits = session.playlists
+        val removed = setOf(0, 3, 4)
+        assertEquals(PlaylistEditRecord.Pending, edits.remove(p.id, removed, original))
+        assertEquals(PlaylistEditRecord.CompactedAway, edits.restore(p.id, removed, original))
+        assertEquals(original, detail.last.items.map { it.rawId })
+        edits.remove(p.id, removed, original)
+        edits.move(p.id, 2, 1, listOf("song-2", "song-2", "song-4"))
+        edits.append(p.id, listOf("song-5"))
+        assertEquals(PlaylistEditRecord.Pending, edits.restore(p.id, removed, original))
+        assertEquals(listOf("song-1", "song-2", "song-4", "song-2", "song-3", "song-2", "song-5"), detail.last.items.map { it.rawId })
+    }
+
+    @Test
     fun aRemovalAimedAtAMovedListIsRefusedAndRemovesNothing() = playlistTest { env ->
         val p = env.server.add("Mix", listOf("song-1", "song-2", "song-3", "song-4"))
         val session = env.session()
@@ -57,6 +78,74 @@ class PlaylistEditingTest {
         assertEquals(listOf("song-2", "song-3", "song-4"), refused.serverEntries)
         assertEquals(listOf("song-2", "song-3", "song-4"), detail.last.items.map { it.rawId }, "the person now sees the server's list")
         assertEquals(0L, session.playlists.pendingCount())
+    }
+
+    @Test
+    fun removingTheFirstOfTwoIdenticalSongsKeepsTheSecond() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1", "song-1", "song-2"))
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        session.setOnline(false)
+        session.playlists.remove(p.id, setOf(0), detail.last.items.map { it.rawId })
+        session.reader.reconnect()
+        advanceUntilIdle()
+        assertEquals(listOf("0"), env.server.writes().single().all("songIndexToRemove"))
+    }
+
+    @Test
+    fun equalSongsKeepTheirContributorsAndTheRemovalNamesTheEntry() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1", "song-1"))
+        env.server.identifiesEntries = true
+        env.server.detail = { body ->
+            var at = 2 - p.entries.size
+            body.replace("\"entry\"", "\"dulcetPeople\":2,\"entry\"")
+                .replace(Regex("\"title\"")) { "\"dulcetAddedBy\":\"${at++}\",\"title\"" }
+        }
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        fun people() = detail.last.items.map { (it as LibraryItem.Track).addedBy?.name }
+        assertEquals(listOf("0", "1"), people())
+        val before = detail.last.playlistEditKeys()
+        session.playlists.move(p.id, 0, 1, before)
+        assertEquals(PlaylistEditRecord.StaleView, session.playlists.remove(p.id, setOf(0), before))
+        assertEquals(listOf("1", "0"), people())
+        session.playlists.remove(p.id, setOf(1), detail.last.playlistEditKeys())
+        assertEquals(listOf("1"), people())
+        advanceUntilIdle()
+        assertEquals("place-0", env.server.writes().single().one("dulcetEntryIdToRemove"))
+        assertEquals(listOf("1"), people())
+        assertEquals(PlaylistEditOutcome.Saved(p.id, PlaylistRowKind.Entries), env.outcomes.last())
+    }
+
+    @Test
+    fun removingTheLastEntryLeavesAnEmptyPlaylist() = playlistTest { env ->
+        env.server.identifiesEntries = true
+        val p = env.server.add("Mix", listOf("song-1"))
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        session.playlists.remove(p.id, setOf(0), detail.last.playlistEditKeys())
+        advanceUntilIdle()
+        assertTrue(p.entries.isEmpty())
+        assertEquals(PlaylistEditOutcome.Saved(p.id, PlaylistRowKind.Entries), env.outcomes.last())
+    }
+
+    @Test
+    fun aPlaylistWithAMissingFileOpensAndKeepsItsHiddenPlaces() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1", "song-2", "song-3"))
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        env.server.detail = { it.substringBeforeLast(",{") + "]}" }
+        detail.handle.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("song-1", "song-2"), detail.last.items.map { it.rawId })
+        assertEquals(PlaylistEditRecord.NotCached, session.playlists.move(p.id, 0, 1, listOf("song-1", "song-2")))
+        assertEquals(PlaylistEditRecord.NotCached, session.playlists.remove(p.id, setOf(1), listOf("song-1", "song-2")))
+        advanceUntilIdle()
+        assertTrue(env.server.writes().isEmpty())
     }
 
     @Test
@@ -209,6 +298,22 @@ class PlaylistEditingTest {
         assertEquals(PlaylistEditRecord.Pending, session.playlists.appendAlbum(p.id, "album-1"))
         advanceUntilIdle()
         assertEquals(listOf("song-1", "song-10", "song-11", "song-12"), p.entries)
+    }
+
+    @Test
+    fun aPlaylistFromAnAlbumIsCreatedWithItsSongsOrNotAtAll() = playlistTest { env ->
+        val session = env.session()
+        val list = env.open(session, LibraryQuery.Playlists)
+        advanceUntilIdle()
+        session.setOnline(false)
+        assertEquals(PlaylistCreateRecord(PlaylistEditRecord.NotCached, null), session.playlists.createFromAlbum("Mix", "album-1"))
+        session.setOnline(true)
+        advanceUntilIdle()
+        assertTrue(env.server.playlists.isEmpty(), "an empty playlist isn't what was asked for")
+        assertEquals(PlaylistEditRecord.Pending, session.playlists.createFromAlbum("Mix", "album-1").record)
+        advanceUntilIdle()
+        assertEquals(listOf("song-10", "song-11", "song-12"), env.server.playlists.single().entries)
+        assertEquals(3, list.last.playlist(env.server.playlists.single().id).songCount)
     }
 
     // ---- Create, details, delete ---------------------------------------------------------------------
@@ -633,6 +738,127 @@ class PlaylistEditingTest {
     }
 
     @Test
+    fun anotherAppendAfterALostReplyDoesNotRepeatOurSongs() = playlistTest { env ->
+        val p = env.server.add("Mix", listOf("song-1"))
+        val session = env.session()
+        env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        env.server.applyThenLose += "updatePlaylist"
+        session.playlists.append(p.id, listOf("song-2", "song-2"))
+        advanceUntilIdle()
+        p.entries.add("song-3")
+        env.server.applyThenLose.clear()
+        session.playlists.flush()
+        assertEquals(1, env.server.count("updatePlaylist"))
+        assertEquals(0L, session.playlists.pendingCount())
+    }
+
+    @Test
+    fun replacingAnAdditionAfterALostReplyKeepsTheNewSong() = playlistTest { env ->
+        env.server.identifiesEntries = true
+        val p = env.server.add("Mix", listOf("song-1"))
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        env.server.applyThenLose += "updatePlaylist"
+        session.playlists.append(p.id, listOf("song-2"))
+        advanceUntilIdle()
+        assertEquals(listOf("song-1", "song-2"), p.entries)
+        session.setOnline(false)
+        session.playlists.remove(p.id, setOf(1), detail.last.playlistEditKeys())
+        session.playlists.append(p.id, listOf("song-3"))
+        env.server.applyThenLose.clear()
+        session.setOnline(true)
+        session.playlists.flush()
+        assertEquals(listOf("song-1", "song-3"), p.entries)
+        assertEquals(PlaylistEditOutcome.Saved(p.id, PlaylistRowKind.Entries), env.outcomes.last())
+    }
+
+    @Test
+    fun undoAfterALostRemovalKeepsTheRestoredSongAndTheNextAddition() = playlistTest { env ->
+        env.server.identifiesEntries = true
+        val original = listOf("song-1", "song-2")
+        val p = env.server.add("Mix", original)
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        env.server.applyThenLose += "updatePlaylist"
+        val keys = detail.last.playlistEditKeys()
+        session.playlists.remove(p.id, setOf(1), keys)
+        advanceUntilIdle()
+        assertEquals(listOf("song-1"), p.entries)
+        session.setOnline(false)
+        session.playlists.restore(p.id, setOf(1), original, keys)
+        session.playlists.append(p.id, listOf("song-3"))
+        env.server.applyThenLose.clear()
+        session.setOnline(true)
+        session.playlists.flush()
+        assertEquals(original + "song-3", p.entries)
+        assertEquals(PlaylistEditOutcome.Saved(p.id, PlaylistRowKind.Entries), env.outcomes.last())
+    }
+
+    @Test
+    fun editsSurviveLostRepliesAndReconnects() = playlistTest { env ->
+        env.server.identifiesEntries = true
+        val random = Random(28)
+        val songs = mutableListOf("song-1", "song-1", "song-2")
+        val p = env.server.add("Mix", songs)
+        val session = env.session()
+        val detail = env.open(session, LibraryQuery.Playlist(p.id))
+        advanceUntilIdle()
+        session.setOnline(false)
+        val editor = session.playlists
+        repeat(300) { step ->
+            val view = detail.last.playlistEditKeys()
+            val at = if (songs.isEmpty()) 0 else random.nextInt(songs.size)
+            val song = "song-${random.nextInt(1, 8)}"
+            when (if (songs.isEmpty()) 0 else random.nextInt(5)) {
+                0 -> {
+                    editor.append(p.id, listOf(song))
+                    songs += song
+                }
+                1 -> {
+                    editor.insert(p.id, listOf(song), at, view)
+                    songs.add(at, song)
+                }
+                2 -> if (songs.size > 1) {
+                    val to = (at + random.nextInt(1, songs.size)) % songs.size
+                    editor.move(p.id, at, to, view)
+                    songs.add(to, songs.removeAt(at))
+                }
+                else -> {
+                    editor.remove(p.id, setOf(at), view)
+                    songs.removeAt(at)
+                }
+            }
+            assertEquals(songs, detail.last.items.map { it.rawId }, "edit $step")
+            val keys = detail.last.playlistEditKeys()
+            val loss = if (step == 299) 0 else random.nextInt(5)
+            if (loss == 4) return@repeat
+            for (endpoint in listOf("createPlaylist", "updatePlaylist")) {
+                if (loss == 1) env.server.failWithError[endpoint] = DomainError.Transport.Timeout
+                if (loss == 2) env.server.applyThenLose += endpoint
+            }
+            session.setOnline(true)
+            editor.flush()
+            advanceUntilIdle()
+            session.setOnline(false)
+            env.server.failWithError.clear()
+            env.server.applyThenLose.clear()
+            if (loss != 1) {
+                assertEquals(songs, p.entries, "send $step")
+                val actual = p.entryIds
+                keys.forEachIndexed { i, key ->
+                    if (key.startsWith("entry:")) assertEquals(key, "entry:${actual[i]}", "copy $i at $step")
+                }
+            }
+            if (loss == 0 || loss == 3) assertEquals(0L, editor.pendingCount(), "reconnect $step")
+        }
+        assertEquals(songs, p.entries)
+        assertTrue(env.outcomes.none { it is PlaylistEditOutcome.ChangedElsewhere || it is PlaylistEditOutcome.Diverged })
+    }
+
+    @Test
     fun anAppendAfterAnAppendInDoubtSendsOnlyTheRest() = playlistTest { env ->
         val p = env.server.add("Mix", listOf("song-1"))
         val session = env.session()
@@ -733,6 +959,43 @@ class PlaylistEditingTest {
         session.playlists.create("Shared")
         assertEquals(0L, session.favourites.pendingCount())
         assertEquals(1L, session.playlists.pendingCount())
+    }
+
+    @Test
+    fun aPrivateChangeAfterAnInterruptedCreateFollowUpIsNotMadePublic() = playlistTest { env ->
+        val session = env.session()
+        env.server.failWithError["updatePlaylist"] = DomainError.Transport.Unreachable
+        env.server.failWithError["getPlaylist"] = DomainError.Transport.Unreachable
+        val localId = assertNotNull(session.playlists.create("Mix", listOf("song-1"), comment = "Draft", isPublic = true).localId)
+        advanceUntilIdle()
+        assertEquals(1, env.server.playlists.size)
+        val created = env.server.playlists.single()
+        assertEquals(false, created.isPublic)
+
+        session.setOnline(false)
+        assertEquals(PlaylistEditRecord.Pending, session.playlists.setPublic(localId, false))
+        env.server.failWithError.clear()
+        session.setOnline(true)
+        session.playlists.flush()
+        advanceUntilIdle()
+        assertEquals(false, created.isPublic, "the later private choice must not be overwritten")
+        assertEquals("Draft", created.comment)
+        assertEquals(0L, session.playlists.pendingCount())
+    }
+
+    @Test
+    fun aLongNewPlaylistAppendsRemainingSongsWhenOneInTheFirstPartIsGone() = playlistTest { env ->
+        val session = env.session(formPost = false)
+        val songs = (1..600).map { "song-$it" }
+        env.server.songs -= "song-5"
+        assertNotNull(session.playlists.create("Long", songs).localId)
+        advanceUntilIdle()
+        val created = env.server.playlists.single()
+        assertEquals(songs - "song-5", created.entries)
+        assertEquals(1, env.server.count("createPlaylist"))
+        assertTrue(env.server.count("updatePlaylist") >= 1)
+        assertTrue(env.outcomes.none { it is PlaylistEditOutcome.NotSaved })
+        assertEquals(0L, session.playlists.pendingCount())
     }
 }
 

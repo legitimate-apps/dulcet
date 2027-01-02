@@ -36,11 +36,13 @@ internal abstract class ReaderHandle(
     protected val reader: LibraryReader,
     final override val query: LibraryQuery,
     private val listener: (LibraryPublication) -> Unit,
+    internal val forCar: Boolean = false,
 ) : LibraryWindowHandle {
     protected val cache: BoundSeenCache get() = reader.cache
     private var sequence = 0
-    protected var closed = false
-        private set
+    private var retired = false
+    private var covered = false
+    protected val closed: Boolean get() = retired || covered
     private val jobs = mutableListOf<Job>()
 
     /**
@@ -62,7 +64,16 @@ internal abstract class ReaderHandle(
     protected var failure: DomainError? = null
 
     /** Set when the reader itself threw while serving this screen; cleared by the next success. */
-    protected var internalFailure = false
+    private var internalFailure = false
+    // The first cache access can fail while the phone is locked. Give it one more try without polling a broken store.
+    private var retryFirstListRead = this is ListWindow
+
+    protected fun readSucceeded(listKey: String? = null) {
+        retryFirstListRead = false
+        internalFailure = false
+        deferredForCar = false
+        retry.answered(listKey)
+    }
 
     /**
      * A read refused offline waits for reconnect. A route change can also leave a read owed
@@ -83,9 +94,11 @@ internal abstract class ReaderHandle(
      * person scrolls, or pages), it says `revalidating` from then on, and the flag is cleared.
      */
     private var quietUntilReconnectEnds = false
+    internal var deferredForCar = false
 
     /** The last publication's items, which [setViewport] indexes into. */
     protected var published: List<LibraryItem> = emptyList()
+    protected var publishedOrder: LibraryItemsOrder = LibraryItemsOrder.Server
 
     /** Whether opening now would issue a live read; false when the screen is fresh (§16.11 rule 3). */
     protected abstract fun needsRevalidation(): Boolean
@@ -95,22 +108,45 @@ internal abstract class ReaderHandle(
      * is issued and before any loading state is published (CONF-76).
      */
     fun start() {
-        revalidationPending = reader.online && needsRevalidation()
+        failure = retry.busy
+        revalidationPending = reader.online && failure == null && try {
+            needsRevalidation()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            true
+        }
         emitSnapshot()
         if (revalidationPending) {
             launchRead {
                 try {
-                    performRevalidate(RevalidateCause.Open)
+                    revalidateAutomatically(RevalidateCause.Open)
                 } finally {
                     revalidationPending = false
                 }
             }
+        } else if (query !is LibraryQuery.ListenNow || published.isNotEmpty()) {
+            reader.checkServerOnCachedOpen()
         }
     }
 
     /** Revalidates under this window's lock; the reader's reconnect and epoch refresh call this. */
     suspend fun revalidate(cause: RevalidateCause) {
-        guarded { lock.withLock { performRevalidate(cause) } }
+        whileVisible { lock.withLock { if (!closed) revalidateAutomatically(cause) } }
+    }
+
+    /** Even a forced reread after a write is automatic. Only refresh() goes straight through. */
+    protected suspend fun revalidateAutomatically(cause: RevalidateCause) {
+        val busy = retry.busy
+        if (busy == null) {
+            performRevalidate(cause)
+            return
+        }
+        if (cause == RevalidateCause.Refresh) readOwed = true
+        if (!revalidationPending && retry.due != null && (failure ?: owedFailure()) === busy) return
+        if (owedFailure() !== busy) failure = busy
+        revalidationPending = false
+        emitSnapshot()
     }
 
     /**
@@ -162,20 +198,29 @@ internal abstract class ReaderHandle(
     /** The last read failed in a way that passes, so however fresh the content is, it is read again. */
     protected val hasUnansweredRead: Boolean get() = failure?.automaticRetryFloorMillis() != null
 
-    /** An owed read follows the usual backoff even though it recorded no failure. */
+    /** The floor under the wait before this screen is read again by itself; null when nothing failed, or only a person can help. */
     private val retryFloorMillis: Long?
-        get() = (failure ?: owedFailure())?.automaticRetryFloorMillis() ?: if (readOwed) 0L else null
+        get() {
+            val error = failure ?: owedFailure()
+            if (error != null) return error.automaticRetryFloorMillis()
+            return if (readOwed || (internalFailure && retryFirstListRead)) 0L else null
+        }
 
     /** During [readFailedAgain] the screen goes on saying what failed until there is an answer, so its line doesn't come and go. */
     private var readsFailedAgain = false
+    internal val retry = reader.ReadRetry(query.serverList)
 
     /** Reads this screen again if its last read failed in a way that passes; the reader's timer calls this. */
-    suspend fun readFailedAgain() = guarded {
+    suspend fun readFailedAgain() = whileVisible {
         lock.withLock {
-            if (!closed && retryFloorMillis != null) {
+            if (!closed && (reader.foreground || forCar) && retry.takeDue() && retryFloorMillis != null) {
                 readsFailedAgain = true
                 try {
-                    performRevalidate(RevalidateCause.Open)
+                    if (internalFailure && retryFirstListRead) {
+                        retryFirstListRead = false
+                        readOwed = true
+                    }
+                    revalidateAutomatically(RevalidateCause.Open)
                 } finally {
                     readsFailedAgain = false
                 }
@@ -189,6 +234,8 @@ internal abstract class ReaderHandle(
 
     /** Builds the publication from the cache as it stands now. */
     protected abstract fun snapshot(): LibraryPublication
+
+    open fun keepLists(keys: MutableSet<String>) = Unit
 
     abstract fun mentionsAny(rawIds: Set<String>): Boolean
 
@@ -225,9 +272,18 @@ internal abstract class ReaderHandle(
 
     /**
      * Whether a reconnect's revalidation of this screen issues a read. Defaults to
-     * [needsRevalidation]; a screen that re-reads on every reconnect whatever its age says so.
+     * [needsRevalidation].
      */
     protected open fun readsOnReconnect(): Boolean = needsRevalidation()
+
+    /** A screen whose stored state can't be read counts as read: the revalidation will run, and will say what failed. */
+    private fun willReadOnReconnect(): Boolean = try {
+        readOwed || readsOnReconnect()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        true
+    }
 
     /**
      * The reader has just come back online and is about to revalidate every screen in turn
@@ -239,9 +295,9 @@ internal abstract class ReaderHandle(
      * before it publishes anything, and it clears the flag whether or not it reads.
      */
     fun prepareForReconnect() {
-        if (closed) return
+        if (closed || retry.busy != null) return
         val coming = try {
-            readOwed || owesMore() || readsOnReconnect()
+            owesMore() || willReadOnReconnect()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
@@ -270,7 +326,7 @@ internal abstract class ReaderHandle(
             )
         }
         emit(publication)
-        if (inFlight == 0 && !revalidationPending) retryFloorMillis?.let(reader::readFailedForNow)
+        if (inFlight == 0 && !revalidationPending) retry.update(retryFloorMillis, failure ?: owedFailure())
     }
 
     /**
@@ -288,11 +344,23 @@ internal abstract class ReaderHandle(
         lastBuilt = publication
         sequence += 1
         published = publication.items
+        publishedOrder = publication.order
         try {
             listener(publication.copy(sequence = sequence))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
+        }
+    }
+
+    // Covering a page can cancel its part of a reconnect without cancelling the other pages.
+    private suspend fun whileVisible(block: suspend () -> Unit) {
+        if (closed) return
+        if (!forCar) return guarded(block)
+        coroutineScope {
+            val job = launch { guarded(block) }
+            jobs += job
+            job.invokeOnCompletion { jobs -= job }
         }
     }
 
@@ -348,14 +416,32 @@ internal abstract class ReaderHandle(
      */
     override fun refresh() {
         reader.checkConfined()
-        if (reader.online) launchRead { performRevalidate(RevalidateCause.Refresh) }
+        // Asked for while the reader is still coming back: its reconnect owes the read, however new the list is.
+        if (reader.online) launchRead { performRevalidate(RevalidateCause.Refresh) } else readOwed = true
     }
+
+    override fun setCovered(value: Boolean) {
+        reader.checkConfined()
+        if (!forCar || retired || covered == value) return
+        covered = value
+        if (covered) leaveScreen() else {
+            uncovered()
+            reader.show(this)
+        }
+    }
+
+    /** About to be shown again. What was chosen meanwhile never reached this screen. */
+    protected open fun uncovered() = Unit
 
     override fun close() {
         reader.checkConfined()
-        if (closed) return
-        closed = true
-        jobs.toList().forEach { it.cancel() }
+        if (retired) return
+        retired = true
+        if (!covered) leaveScreen()
+    }
+
+    private fun leaveScreen() {
+        endReads()
         reader.lookAhead.windowClosed(this)
         reader.wholeAlbums.pageClosed(this)
         reader.closed(this)
@@ -378,7 +464,7 @@ internal abstract class ReaderHandle(
             // A screen does not say `live` while a read it owes is still to be made (§16.14,
             // round-6 decision 3), whatever route left it owed (round-9 review, S9-1).
             liveUnderCurrentEpoch && owesMore() -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Owed)
-            liveUnderCurrentEpoch -> LibraryFreshness.Live
+            liveUnderCurrentEpoch && !deferredForCar -> LibraryFreshness.Live
             else -> LibraryFreshness.Cached(asOfWall, LibraryCachedReason.Stale)
         }
     }
@@ -412,6 +498,7 @@ internal abstract class ReaderHandle(
             saysReading(error) || reader.completingReconnect -> LibraryFreshness.Loading
             internalFailure -> LibraryFreshness.Unavailable(LibraryUnavailableReason.InternalFailure)
             error != null -> LibraryFreshness.Unavailable(LibraryUnavailableReason.Failed(error))
+            this is ListWindow && !readOwed -> LibraryFreshness.Unavailable(LibraryUnavailableReason.InternalFailure)
             else -> LibraryFreshness.Loading
         }
     }
@@ -507,7 +594,11 @@ internal data class ListRequestSpec(
             is LibraryQuery.SimilarArtists -> whole("getArtistInfo2", mapOf("id" to query.rawId)) {
                 // A mention, not the artist's own record: it leaves what is known of them alone.
                 val artists = parseReaderSimilarArtists(it).filter { a -> a.rawId != query.rawId }.map { a -> a.copy(nameOnly = true) }
-                ParsedList(artists.map { a -> CacheListMember(CacheItemKind.Artist, a.rawId) }, CacheEntities(artists = artists))
+                val members = object : AbstractList<CacheListMember>() {
+                    override val size get() = artists.size
+                    override fun get(index: Int) = CacheListMember(CacheItemKind.Artist, artists[index].rawId)
+                }
+                ParsedList(members, CacheEntities(artists = artists))
             }
             LibraryQuery.Genres -> whole("getGenres", emptyMap()) {
                 ParsedList(parseReaderGenres(it).map { g -> CacheListMember(CacheItemKind.Genre, g) }, CacheEntities())
@@ -614,7 +705,7 @@ private const val QUEUE_READS = 5
 internal data class ParsedList(val members: List<CacheListMember>, val entities: CacheEntities)
 
 /** A page read, bracketed by its two readings. */
-private data class PageRead(
+internal data class PageRead(
     val offset: Int,
     val requested: Int,
     val parsed: ParsedList,
@@ -624,6 +715,35 @@ private data class PageRead(
     val afterError: DomainError?,
     val issueSeq: Long,
 )
+
+/** A short answer can be a server limit. Fill a connected range by advancing only past rows received. */
+internal suspend fun LibraryReader.listPage(spec: ListRequestSpec, offset: Int, size: Int, fill: Boolean): PageRead {
+    val members = mutableListOf<CacheListMember>()
+    val entities = mutableListOf<CacheEntities>()
+    var total: Int? = null
+    var before: ScanStatusReading? = null
+    while (true) {
+        val at = offset + members.size
+        val remaining = size - members.size
+        val parameters = spec.parameters + (spec.sizeParameter!! to remaining.toString()) + (spec.offsetParameter to at.toString())
+        val sent = sendChecked(spec.endpoint, parameters)
+        if (members.isEmpty()) before = sent.before
+        val page = spec.parse(sent.response.body)
+        total = sent.response.totalCount ?: total
+        if (page.members.size > remaining || (page.members.isEmpty() && total != null && at < total)) {
+            throw LibraryRequestFailure(DomainError.Protocol.MalformedEnvelope)
+        }
+        members += page.members
+        entities += page.entities
+        if (!fill || page.members.isEmpty() || members.size == size || (total != null && offset + members.size >= total)) {
+            val parsed = if (entities.size == 1) page else ParsedList(members, entities.merge())
+            return PageRead(offset, size, parsed, total, before, null, null, sent.issueSeq)
+        }
+    }
+}
+
+internal data class SongPage(val list: String, val offset: Int, val size: Int, val fill: Boolean,
+                             val epoch: String, val path: Long)
 
 /** Every song, as far as it has been read under one stamp: what the pages so far held (§16.9). */
 internal class SongsPartRead(val epochKey: String?, val startedAt: Long, val step: Int, val total: Int?) {
@@ -652,14 +772,20 @@ internal class ListWindow(
     reader: LibraryReader,
     query: LibraryQuery,
     private val listed: ListRequestSpec,
+    forCar: Boolean = false,
     listener: (LibraryPublication) -> Unit,
-) : ReaderHandle(reader, query, listener) {
+) : ReaderHandle(reader, query, listener, forCar) {
     private val pageSize = reader.config.pageSize
 
     /** The list shown, including the order chosen where the server makes it. */
     private var spec: ListRequestSpec = chosenSpec()
 
     override val lock: Mutex get() = reader.listLock(spec.listKey)
+
+    override fun keepLists(keys: MutableSet<String>) {
+        keys += spec.listKey
+        if (showsFavourites) keys += favourites.listKey
+    }
 
     /**
      * The viewport, in server positions. A new handle opens at the TOP of its list, whatever depth
@@ -710,11 +836,11 @@ internal class ListWindow(
     private var activeJumpJob: Job? = null
     /** A letter asked of the server and not reached yet, and the row that was at the top when it was. */
     private var owedLetter: Pair<String, String?>? = null
-    private var cachedLeadingPlacement: Pair<String?, CatalogLetterPlacement>? = null
+    private var cachedLeadingPlacement: Triple<String?, Boolean, CatalogLetterPlacement>? = null
 
     /** The letters single rows of this list were under, by place, for as long as the catalog stands still. */
     private val probedRanks = mutableMapOf<Int, Int>()
-    private var probedRanksOf: Pair<String?, LetterJumpMode>? = null
+    private var probedRanksOf: Triple<String?, LetterJumpMode, Boolean>? = null
 
     // ---- Songs, held whole (§16.9) ------------------------------------------------------------------
 
@@ -791,7 +917,7 @@ internal class ListWindow(
         revalidationPending = reader.online && needsRevalidation()
         if (revalidationPending) launchRead {
             try {
-                performRevalidate(RevalidateCause.Open)
+                revalidateAutomatically(RevalidateCause.Open)
             } finally {
                 revalidationPending = false
             }
@@ -844,6 +970,10 @@ internal class ListWindow(
         }
     }
 
+    override fun uncovered() {
+        if (query is LibraryQuery.Songs || query == LibraryQuery.AllAlbums) followChoice()
+    }
+
     override fun orderChanged() {
         if (closed || (query !is LibraryQuery.Songs && query != LibraryQuery.AllAlbums)) return
         if (followChoice()) {
@@ -852,7 +982,7 @@ internal class ListWindow(
             emitSnapshot()
             if (revalidationPending) launchRead {
                 try {
-                    performRevalidate(RevalidateCause.Open)
+                    revalidateAutomatically(RevalidateCause.Open)
                 } finally {
                     revalidationPending = false
                 }
@@ -861,7 +991,7 @@ internal class ListWindow(
         }
         val epoch = reader.sessionEpoch ?: return
         if (!reader.online) return
-        if (needsMoreForSongs(epoch) || needsSorts()) launchRead { performRevalidate(RevalidateCause.Open) }
+        if (needsMoreForSongs(epoch) || needsSorts()) launchRead { revalidateAutomatically(RevalidateCause.Open) }
     }
 
     /** What the chosen sort or filter needs read that is not here yet. */
@@ -876,9 +1006,24 @@ internal class ListWindow(
 
     private val favourites: ListRequestSpec by lazy { ListRequestSpec.of(LibraryQuery.Starred) }
 
-    private fun needsFavouriteSongs(epoch: CatalogEpoch): Boolean {
+    val showsFavourites: Boolean
+        get() = query == LibraryQuery.Starred || songsChoice?.second?.lowercase() in FAVOURITE_FILTERS
+
+    private fun favouriteItems(): List<LibraryItem> {
+        val rows = cache.favouriteRows(favourites.listKey, reader.overlay.addedFavourites())
+        return itemsOf(rows, dedupe = true).first.filter {
+            when (it) {
+                is LibraryItem.Track -> it.starred == true
+                is LibraryItem.Album -> it.starred == true
+                is LibraryItem.Artist -> it.starred == true
+                else -> false
+            }
+        }
+    }
+
+    private fun needsFavouriteSongs(epoch: CatalogEpoch, tooMany: Boolean = false): Boolean {
         if (songsChoice?.second?.lowercase() !in FAVOURITE_FILTERS) return false
-        if (wantsAllSongs(epoch) || holdsAllSongs(cache.listState(spec.listKey))) return false
+        if (!tooMany && (wantsAllSongs(epoch) || holdsAllSongs(cache.listState(spec.listKey)))) return false
         val state = cache.listState(favourites.listKey) ?: return true
         val readAt = reader.liveListReads[favourites.listKey] ?: return true
         return state.windowEpoch != epoch.key || cache.now() - readAt >= reader.config.revalidateWithinMillis
@@ -891,10 +1036,7 @@ internal class ListWindow(
         val rows = when (filter) {
             "downloaded" -> reader.downloads.downloadedTrackRawIds(cache.serverId).sorted().mapNotNull(cache::track)
                 .mapIndexed { index, track -> CachedListRow(index, CacheItemKind.Track, track = track) }
-            in FAVOURITE_FILTERS -> {
-                cache.listState(favourites.listKey) ?: return null
-                cache.listRows(favourites.listKey).filter { it.kind == CacheItemKind.Track }
-            }
+            in FAVOURITE_FILTERS -> return favouriteItems().filterIsInstance<LibraryItem.Track>()
             else -> return null
         }
         return itemsOf(rows, dedupe = true).first
@@ -924,6 +1066,7 @@ internal class ListWindow(
                 val beyond = async { readPage(limit, 1, bracketed = false) }
                 first.await() to beyond.await()
             }
+            reader.forgetSongPages()
             if (first == null || beyond == null || gen != generation || closed) return true
             if (beyond.parsed.members.isNotEmpty() || (first.totalCount ?: 0) > limit) {
                 reader.songsTooManyUnder += epoch.key
@@ -933,6 +1076,7 @@ internal class ListWindow(
             // empty page, or the total, ends the list (§16.12).
             SongsPartRead(epoch.key, startedAt, step = first.parsed.members.size, total = first.totalCount).also { it.keep(first, epoch) }
         }
+        reader.songsPartRead = read
         val total = read.total
         var ended = read.step == 0 || (total != null && read.rows >= total)
         // A short first page is followed by one alone.
@@ -943,19 +1087,19 @@ internal class ListWindow(
                 (0 until together).map { async { readPage(start + it * read.step, read.step, bracketed = false) } }.awaitAll()
             }
             if (gen != generation || closed) return true
+            reader.forgetSongPages()
             for (page in pages) {
-                if (page == null) {
-                    reader.songsPartRead = read
-                    return true
-                }
+                if (page == null) return true
                 // A row past a short page means the list moved between the two: read it again.
                 if (page.offset != read.rows && page.parsed.members.isNotEmpty()) {
+                    reader.songsPartRead = null
                     return if (attempt < reader.config.maxTearRetries) readAllSongs(reader.sessionEpoch ?: epoch, attempt + 1) else false
                 }
                 read.keep(page, epoch)
                 if (page.parsed.members.isEmpty()) ended = true
             }
             if (read.rows > limit) {
+                reader.songsPartRead = null
                 reader.songsTooManyUnder += epoch.key
                 return false
             }
@@ -964,6 +1108,7 @@ internal class ListWindow(
         }
         val after = readAfter(owe = { readOwed = true }) ?: return true
         if (gen != generation || closed) return true
+        reader.songsPartRead = null
         val members = read.members
         val issueSeq = read.issueSeq
         val checks = read.befores.map { checkPage(epoch.stamp, it, after.reading) }
@@ -1057,7 +1202,7 @@ internal class ListWindow(
     private val liveThisSession: Boolean get() = spec.listKey in reader.liveListReads
 
     override fun needsRevalidation(): Boolean {
-        if (query == LibraryQuery.ShuffleSongs || hasUnansweredRead || needsSorts()) return true
+        if (query == LibraryQuery.ShuffleSongs || hasUnansweredRead || needsSorts() || reader.owesListReread(query)) return true
         val epoch = reader.sessionEpoch ?: return true
         val state = cache.listState(spec.listKey) ?: return true
         return mustRebase(state, epoch) || !readRecently(state, epoch) || needsMoreForSongs(epoch)
@@ -1068,9 +1213,6 @@ internal class ListWindow(
      * whole: a new first page has no place before the old second one.
      */
     private fun ordersByPlays(): Boolean = spec.listSort?.byPlays == true
-
-    /** A whole (unpaged) list is re-read by every revalidation; a paged one keeps the 60-second rule. */
-    override fun readsOnReconnect(): Boolean = !spec.paged || needsRevalidation()
 
     override fun mentionsAny(rawIds: Set<String>): Boolean =
         published.any { it.rawId in rawIds } || playlistsListed.any { it in rawIds }
@@ -1116,21 +1258,25 @@ internal class ListWindow(
         state.windowEpoch != epoch.key ||
             (state.coverage == CacheCoverage.UnverifiedScanning && !epoch.scanning) ||
             state.coverage == CacheCoverage.UnverifiedChanging ||
-            viewport.first < state.firstLoadedOffset ||
-            (viewport.first >= state.endLoadedOffset && state.endLoadedOffset > state.firstLoadedOffset)
+            (spec.paged && (viewport.first < state.firstLoadedOffset ||
+                (viewport.first >= state.endLoadedOffset && state.endLoadedOffset > state.firstLoadedOffset)))
 
     /**
-     * Whether this revalidation will read, decided BEFORE anything says `revalidating`: a whole list
-     * always; a paged one when it is torn, not read recently under the current epoch, or refreshed.
+     * Whether this revalidation will read, decided BEFORE anything says `revalidating`: when the
+     * list is torn, not read recently under the current epoch, or refreshed (for unpaged lists too).
      * The same rule as [readsOnReconnect], and the one [performRevalidate] applies once it has the
      * epoch.
      */
-    private fun readComing(cause: RevalidateCause): Boolean {
-        if (!spec.paged) return true
-        val epoch = reader.sessionEpoch ?: return true
-        val state = cache.listState(spec.listKey) ?: return true
-        return cause == RevalidateCause.Refresh || needsSorts() || hasUnansweredRead || mustRebase(state, epoch) || !readRecently(state, epoch) ||
-            needsMoreForSongs(epoch)
+    private fun readComing(cause: RevalidateCause): Boolean =
+        cause == RevalidateCause.Refresh || needsRevalidation()
+
+    private suspend fun listEpoch(): CatalogEpoch? = when (val reading = reader.ensureEpochReporting()) {
+        is ReaderConnectionOutcome.Read -> reading.epoch
+        is ReaderConnectionOutcome.Failed -> {
+            if (reader.online) failure = reading.error else readOwed = true
+            null
+        }
+        ReaderConnectionOutcome.InternalFailure -> error("Epoch read failed")
     }
 
     override suspend fun performRevalidate(requested: RevalidateCause) {
@@ -1164,12 +1310,7 @@ internal class ListWindow(
             inFlight -= 1
         }
         live {
-            val epoch = reader.ensureEpoch()
-            if (epoch == null) {
-                // Not read because the reader went offline meanwhile: owed, not failed.
-                if (reader.online) failure = DomainError.Transport.Unreachable else readOwed = true
-                return@live
-            }
+            val epoch = listEpoch() ?: return@live
             if (spec.listSort != null || needsSorts()) {
                 learnServerSorts()
                 if (closed || followChoiceAndRead()) return@live
@@ -1183,7 +1324,8 @@ internal class ListWindow(
             // The 60-second rule spares a fresh window a re-read; it never spares a torn one.
             val fresh = !hasUnansweredRead && !torn && state != null &&
                 cause != RevalidateCause.Refresh && readRecently(state, epoch)
-            if (wantsAllSongs(epoch)) {
+            val measuring = wantsAllSongs(epoch)
+            if (measuring) {
                 val held = holdsAllSongs(state)
                 if ((fresh && held) || readAllSongs(epoch)) {
                     if (failure == null && needsSongAlbums(epoch)) readSongAlbums(epoch)
@@ -1193,12 +1335,14 @@ internal class ListWindow(
                 if (held) viewport = 0..0
                 learnServerSorts()
                 if (closed || followChoiceAndRead()) return@live
-                rebase(reader.sessionEpoch ?: epoch, attempt = 0)
-                return@live
             }
-            if (needsFavouriteSongs(epoch)) {
+            if (needsFavouriteSongs(epoch, tooMany = measuring)) {
                 reader.listLock(favourites.listKey).withLock { readWhole(epoch, favourites) }
                 if (failure != null) return@live
+            }
+            if (measuring) {
+                rebase(reader.sessionEpoch ?: epoch, attempt = 0)
+                return@live
             }
             if (fresh) return@live
             if (torn || state == null) {
@@ -1243,13 +1387,15 @@ internal class ListWindow(
      * server with no epoch has no current epoch, so nothing is ever read recently under it — two
      * no-epoch readings are never "unchanged". Songs held whole is the exception: it is twenty
      * requests, not one, so it is read again as often as the stamp is, and by its age alone where
-     * the server has no stamp. Plays and favorites from elsewhere still arrive that way.
+     * the server has no stamp. Plays and favorites from elsewhere still arrive that way. On mobile data
+     * an unchanged stamp is enough, whatever the age.
      */
     private fun readRecently(state: CachedListState, epoch: CatalogEpoch): Boolean {
         val readAt = reader.liveListReads[spec.listKey] ?: return false
         if (readAnew && ordersByPlays()) return false
         val whole = holdsAllSongs(state)
         if (epoch.key == null && !whole) return false
+        if (whole && reader.networkConstrained && epoch.key != null && state.windowEpoch == epoch.key) return true
         val within = if (whole) reader.config.epochIntervalMillis else reader.config.revalidateWithinMillis
         return state.windowEpoch == epoch.key && cache.now() - readAt < within
     }
@@ -1257,35 +1403,36 @@ internal class ListWindow(
     private suspend fun readWhole(epoch: CatalogEpoch, spec: ListRequestSpec = this.spec) {
         val parameters = spec.parameters + listOfNotNull(spec.singlePageSize?.let { "size" to it.toString() })
         val sent = try {
-            reader.sendChecked(spec.endpoint, parameters)
+            reader.sendWholeList(if (spec === this.spec) query else LibraryQuery.Starred, spec.endpoint, parameters)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (thrown: Throwable) {
             readFailed(thrown)
             return
         }
-        val parsed = try {
-            spec.parse(sent.response.body)
+        val now = cache.now()
+        val stamp = CacheWriteStamp(sent.issueSeq, now, epoch.key)
+        val state = CachedListState(spec.listKey, epoch.key, epoch.folderIds, 0, 0, sent.response.totalCount, CacheCoverage.Complete, now, now, sent.issueSeq)
+        try {
+            if (spec.endpoint == "getArtists") {
+                cache.writeArtistList(stamp, state, sent.response.body)
+            } else {
+                val parsed = spec.parse(sent.response.body)
+                cache.writeWholeList(stamp, CacheEntitySource.ListPage, state.copy(endLoadedOffset = parsed.members.size), parsed.members, parsed.entities)
+            }
         } catch (thrown: LibraryRequestFailure) {
             failure = thrown.error
             return
         }
-        val now = cache.now()
-        cache.writeWholeList(
-            CacheWriteStamp(sent.issueSeq, now, epoch.key),
-            CacheEntitySource.ListPage,
-            CachedListState(spec.listKey, epoch.key, epoch.folderIds, 0, parsed.members.size, sent.response.totalCount, CacheCoverage.Complete, now, now, sent.issueSeq),
-            parsed.members,
-            parsed.entities,
-        )
         markLive(spec)
+        if (query == LibraryQuery.Starred) reader.favouritesRead()
         cache.evictIfNeeded()
     }
 
     private suspend fun revalidateViewport(epoch: CatalogEpoch) {
         for (offset in viewportPageOffsets()) {
             val gen = generation
-            val read = readPage(offset) ?: return
+            val read = readPage(offset, fill = true) ?: return
             if (gen != generation || closed) return
             when (checkPage(epoch.stamp, read.before, read.after)) {
                 PageCheck.Unread -> {
@@ -1321,7 +1468,7 @@ internal class ListWindow(
         val gen = generation
         val serial = viewportSerial
         val offsets = viewportPageOffsets()
-        val reads = coroutineScope { offsets.map { offset -> async { readPage(offset) } }.awaitAll() }
+        val reads = coroutineScope { offsets.map { offset -> async { readPage(offset, fill = offsets.size > 1 || viewport.first > offset) } }.awaitAll() }
         if (gen != generation || closed) return false
         val pages = reads.filterNotNull().sortedBy { it.offset }
         if (pages.size != reads.size) return false
@@ -1415,15 +1562,20 @@ internal class ListWindow(
         fail: (DomainError) -> Unit = { failure = it },
         /** False for one page of several bracketed together: its caller makes the *after* reading. */
         bracketed: Boolean = true,
+        fill: Boolean = false,
     ): PageRead? {
-        val sizeParameter = spec.sizeParameter ?: return null
         if (!reader.online) {
             owe()
             return null
         }
-        val parameters = spec.parameters + (sizeParameter to size.toString()) + (spec.offsetParameter to offset.toString())
-        val sent = try {
-            reader.sendChecked(spec.endpoint, parameters)
+        // Let only the batch already requested finish off screen. The window that takes it
+        // still checks the scan stamp after the read before it can extend its list.
+        val request = spec
+        val key = reader.sessionEpoch?.key?.takeIf { query is LibraryQuery.Songs }?.let {
+            SongPage(request.listKey, offset, size, fill, it, reader.networkPathRevision)
+        }
+        val page = try {
+            if (key == null) reader.listPage(request, offset, size, fill) else reader.songPage(key, request)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (thrown: Throwable) {
@@ -1438,16 +1590,10 @@ internal class ListWindow(
             }
             return null
         }
-        val parsed = try {
-            spec.parse(sent.response.body)
-        } catch (thrown: LibraryRequestFailure) {
-            fail(thrown.error)
-            return null
-        }
-        if (!bracketed) return PageRead(offset, size, parsed, sent.response.totalCount, sent.before, null, null, sent.issueSeq)
-        // The *after* reading is issued only once the page's response has arrived (§16.12).
+        if (!bracketed) return page
         val after = readAfter(owe) ?: return null
-        return PageRead(offset, size, parsed, sent.response.totalCount, sent.before, after.reading, after.error, sent.issueSeq)
+        if (key != null) reader.forgetSongPage(key)
+        return page.copy(after = after.reading, afterError = after.error)
     }
 
     private class AfterReading(val reading: ScanStatusReading?, val error: DomainError?)
@@ -1476,13 +1622,9 @@ internal class ListWindow(
     private fun writePage(read: PageRead, coverage: CacheCoverage, epoch: CatalogEpoch, mode: PageMode) {
         val state = cache.listState(spec.listKey)
         val rows = read.parsed.members.size
-        val pageRange = read.offset until read.offset + read.requested
-        val existing = cache.listMembers(spec.listKey)
-        val elsewhere = existing
-            .filter { it.position !in pageRange }
-            .mapTo(mutableSetOf()) { it.member.kind to it.member.rawId }
-        val members = read.parsed.members.filter { elsewhere.add(it.kind to it.rawId) }
-        val previousRows = existing.count { it.position in pageRange }
+        val pageEnd = read.offset + read.requested
+        val elsewhere = cache.membersOutsidePage(spec.listKey, read.parsed.members, read.offset, pageEnd).toMutableSet()
+        val members = read.parsed.members.filter { elsewhere.add(it) }
         val first = minOf(state?.firstLoadedOffset ?: read.offset, read.offset)
         val end = when (mode) {
             PageMode.Append -> read.offset + rows
@@ -1494,7 +1636,7 @@ internal class ListWindow(
             (rows == 0 && mode == PageMode.Append) ||
                 (total != null && end >= total) ||
                 // Re-reading a page of a complete window keeps it complete only if the page kept its size.
-                (mode == PageMode.Replace && state?.coverage == CacheCoverage.Complete && members.size == previousRows)
+                (mode == PageMode.Replace && state?.coverage == CacheCoverage.Complete && members.size == cache.countMembersInPage(spec.listKey, read.offset, pageEnd))
             )
         val mergedCoverage = when {
             coverage != CacheCoverage.Open -> coverage
@@ -1524,10 +1666,9 @@ internal class ListWindow(
         if (mode == PageMode.Prepend) {
             val anchorId = viewportFirstRawId
             if (anchorId != null) {
-                val updated = cache.listMembers(spec.listKey)
-                val newIdx = updated.indexOfFirst { it.member.rawId == anchorId }
+                val newIdx = published.indexOfFirst { it.rawId == anchorId }
                 if (newIdx >= 0) {
-                    pendingAnchor = LibraryAnchor(anchorId, newIdx)
+                    pendingAnchor = LibraryAnchor(anchorId, newIdx + members.size)
                 }
             }
         }
@@ -1621,7 +1762,7 @@ internal class ListWindow(
             }
             PageMode.Replace -> return ExtendResult.NotNeeded
         }
-        val epoch = reader.ensureEpoch() ?: run {
+        val epoch = listEpoch() ?: run {
             if (!reader.online) owedExtends += mode
             return ExtendResult.NotMade
         }
@@ -1629,15 +1770,21 @@ internal class ListWindow(
         // extended once that read has made it live.
         if (!liveThisSession) {
             if (!readFirstIfUnread) return ExtendResult.NotMade
-            performRevalidate(RevalidateCause.Open)
+            revalidateAutomatically(RevalidateCause.Open)
             if (closed || !liveThisSession) return ExtendResult.NotMade
             return extend(mode, confirming, readFirstIfUnread = false)
         }
         val result = live {
             val gen = generation
             // The extend's own failure is its own ([extendFailures]), never the window's.
-            val read = readPage(offset, owe = { owedExtends += mode }, fail = { extendFailures[mode] = it })
+            val before = mode == PageMode.Prepend
+            val size = if (before) state.firstLoadedOffset - offset else pageSize
+            val read = readPage(offset, size, owe = { owedExtends += mode }, fail = { extendFailures[mode] = it }, fill = before)
                 ?: return@live ExtendResult.NotMade
+            if (before && read.parsed.members.size != size) {
+                extendFailures[mode] = DomainError.Protocol.MalformedEnvelope
+                return@live ExtendResult.NotMade
+            }
             if (gen != generation || closed) return@live ExtendResult.NotMade
             val unguardedWindow = state.coverage != CacheCoverage.Open && state.coverage != CacheCoverage.Complete
             when (checkPage(windowStamp(state), read.before, read.after)) {
@@ -1682,7 +1829,7 @@ internal class ListWindow(
      */
     private fun madeBy(write: () -> Unit): ExtendResult {
         write()
-        internalFailure = false
+        readSucceeded()
         return ExtendResult.Made
     }
 
@@ -1737,12 +1884,13 @@ internal class ListWindow(
         val state = cache.listState(spec.listKey)
         val allHere = publishedSongsOrder?.whole == true || (offlineView && (query == LibraryQuery.AllAlbums || query is LibraryQuery.Songs))
         val firstOffset = if (allHere) 0 else state?.firstLoadedOffset ?: 0
-        val placement = knownPlacement(current, firstOffset, state?.windowEpoch, mode)
-        val localIdx = placement?.let { findLocalIndexForLetter(current, target, mode, it) }
+        val stripMarks = publishedOrder == LibraryItemsOrder.LocalView || reader.serverSortsAlbums
+        val placement = knownPlacement(current, firstOffset, state?.windowEpoch, mode, stripMarks)
+        val localIdx = placement?.let { findLocalIndexForLetter(current, target, mode, it, stripMarks) }
         val coversLocally = !spec.paged || !reader.online || state?.coverage == CacheCoverage.Complete || allHere ||
             // Only a server that lists songs by title can be searched for a letter.
             (query is LibraryQuery.Songs && !reader.listsSongsByTitle) ||
-            (placement != null && current.isNotEmpty() && windowCoversLetter(current, target, firstOffset, mode, placement) &&
+            (placement != null && current.isNotEmpty() && windowCoversLetter(current, target, firstOffset, mode, placement, stripMarks) &&
                 (reader.serverUnreachable || hasRowsUnder(localIdx, current, state)))
         if (coversLocally) {
             val effectivePlacement = placement ?: CatalogLetterPlacement.LettersFirst
@@ -1781,7 +1929,7 @@ internal class ListWindow(
             // The read this one waited for may have brought the rows.
             if (isLoaded(start)) return@launchRead
             live {
-                val epoch = reader.ensureEpoch() ?: return@live
+                val epoch = listEpoch() ?: return@live
                 moveWindow(start..end, epoch)
             }
             emitSnapshot()
@@ -1819,15 +1967,16 @@ internal class ListWindow(
         firstOffset: Int,
         windowEpoch: String?,
         mode: LetterJumpMode,
+        stripMarks: Boolean,
     ): CatalogLetterPlacement? {
         if (mode.descending) return CatalogLetterPlacement.LettersFirst
         if (firstOffset == 0 && items.isNotEmpty()) {
-            val detected = detectPlacement(itemSortText(items.first(), mode), stripArticles = mode.stripsArticles)
-            cachedLeadingPlacement = windowEpoch to detected
+            val detected = detectPlacement(itemSortText(items.first(), mode), stripArticles = mode.stripsArticles, stripMarks = stripMarks)
+            cachedLeadingPlacement = Triple(windowEpoch, stripMarks, detected)
             return detected
         }
         val cached = cachedLeadingPlacement
-        if (cached != null && windowEpoch != null && cached.first == windowEpoch) return cached.second
+        if (cached != null && windowEpoch != null && cached.first == windowEpoch && cached.second == stripMarks) return cached.third
         return null
     }
 
@@ -1857,38 +2006,36 @@ internal class ListWindow(
     private suspend fun performServerLetterJump(target: String, mode: LetterJumpMode) {
         if (closed || !reader.online || !spec.paged) return
         val sizeParameter = spec.sizeParameter ?: return
+        val stripMarks = reader.serverSortsAlbums
         live {
-            val epoch = reader.ensureEpoch() ?: run {
-                if (!reader.online) readOwed = true
-                return@live
-            }
-            val placement = resolveServerPlacement(epoch, sizeParameter, mode) ?: return@live
+            val epoch = listEpoch() ?: return@live
+            val placement = resolveServerPlacement(epoch, sizeParameter, mode, stripMarks) ?: return@live
             val targetRank = mode.rank(catalogTargetRank(target, placement))
             val jumpToStart = if (mode.descending) target == "#" else targetRank == 0 ||
                 (placement == CatalogLetterPlacement.LettersFirst && target == "A")
             val found = if (jumpToStart) {
                 0..0
             } else {
-                locateOffsetForLetter(targetRank, epoch, sizeParameter, mode, placement) ?: return@live
+                locateOffsetForLetter(targetRank, epoch, sizeParameter, mode, placement, stripMarks) ?: return@live
             }
             val totalKnown = cache.listState(spec.listKey)?.total?.takeIf { it > 0 }
             val places = if (totalKnown != null) found.first.coerceIn(0, totalKnown - 1)..found.last else found
             if (!moveWindow(withRowsUnder(places, totalKnown), epoch)) return@live
             // If the binary search stopped slightly before the target letter's first item and that
             // item landed on the next page, step forward one page so the target letter is in view.
-            val rowsAfter = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
+            val rowsAfter = windowItems().first
             val stateAfter = cache.listState(spec.listKey)
             // The read failed: the rows are still those of the old place, and none of them is the letter's.
             if (stateAfter == null || places.first !in stateAfter.firstLoadedOffset..stateAfter.endLoadedOffset) return@live
-            val lastRank = rowsAfter.lastOrNull()?.let { itemLetterRank(it, mode, placement) }
+            val lastRank = rowsAfter.lastOrNull()?.let { itemLetterRank(it, mode, placement, stripMarks) }
             if (lastRank != null && lastRank < targetRank &&
                 stateAfter != null && stateAfter.coverage != CacheCoverage.Complete &&
                 (stateAfter.total == null || stateAfter.endLoadedOffset < stateAfter.total)
             ) {
                 moveWindow(withRowsUnder(stateAfter.endLoadedOffset..stateAfter.endLoadedOffset, stateAfter.total), reader.sessionEpoch ?: epoch)
             }
-            val finalRows = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
-            val anchorIdx = findLocalIndexForLetter(finalRows, target, mode, placement)
+            val finalRows = windowItems().first
+            val anchorIdx = findLocalIndexForLetter(finalRows, target, mode, placement, stripMarks)
                 ?: fallbackIndexForLetter(finalRows, target, placement)
             if (anchorIdx != null) {
                 viewportFirstRawId = finalRows[anchorIdx].rawId
@@ -1927,26 +2074,27 @@ internal class ListWindow(
         epoch: CatalogEpoch,
         sizeParameter: String,
         mode: LetterJumpMode,
+        stripMarks: Boolean,
     ): CatalogLetterPlacement? {
         if (mode.descending) return CatalogLetterPlacement.LettersFirst
         val state = cache.listState(spec.listKey)
         if (state != null && state.firstLoadedOffset == 0) {
-            val rows = itemsOf(cache.listRows(spec.listKey), dedupe = true).first
+            val rows = itemsOf(cache.listRows(spec.listKey, 0, pageSize.toLong()), dedupe = true).first
             if (rows.isNotEmpty()) {
-                val detected = detectPlacement(itemSortText(rows.first(), mode), stripArticles = mode.stripsArticles)
-                cachedLeadingPlacement = epoch.key to detected
+                val detected = detectPlacement(itemSortText(rows.first(), mode), stripArticles = mode.stripsArticles, stripMarks = stripMarks)
+                cachedLeadingPlacement = Triple(epoch.key, stripMarks, detected)
                 return detected
             }
         }
         val cached = cachedLeadingPlacement
-        if (cached != null && epoch.key != null && cached.first == epoch.key) return cached.second
+        if (cached != null && epoch.key != null && cached.first == epoch.key && cached.second == stripMarks) return cached.third
         val probe = probeTextAt(0, sizeParameter, mode) ?: return null
         val detected = if (probe.first && probe.second != null) {
-            detectPlacement(probe.second!!, stripArticles = mode.stripsArticles)
+            detectPlacement(probe.second!!, stripArticles = mode.stripsArticles, stripMarks = stripMarks)
         } else {
             CatalogLetterPlacement.LettersFirst
         }
-        cachedLeadingPlacement = epoch.key to detected
+        cachedLeadingPlacement = Triple(epoch.key, stripMarks, detected)
         return detected
     }
 
@@ -1961,15 +2109,16 @@ internal class ListWindow(
         sizeParameter: String,
         mode: LetterJumpMode,
         placement: CatalogLetterPlacement,
+        stripMarks: Boolean,
     ): IntRange? {
         suspend fun probeRank(offset: Int): Int? {
             val probe = probeTextAt(offset, sizeParameter, mode) ?: return null
             val text = probe.second ?: return Int.MAX_VALUE // empty page means past end of list
-            return mode.rank(textLetterRank(text, stripArticles = mode.stripsArticles, placement = placement)).also { probedRanks[offset] = it }
+            return mode.rank(textLetterRank(text, stripArticles = mode.stripsArticles, placement = placement, stripMarks = stripMarks)).also { probedRanks[offset] = it }
         }
 
         val state = cache.listState(spec.listKey)
-        val list = epoch.key to mode
+        val list = Triple(epoch.key, mode, stripMarks)
         if (epoch.key == null || probedRanksOf != list) probedRanks.clear()
         probedRanksOf = list
         var lo = 0
@@ -2007,9 +2156,18 @@ internal class ListWindow(
 
     private fun markLive(spec: ListRequestSpec = this.spec) {
         failure = null
-        internalFailure = false
         if (spec === this.spec) readAnew = false
         reader.liveListReads[spec.listKey] = cache.now()
+        readSucceeded(spec.listKey)
+    }
+
+    fun listAnswered(listKey: String, busy: DomainError.Server.Busy) {
+        if (closed || spec.listKey != listKey || failure !== busy) return
+        failure = null
+        readOwed = false
+        readAnew = false
+        retry.update(null)
+        emitSnapshot()
     }
 
     /** The order the last publication said its songs are in: a letter means a place in those rows. */
@@ -2060,6 +2218,27 @@ internal class ListWindow(
         return copy(listOrder = choice.shown, orders = choice.orders)
     }
 
+    /** Only the published rows need to live together. Read their database records in bounded batches. */
+    private fun windowItems(): Pair<List<LibraryItem>, List<Int>> {
+        val state = cache.listState(spec.listKey) ?: return emptyList<LibraryItem>() to emptyList()
+        val batch = 1024
+        if (state.endLoadedOffset - state.firstLoadedOffset <= batch) return itemsOf(cache.listRows(spec.listKey), dedupe = true)
+        val items = mutableListOf<LibraryItem>()
+        val positions = mutableListOf<Int>()
+        val seen = mutableSetOf<CacheListMember>()
+        for (start in state.firstLoadedOffset until state.endLoadedOffset step batch) {
+            val rows = cache.listRows(spec.listKey, start.toLong(), start.toLong() + batch)
+            val (part, places) = itemsOf(rows, dedupe = false)
+            part.forEachIndexed { at, row ->
+                if (seen.add(CacheListMember(rows[at].kind, row.rawId))) {
+                    items += published.getOrNull(items.size)?.takeIf { it == row } ?: row
+                    positions += places[at]
+                }
+            }
+        }
+        return items to positions
+    }
+
     private fun listSnapshot(): LibraryPublication {
         storedPlaces = null
         if (offlineView && (query == LibraryQuery.AllAlbums || query is LibraryQuery.Songs)) {
@@ -2089,7 +2268,9 @@ internal class ListWindow(
             return catalogPreview() ?: localViewOrEmpty()
         }
         touchShown(spec.listKey)
-        val (read, readPositions) = itemsOf(cache.listRows(spec.listKey), dedupe = true)
+        val (read, readPositions) = if (query == LibraryQuery.Starred) {
+            favouriteItems().let { it to it.indices.toList() }
+        } else windowItems()
         val songsOrder = songsOrder(state)?.let {
             if (!it.whole || it.byServer) it else {
                 val options = localOrders("songs", read).toMutableList()
@@ -2110,18 +2291,22 @@ internal class ListWindow(
             else -> read
         }
         if (songsOrder?.whole == true) return allSongsPublication(state, items, songsOrder, sorted = items !== read)
-        val positionsById = read.zip(readPositions).associate { it.first.rawId to it.second }
-        val positions = if (items === read) readPositions else items.mapIndexed { index, item -> positionsById[item.rawId] ?: index }
+        val positions = if (items === read) readPositions else {
+            val positionsById = read.indices.associate { read[it].rawId to readPositions[it] }
+            items.mapIndexed { index, item -> positionsById[item.rawId] ?: index }
+        }
         publishedPositions = positions
         val current = reader.sessionEpoch
         val liveUnderCurrent = liveThisSession && current != null && state.windowEpoch == current.key
         // The server went away under a letter jump: the rows on this device answer it.
+        val order = if (items !== read) LibraryItemsOrder.LocalView else LibraryItemsOrder.Server
         val letter = owedLetter?.first?.takeIf { items.isNotEmpty() && (!reader.online || reader.serverUnreachable) }
         val mode = letter?.let { letterJumpMode() }
         if (letter != null && mode != null) {
             owedLetter = null
-            val placement = knownPlacement(items, state.firstLoadedOffset, state.windowEpoch, mode) ?: CatalogLetterPlacement.LettersFirst
-            val place = findLocalIndexForLetter(items, letter, mode, placement) ?: fallbackIndexForLetter(items, letter, placement)
+            val stripMarks = order == LibraryItemsOrder.LocalView || reader.serverSortsAlbums
+            val placement = knownPlacement(items, state.firstLoadedOffset, state.windowEpoch, mode, stripMarks) ?: CatalogLetterPlacement.LettersFirst
+            val place = findLocalIndexForLetter(items, letter, mode, placement, stripMarks) ?: fallbackIndexForLetter(items, letter, placement)
             if (place != null) pendingAnchor = LibraryAnchor(items[place].rawId, place, chosen = true)
         }
         if (restored && pendingAnchor == null && published.isNotEmpty()) {
@@ -2134,11 +2319,11 @@ internal class ListWindow(
             sequence = 0,
             freshness = cachedFreshness(state.fetchedAtWall, liveUnderCurrent),
             coverage = state.coverage.toPublic(),
-            total = state.total,
+            total = if (query == LibraryQuery.Starred) items.size else state.total,
             header = null,
             items = items,
             itemsState = LibraryItemsState.Present,
-            order = if (items !== read) LibraryItemsOrder.LocalView else LibraryItemsOrder.Server,
+            order = order,
             anchor = anchor,
             leadingOffset = positions.minOrNull() ?: state.firstLoadedOffset,
             songsOrder = songsOrder,
@@ -2160,7 +2345,11 @@ internal class ListWindow(
             query = query,
             sequence = 0,
             freshness = cachedFreshness(state?.fetchedAtWall, liveThisSession && current != null && state?.windowEpoch == current.key),
-            coverage = state?.takeIf(::holdsAllSongs)?.coverage?.toPublic() ?: LibraryCoverage.Complete,
+            coverage = when {
+                holdsAllSongs(state) -> state!!.coverage.toPublic()
+                showsFavourites && cache.listState(favourites.listKey) == null -> LibraryCoverage.Open
+                else -> LibraryCoverage.Complete
+            },
             total = state?.takeIf(::holdsAllSongs)?.total ?: items.size,
             header = null,
             items = items,
@@ -2201,7 +2390,7 @@ internal class ListWindow(
      */
     private fun localViewOrEmpty(forceSeen: Boolean = false): LibraryPublication {
         val rawLocal: List<LibraryItem> = if (
-            forceSeen ||
+            forceSeen || query == LibraryQuery.Starred ||
             !reader.online ||
             reader.serverUnreachable ||
             failure is DomainError.Transport ||
@@ -2238,6 +2427,10 @@ internal class ListWindow(
                     val songs = itemsOf(rows, true).first
                     if (current is LibraryQuery.SongsFound) songs.filter { it.hasEveryWordOf(current.text) } else songs
                 }
+                is LibraryQuery.SongsByGenre -> itemsOf(
+                    cache.tracksByGenre(current.genre).mapIndexed { index, t -> CachedListRow(index, CacheItemKind.Track, track = t) }, true,
+                ).first
+                LibraryQuery.Starred -> favouriteItems()
                 is LibraryQuery.PlaylistList -> playlistsShown(itemsOf(cache.localPlaylists().mapIndexed { index, playlist ->
                     CachedListRow(index, CacheItemKind.Playlist, playlist = playlist)
                 }, true).first)
@@ -2268,7 +2461,11 @@ internal class ListWindow(
             total = null,
             header = null,
             items = local,
-            itemsState = if (local.isEmpty() && freshness == LibraryFreshness.Loading) LibraryItemsState.Loading else LibraryItemsState.Present,
+            itemsState = when {
+                local.isNotEmpty() -> LibraryItemsState.Present
+                freshness == LibraryFreshness.Loading -> LibraryItemsState.Loading
+                else -> LibraryItemsState.Unavailable
+            },
             order = if (local.isNotEmpty()) LibraryItemsOrder.LocalView else LibraryItemsOrder.Server,
             anchor = anchor,
             songsOrder = songsOrder(state = null)?.let { it.copy(shown = localOrder?.shown ?: it.shown) }
@@ -2463,15 +2660,20 @@ internal fun normalizeCatalogIndexLetter(raw: String): String? {
     return if (first in 'A'..'Z') first.toString() else null
 }
 
-internal fun catalogIndexLetter(text: String, stripArticles: Boolean): String {
-    val effective = if (stripArticles) stripCatalogArticle(text) else text.trim()
+private fun effectiveCatalogText(text: String, stripArticles: Boolean, stripMarks: Boolean): String {
+    val base = if (stripArticles) stripCatalogArticle(text) else text.trim()
+    return if (stripMarks) stripLeadingCatalogMarks(base) else base
+}
+
+internal fun catalogIndexLetter(text: String, stripArticles: Boolean, stripMarks: Boolean = false): String {
+    val effective = effectiveCatalogText(text, stripArticles, stripMarks)
     if (!startsWithCatalogLetter(effective)) return "#"
     val first = normalizeSearchText(effective).firstOrNull() ?: return "#"
     return if (first in 'a'..'z') first.uppercase() else "#"
 }
 
-private fun detectPlacement(firstItemText: String, stripArticles: Boolean): CatalogLetterPlacement {
-    val effective = if (stripArticles) stripCatalogArticle(firstItemText) else firstItemText.trim()
+private fun detectPlacement(firstItemText: String, stripArticles: Boolean, stripMarks: Boolean): CatalogLetterPlacement {
+    val effective = effectiveCatalogText(firstItemText, stripArticles, stripMarks)
     return if (startsWithCatalogLetter(effective)) CatalogLetterPlacement.LettersFirst else CatalogLetterPlacement.NonLettersFirst
 }
 
@@ -2481,8 +2683,8 @@ private fun catalogTargetRank(letter: String, placement: CatalogLetterPlacement)
     else -> if (placement == CatalogLetterPlacement.LettersFirst) RANK_TRAILING_NON_LETTER else 0
 }
 
-private fun textLetterRank(text: String, stripArticles: Boolean, placement: CatalogLetterPlacement): Int {
-    val effective = if (stripArticles) stripCatalogArticle(text) else text.trim()
+private fun textLetterRank(text: String, stripArticles: Boolean, placement: CatalogLetterPlacement, stripMarks: Boolean): Int {
+    val effective = effectiveCatalogText(text, stripArticles, stripMarks)
     if (startsWithCatalogLetter(effective)) {
         val first = normalizeSearchText(effective).firstOrNull()
         return if (first != null && first in 'a'..'z') (first - 'a') + 1 else RANK_OTHER_LETTER
@@ -2499,8 +2701,8 @@ private fun itemSortText(item: LibraryItem, mode: LetterJumpMode): String = when
     LetterJumpMode.TrackTitle -> (item as? LibraryItem.Track)?.title.orEmpty()
 }
 
-private fun itemLetterRank(item: LibraryItem, mode: LetterJumpMode, placement: CatalogLetterPlacement): Int =
-    mode.rank(textLetterRank(itemSortText(item, mode), stripArticles = mode.stripsArticles, placement = placement))
+private fun itemLetterRank(item: LibraryItem, mode: LetterJumpMode, placement: CatalogLetterPlacement, stripMarks: Boolean): Int =
+    mode.rank(textLetterRank(itemSortText(item, mode), stripArticles = mode.stripsArticles, placement = placement, stripMarks = stripMarks))
 
 private fun LetterJumpMode.rank(rank: Int): Int = if (descending) -rank else rank
 
@@ -2509,19 +2711,20 @@ private fun findLocalIndexForLetter(
     target: String,
     mode: LetterJumpMode,
     placement: CatalogLetterPlacement,
+    stripMarks: Boolean,
 ): Int? {
     if (items.isEmpty()) return null
     val targetRank = mode.rank(catalogTargetRank(target, placement))
     if (target == "#") {
         // Match the first non-letter item wherever the server places it (after Z or at the top).
         val firstNonLetter = items.indexOfFirst {
-            val effective = if (mode.stripsArticles) stripCatalogArticle(itemSortText(it, mode)) else itemSortText(it, mode).trim()
+            val effective = effectiveCatalogText(itemSortText(it, mode), mode.stripsArticles, stripMarks)
             !startsWithCatalogLetter(effective)
         }
         if (firstNonLetter >= 0) return firstNonLetter
         return null
     }
-    return items.indexOfFirst { itemLetterRank(it, mode, placement) >= targetRank }.takeIf { it >= 0 }
+    return items.indexOfFirst { itemLetterRank(it, mode, placement, stripMarks) >= targetRank }.takeIf { it >= 0 }
 }
 
 private fun fallbackIndexForLetter(items: List<LibraryItem>, target: String, placement: CatalogLetterPlacement): Int? {
@@ -2542,11 +2745,12 @@ private fun windowCoversLetter(
     firstLoadedOffset: Int,
     mode: LetterJumpMode,
     placement: CatalogLetterPlacement,
+    stripMarks: Boolean,
 ): Boolean {
     if (items.isEmpty()) return false
     val targetRank = mode.rank(catalogTargetRank(target, placement))
-    val firstRank = itemLetterRank(items.first(), mode, placement)
-    val lastRank = itemLetterRank(items.last(), mode, placement)
+    val firstRank = itemLetterRank(items.first(), mode, placement, stripMarks)
+    val lastRank = itemLetterRank(items.last(), mode, placement, stripMarks)
     val coversStart = firstLoadedOffset == 0 || targetRank > firstRank
     return coversStart && targetRank <= lastRank
 }
@@ -2576,9 +2780,11 @@ internal class AlbumDetailWindow(
     reader: LibraryReader,
     asked: LibraryQuery.Album,
     listener: (LibraryPublication) -> Unit,
-) : ReaderHandle(reader, asked, listener) {
+    forCar: Boolean = false,
+) : ReaderHandle(reader, asked, listener, forCar) {
     /** The album asked for, or the one that has taken its place on the server since. */
     private var album = asked
+    val openAlbumId: String get() = album.rawId
     private var gone = false
 
     /** Fresh only when its MEMBERSHIP was read under the current epoch (review finding S1). */
@@ -2623,18 +2829,18 @@ internal class AlbumDetailWindow(
         when (result) {
             DetailReadResult.Read -> {
                 failure = null
-                internalFailure = false
+                readSucceeded()
                 gone = false
             }
             is DetailReadResult.Replaced -> {
                 failure = null
-                internalFailure = false
+                readSucceeded()
                 gone = false
                 album = album.copy(rawId = result.rawId)
             }
             DetailReadResult.Gone -> {
                 failure = null
-                internalFailure = false
+                readSucceeded()
                 gone = true
             }
             is DetailReadResult.Failed -> failure = result.error
@@ -2793,7 +2999,8 @@ internal class CollectionDetailWindow(
     reader: LibraryReader,
     query: LibraryQuery,
     listener: (LibraryPublication) -> Unit,
-) : ReaderHandle(reader, query, listener) {
+    forCar: Boolean = false,
+) : ReaderHandle(reader, query, listener, forCar) {
     private val queriedId = when (query) {
         is LibraryQuery.Artist -> query.rawId
         is LibraryQuery.Playlist -> query.rawId
@@ -2813,6 +3020,7 @@ internal class CollectionDetailWindow(
             else -> playlistDetailListKey(rawId)
         }
     override val lock: Mutex get() = reader.listLock(listKey)
+    override fun keepLists(keys: MutableSet<String>) { keys += listKey }
     private var gone = false
     private val liveThisSession: Boolean get() = listKey in reader.liveListReads
 
@@ -2823,15 +3031,13 @@ internal class CollectionDetailWindow(
         if (isLocalPlaylist) return false
         // The server brings it up to date for whoever opens it.
         if (isSmart) return true
+        if (hasUnansweredRead) return true
         val readAt = reader.liveListReads[listKey] ?: return true
         val state = cache.listState(listKey) ?: return true
         // No epoch is never "unchanged": without a current stamp the 60-second rule spares nothing.
         val current = reader.sessionEpoch?.key ?: return true
         return state.windowEpoch != current || cache.now() - readAt >= reader.config.revalidateWithinMillis
     }
-
-    /** An artist or playlist is re-read by every revalidation, whatever its age. */
-    override fun readsOnReconnect(): Boolean = true
 
     override fun mentionsAny(rawIds: Set<String>): Boolean =
         rawId in rawIds || queriedId in rawIds || published.any { it.rawId in rawIds }
@@ -2843,6 +3049,13 @@ internal class CollectionDetailWindow(
             return
         }
         val cause = takeOwed(requested)
+        if (cause != RevalidateCause.Refresh && !needsRevalidation()) {
+            if (revalidationPending) {
+                revalidationPending = false
+                emitSnapshot()
+            }
+            return
+        }
         if (cache.listState(listKey) != null && cause != RevalidateCause.Open) {
             inFlight += 1
             emitSnapshot()
@@ -2868,7 +3081,7 @@ internal class CollectionDetailWindow(
                     reader.readPlaylistDetail(rawId, epoch) { seq = it }
                 }
                 failure = null
-                internalFailure = false
+                readSucceeded()
                 gone = false
                 reader.liveListReads[listKey] = cache.now()
             } catch (cancelled: CancellationException) {
@@ -2892,8 +3105,9 @@ internal class CollectionDetailWindow(
     }
 
     override fun snapshot(): LibraryPublication {
+        val state = cache.listState(listKey)
         val header: LibraryItem? = when (query) {
-            is LibraryQuery.Artist -> cache.artist(rawId)?.takeUnless { it.row.gone }?.toItem(
+            is LibraryQuery.Artist -> (cache.artist(rawId) ?: cache.creditedArtist(rawId))?.takeUnless { it.row.gone }?.toItem(
                 CacheListMember(CacheItemKind.Artist, rawId).let { reader.overlay.pending(cache.serverId, setOf(it))[it] },
             )
             else -> cache.playlist(rawId)?.takeUnless { it.row.gone }?.let { cached ->
@@ -2902,7 +3116,6 @@ internal class CollectionDetailWindow(
                     reader.playlistCovers(listOf(rawId))[rawId].orEmpty())
             }
         }
-        val state = cache.listState(listKey)
         if (query is LibraryQuery.Playlist) return playlistSnapshot(header as LibraryItem.Playlist?, state)
         if (gone) {
             return LibraryPublication(
@@ -2919,18 +3132,28 @@ internal class CollectionDetailWindow(
             )
         }
         touchShown(listKey)
-        // A playlist keeps its duplicate entries (§18.6); an artist's albums are distinct anyway.
-        val (items, _) = if (state != null) itemsOf(cache.listRows(listKey), dedupe = false) else emptyList<LibraryItem>() to emptyList()
-        val itemsUnavailable = if (state != null) null else childListUnavailableReason()
+        val reason = if (state != null) null else childListUnavailableReason()
+        val rows = when {
+            state != null -> cache.listRows(listKey)
+            // An artist opened for the first time: nothing stands there yet that the server's answer would move.
+            reason == null && published.isEmpty() -> emptyList()
+            // The server can't be asked: the albums other lists brought stand until its own list does.
+            else -> cache.albumsBy(rawId).mapIndexed { index, album -> CachedListRow(index, CacheItemKind.Album, album = album) }
+        }
+        val items = itemsOf(rows, dedupe = false).first
         val itemsState = when {
             state != null -> LibraryItemsState.Present
-            itemsUnavailable == null -> LibraryItemsState.Loading
+            reason == null -> LibraryItemsState.Loading
+            items.isNotEmpty() -> LibraryItemsState.Present
             else -> LibraryItemsState.Unavailable
         }
         val live = liveThisSession && reader.sessionEpoch != null && state?.windowEpoch == reader.sessionEpoch?.key
         return LibraryPublication(
-            query, 0, cachedFreshness(state?.fetchedAtWall, live), null, null, header, newestDiscography(items, rawId), itemsState,
-            LibraryItemsOrder.Server, itemsUnavailableReason = itemsUnavailable,
+            query, 0, cachedFreshness(state?.fetchedAtWall, live),
+            // The server may have more of them.
+            LibraryCoverage.Open.takeIf { state == null && itemsState == LibraryItemsState.Present },
+            null, header, newestDiscography(items, rawId), itemsState,
+            LibraryItemsOrder.Server, itemsUnavailableReason = reason.takeIf { itemsState == LibraryItemsState.Unavailable },
         )
     }
 
@@ -3025,6 +3248,7 @@ internal suspend fun LibraryReader.readPlaylistAhead(rawId: String) {
 /** A playlist as one `getPlaylist` read it: its header, entries in the server's order, and issue sequence. */
 internal class PlaylistDetailRead(val playlist: CachePlaylistRecord, val entries: List<CacheTrackRecord>, val issueSeq: Long) {
     val ids: List<String> get() = entries.map { it.rawId }
+    val entryIds: List<String>? get() = if (entries.isEmpty()) emptyList() else playlist.places?.ids
 }
 
 // ---- Item mapping -------------------------------------------------------------------------------------
@@ -3065,6 +3289,10 @@ internal fun CachedArtist.toItem(pending: PendingUserState?) = LibraryItem.Artis
     added = record.added, played = record.userState.played, playCount = record.userState.playCount,
 )
 
+/** A song from a streaming service passes through: it is no part of the library this device keeps. */
+internal fun CacheTrackRecord.passing(): LibraryItem.Track =
+    CachedTrack(this, rawId, CacheRowState(null, null, 0, 0, gone = false), metadataMissing = false).toItem(null, LibraryPlayability.Streamable)
+
 internal fun CachedTrack.toItem(
     pending: PendingUserState?, playability: LibraryPlayability, downloadedArtistRawId: String? = null,
 ): LibraryItem.Track {
@@ -3084,7 +3312,7 @@ internal fun CachedTrack.toItem(
         atmos = record?.atmos == true,
         trackGainDb = record?.trackGainDb, trackPeak = record?.trackPeak,
         genre = record?.genre, played = userState.played, added = record?.added,
-        service = record?.service, isrc = record?.isrc,
+        service = record?.service, isrc = record?.isrc, mayPreload = record?.mayPreload == true,
         artworkKey = record?.artworkKey,
         starred = pending?.starred ?: userState.starred,
         userRating = pending?.userRating ?: userState.userRating,

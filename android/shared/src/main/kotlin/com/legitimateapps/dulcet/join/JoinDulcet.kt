@@ -32,7 +32,7 @@ interface JoinAccount {
     suspend fun offeredBy(): String?
 
     /** Whether the server still takes this device itself. Throws [AndroidDeviceProblem.SignInAgain] when it was removed, or its password changed. */
-    suspend fun check()
+    suspend fun check(): String
 
     /** The name of the device behind the server's code. */
     suspend fun asking(code: String): String

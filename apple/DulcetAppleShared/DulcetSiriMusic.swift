@@ -39,7 +39,7 @@ struct DulcetPlayAudioIntent: AudioPlaybackIntent {
             case nil: try await actions.play(match, shuffle: shuffle, repeats: repeats)
             }
         } else {
-            try await actions.play(audioEntity.wish, shuffle: shuffle, repeats: repeats)
+            try await actions.play(audioEntity.wish, shuffle: shuffle, repeats: repeats, next: queueLocation.map { $0 == .next })
         }
         return .result()
     }

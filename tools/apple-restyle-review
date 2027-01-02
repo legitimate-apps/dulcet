@@ -38,7 +38,7 @@ ALIASES = {
     "Connection/account": ["connection-empty", "connection-filled", "connection-connected", "connection-connecting"],
     "Connections": ["connections-entry", "connections", "connections-signed-out"],
     "Connection errors": ["connection-error-input", "connection-error-authentication", "connection-error-transport",
-                          "connection-error-security", "connection-error-protocol", "connection-error-server",
+                          "connection-plain-http-question", "connection-error-protocol", "connection-error-server",
                           "connection-error-tls", "connection-error-persistence"],
     "Streaming quality": ["settings-quality", "streaming-quality", "quality-options"],
     "Context menus": ["album-menu", "artist-menu", "track-menu", "playlist-menu", "playlist-more", "album-sort"],

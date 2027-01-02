@@ -62,6 +62,25 @@ class ConnectionRouteAuthorityTest {
         } finally { ConnectionRouteRegistry.forget(anchor.accountId) }
     }
 
+    @Test fun failedAttemptCannotStartAPreparedDownloadEvenWhenTheSameRouteReturns() = runTest {
+        val home = candidate("home", 1)
+        fun canStart(lease: RouteLease) = ConnectionRequestAuthorization.canStartDownload(
+            anchor.normalizedBaseUrl, anchor.username, lease.baseUrl, lease.generation, lease.attemptGeneration)
+        try {
+            ConnectionRouteRegistry.publishConfiguration(anchor, home.lease, 1, listOf(home), ConnectionCandidateProbe { _, _ -> null })
+            val first = assertNotNull(ConnectionRouteRegistry.acquireSelection(anchor.normalizedBaseUrl, anchor.username).lease)
+            assertTrue(canStart(first))
+            ConnectionRouteRegistry.reportCapturedFailure(anchor.normalizedBaseUrl, anchor.username,
+                first.baseUrl, first.generation, first.attemptGeneration)
+            assertFalse(canStart(first))
+            assertTrue(current(first), "A delivery already in flight can still finish")
+            ConnectionRouteRegistry.topologyChanged(anchor.normalizedBaseUrl, anchor.username)
+            val next = assertNotNull(ConnectionRouteRegistry.acquireSelection(anchor.normalizedBaseUrl, anchor.username).lease)
+            assertTrue(canStart(next))
+            assertFalse(canStart(first))
+        } finally { ConnectionRouteRegistry.forget(anchor.accountId) }
+    }
+
     @Test fun displayedSelectionFollowsActualAdmissionAndFailureWithoutRewritingBootstrap() = runTest {
         val home = candidate("home", 1); val remote = candidate("remote", 1, 1)
         val stored = ConnectionSnapshot(anchor, listOf(home.route, remote.route), "home", 1, true)

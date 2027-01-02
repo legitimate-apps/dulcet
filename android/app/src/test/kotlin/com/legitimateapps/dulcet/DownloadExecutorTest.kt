@@ -244,7 +244,7 @@ class DownloadExecutorTest {
         val url = "http://127.0.0.1:${socket.localPort}"
         val requests = CopyOnWriteArrayList<String>()
         val identityRequests = CopyOnWriteArrayList<String>()
-        /** The tracks' own reads (a download keeps its metadata, spec §16.13), counted apart from transfers. */
+        /** The tracks' own reads (a download keeps its metadata, spec §16.13) and the download permission, counted apart from transfers. */
         val lookups = CopyOnWriteArrayList<String>()
         private val executor = Executors.newSingleThreadExecutor()
         init {
@@ -258,7 +258,8 @@ class DownloadExecutorTest {
                             val target = line.split(' ').getOrNull(1).orEmpty()
                             val lookup = target.startsWith("/rest/getSong")
                             val identity = target.startsWith("/rest/ping.view")
-                            when { identity -> identityRequests += line; lookup -> lookups += line; else -> requests += line }
+                            val permission = target.startsWith("/rest/getUser.view")
+                            when { identity -> identityRequests += line; lookup || permission -> lookups += line; else -> requests += line }
                             val (type, body) = when {
                                 identity -> {
                                     val query = android.net.Uri.parse(url + target)
@@ -268,6 +269,7 @@ class DownloadExecutorTest {
                                     "application/json" to """{"subsonic-response":{"status":"ok","version":"1.16.1","type":"fixture","serverVersion":"1"}}""".toByteArray()
                                 }
                                 lookup -> "application/json" to song(line)
+                                permission -> "application/json" to USER.toByteArray()
                                 else -> "audio/wav" to AUDIO
                             }
                             val header = "HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\n" +
@@ -288,6 +290,7 @@ class DownloadExecutorTest {
     }
 
     private companion object {
+        const val USER = """{"subsonic-response":{"status":"ok","version":"1.16.1","user":{"username":"user","downloadRole":true}}}"""
         const val RAW_ID = "song:opaque-download"
         val AUDIO: ByteArray = "RIFF".toByteArray() + byteArrayOf(0x24, 0x70, 0, 0) + "WAVEfmt ".toByteArray() +
             ByteArray(20_000) { (it % 251).toByte() }

@@ -58,7 +58,7 @@ import com.legitimateapps.dulcet.ui.ratingState
 
 /*
  * Listening options on a remote (A42): a titled right-edge side panel of ListItems reached from the
- * transport's More button, not pills under the cover. Autoplay is a switch row; Sleep timer and
+ * transport's listening options button, not pills under the cover. Autoplay is a switch row; Sleep timer and
  * Crossfade name their value as supporting text (accent while active, "Off" for zero) and open a
  * choice list whose radio shows the selection apart from focus, whose first row turns the setting
  * off, and which opens with focus on the CURRENT value. Back cancels: the dialog's own dismiss, and
@@ -72,13 +72,13 @@ import com.legitimateapps.dulcet.ui.ratingState
  */
 internal class TvListeningChoice(val tag: String, val label: String, val selected: Boolean, val action: () -> Unit)
 
-/** The More (⋮) button in the player's secondary row; opens the listening options side panel. */
+/** The listening options button in the player's secondary row; opens the listening options side panel. */
 @Composable
 internal fun TvListeningSessionButton(state: AndroidPlaybackState, autoplay: (Boolean) -> Unit,
     sleep: (SleepTimerChoice?) -> Unit, crossfade: (Int) -> Unit, rating: TvPlayerRating? = null) {
     var open by remember { mutableStateOf(false) }
     IconButton(onClick = { open = true }, modifier = Modifier.testTag("tv.listening.open")) {
-        Icon(DulcetIcons.MoreVert, stringResource(SharedR.string.listening_options))
+        Icon(DulcetIcons.Tune, stringResource(SharedR.string.listening_options))
     }
     if (open) Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)), contentAlignment = Alignment.CenterEnd) {
@@ -216,7 +216,7 @@ private fun TvListeningChoices(title: String, options: List<TvListeningChoice>, 
 }
 
 /**
- * The playing track's stars, inside the listening options panel (ratings live behind More on TV):
+ * The playing track's stars, inside the listening options panel:
  * each star its own focus target, the centre key on a star sets that rating — on the star already
  * shown, removes it ([ratingForTap]). Each says what pressing it does and is selected up to the
  * rating. For accessibility services the row is also one adjustable control ([adjustableRating]).

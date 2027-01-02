@@ -303,6 +303,7 @@ class DiscoverShelvesTest {
 
         parent.setOnline(false)
         runCurrent()
+        env.clock.now += 30 * 60 * 1000L
         wire.wishFailureDelay = 30_000
         wire.albumShelfFailureDelay = 30_000
         parent.reader.setOnline(true, newPath = true)

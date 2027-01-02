@@ -47,7 +47,7 @@ class AskedAlbum(val title: String, val artist: String, val tracks: Int?) {
 
 /** Finds songs somebody chose, which the library lacks, at the services that person connected. */
 internal class SongLook(private val ctx: ServerContext, private val songs: ServiceSongs, private val services: StreamingServices, private val finder: NewSongs, private val scope: CoroutineScope) {
-    /** [albumFound]: whether a service has the album that was asked for; null when none was. */
+    /** [albumFound]: whether a service has the album that was asked for; null while unanswered or when none was asked for. */
     class Answer(val found: List<Pair<String, ServiceSong>>, val waiting: List<String>, val missing: List<String>, val albumFound: Boolean? = null)
 
     private data class Key(val userId: String, val artist: String, val title: String, val seconds: Int?, val isrc: String?)
@@ -65,7 +65,7 @@ internal class SongLook(private val ctx: ServerContext, private val songs: Servi
 
     /** Two calls to a service instead of one for each song. Without the album there nothing is said of the songs. */
     suspend fun look(userId: String, album: AskedAlbum, asked: List<AskedSong>, now: Long = System.currentTimeMillis()): Answer {
-        if (services.of(userId).none { it.working }) return Answer(emptyList(), emptyList(), emptyList(), albumFound = false)
+        if (services.of(userId).none { it.working }) return Answer(emptyList(), asked.map { it.key }, emptyList())
         // Its album was here already, and the ones it lacked are looked for one by one.
         if (asked.all { song -> looks[key(userId, song)]?.let { !it.id.isCompleted || it.id.getCompleted() != null } == true }) return look(userId, asked, now).let { Answer(it.found, it.waiting, it.missing, albumFound = true) }
         if (albums.size > MOST) albums.entries.removeIf { it.value.work.isCompleted }
@@ -83,7 +83,8 @@ internal class SongLook(private val ctx: ServerContext, private val songs: Servi
         }!!
         // Null, too, when Music Assistant is away: the next one who asks looks again.
         val isThere = withTimeoutOrNull(WAIT_MILLIS) { held.work.await().also { if (it == null) albums.remove(key, held) } }
-        if (isThere != true) return Answer(emptyList(), if (held.work.isActive) asked.map { it.key } else emptyList(), emptyList(), albumFound = if (held.work.isActive) null else false)
+        if (isThere == null) return Answer(emptyList(), asked.map { it.key }, emptyList())
+        if (!isThere) return Answer(emptyList(), emptyList(), emptyList(), albumFound = false)
         // One this edition lacks can be elsewhere: that is looked for while the others play.
         val lacking = asked.filter { looks[key(userId, it)]?.id?.let { id -> id.isCompleted && id.getCompleted() != null } != true }
         val rest = if (lacking.isEmpty()) null else look(userId, lacking, now, waits = false)

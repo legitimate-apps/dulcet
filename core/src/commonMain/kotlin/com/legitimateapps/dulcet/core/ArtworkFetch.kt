@@ -1,8 +1,19 @@
 package com.legitimateapps.dulcet.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.time.ComparableTimeMark
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 internal enum class ArtworkSizeBucket(val pixels: Int) {
     Px96(96),
@@ -51,6 +62,7 @@ internal data class ArtworkEndpointResponse(
     val body: ByteArray,
     val redactedUrl: String,
     val cacheControl: String? = null,
+    val retryAfter: String? = null,
 )
 
 /** A lifetime at or past this (a day) is treated as lasting: the id, not the clock, says when the image changes. */
@@ -85,6 +97,33 @@ internal class ArtworkFetcher private constructor(
 
     internal constructor(transport: ArtworkEndpointTransport) : this({ transport })
 
+    suspend fun fetchWhenReady(request: ArtworkFetchRequest, authorized: () -> Boolean = { true }): ArtworkFetchResult {
+        val id = request.providerInstanceId
+        val entry = lock.withLock { queues.getOrPut(id) { Entry() }.also { it.users++ } }
+        try {
+            return entry.queue.load {
+                if (authorized()) fetch(request) else ArtworkFetchResult.Failed(DomainError.Transport.Cancelled)
+            }
+        } finally {
+            withContext(NonCancellable) {
+                lock.withLock {
+                    entry.users -= 1
+                    if (entry.users == 0) queues.remove(id)
+                }
+            }
+        }
+    }
+
+    private class Entry {
+        val queue = ArtworkQueue()
+        var users = 0
+    }
+
+    private companion object {
+        val lock = Mutex()
+        val queues = mutableMapOf<String, Entry>()
+    }
+
     suspend fun fetch(request: ArtworkFetchRequest): ArtworkFetchResult {
         val transport = transportFactory(request)
         return try {
@@ -94,7 +133,10 @@ internal class ArtworkFetcher private constructor(
                     "size" to request.sizeBucket.pixels.toString(),
                 ),
             )
-            when (val envelope = response.body.inspectSubsonicBinaryEnvelope()) {
+            val envelope = response.body.inspectSubsonicBinaryEnvelope()
+            readBusyStatus(response.statusCode, response.retryAfter,
+                envelopeCode = (envelope as? SubsonicBinaryEnvelopeInspection.Error)?.code)?.let { return ArtworkFetchResult.Failed(it) }
+            when (envelope) {
                 is SubsonicBinaryEnvelopeInspection.Error -> {
                     if (envelope.code == ARTWORK_NOT_FOUND_ERROR_CODE) {
                         ArtworkFetchResult.Unavailable
@@ -135,6 +177,41 @@ internal class ArtworkFetcher private constructor(
     }
 }
 
+/** Tiles, saved covers and the player share the wait. Only one cover tests whether the server is ready again. */
+internal class ArtworkQueue(private val clock: TimeSource.WithComparableMarks = TimeSource.Monotonic) {
+    // A phone's screen of covers at once; more only meets a server that is already busy.
+    private val slots = Semaphore(16)
+    private val trial = Mutex()
+    private class Hold(val until: ComparableTimeMark, val floor: Duration)
+    private val hold = MutableStateFlow<Hold?>(null)
+
+    suspend fun load(fetch: suspend () -> ArtworkFetchResult): ArtworkFetchResult {
+        suspend fun attempt(expected: Hold?): ArtworkFetchResult? = slots.withPermit {
+            if (hold.value !== expected) return@withPermit null
+            val result = fetch()
+            val error = (result as? ArtworkFetchResult.Failed)?.error
+            if (error !is DomainError.Server.Busy) {
+                if (expected != null && error == null) hold.compareAndSet(expected, null)
+                return@withPermit result
+            }
+            // Only the trial doubles the pause. Late answers from the same burst can extend it.
+            val floor = expected?.let { (it.floor * 2).coerceAtMost(60.seconds) } ?: LIBRARY_BUSY_FLOOR
+            val end = clock.markNow() + (error.retryAfter ?: floor).coerceIn(floor, LIBRARY_BUSY_CAP)
+            hold.update { old -> Hold(maxOf(old?.until ?: end, end), maxOf(old?.floor ?: floor, floor)) }
+            null
+        }
+
+        while (true) {
+            val result = if (hold.value == null) attempt(null) else trial.withLock {
+                val waiting = hold.value ?: return@withLock null
+                delay(-waiting.until.elapsedNow())
+                attempt(waiting)
+            }
+            if (result != null) return result
+        }
+    }
+}
+
 private interface AutoCloseableArtworkTransport {
     fun close()
 }
@@ -148,9 +225,16 @@ private class SharedArtworkEndpointTransportFactory(
     private val logSink: LogSink?,
     private val hostResolver: HostResolver,
 ) {
+    private class Held(
+        val credentials: AuthenticatedEndpointCredentials,
+        val client: AuthenticatedEndpointClient,
+    ) {
+        var requests = 0
+        var retired = false
+    }
+
     private val lock = Mutex()
-    private var cachedCredentials: AuthenticatedEndpointCredentials? = null
-    private var cachedClient: AuthenticatedEndpointClient? = null
+    private var cached: Held? = null
 
     fun transportFor(request: ArtworkFetchRequest): ArtworkEndpointTransport {
         val credentials = AuthenticatedEndpointCredentials(
@@ -160,29 +244,44 @@ private class SharedArtworkEndpointTransportFactory(
             allowLocalHttp = request.allowLocalHttp,
         )
         return ArtworkEndpointTransport { parameters ->
-            val client = lock.withLock {
-                if (cachedCredentials == credentials && cachedClient != null) {
-                    cachedClient!!
+            val held = lock.withLock {
+                val current = cached
+                if (current != null && current.credentials == credentials) {
+                    current
                 } else {
-                    AuthenticatedEndpointClient(
-                        credentials = credentials,
-                        operationName = "artwork.fetch",
-                        saltSource = saltSource,
-                        logSink = logSink,
-                        hostResolver = hostResolver,
-                    ).also {
-                        cachedCredentials = credentials
-                        cachedClient = it
+                    if (current != null) {
+                        current.retired = true
+                        if (current.requests == 0) current.client.close()
+                    }
+                    Held(
+                        credentials,
+                        AuthenticatedEndpointClient(
+                            credentials = credentials,
+                            operationName = "artwork.fetch",
+                            saltSource = saltSource,
+                            logSink = logSink,
+                            hostResolver = hostResolver,
+                        ),
+                    ).also { cached = it }
+                }.also { it.requests += 1 }
+            }
+            try {
+                val response = held.client.request("getCoverArt", parameters)
+                ArtworkEndpointResponse(
+                    statusCode = response.statusCode,
+                    body = response.body,
+                    redactedUrl = response.redactedUrl,
+                    cacheControl = response.headers.cacheControl,
+                    retryAfter = response.headers.retryAfter,
+                )
+            } finally {
+                withContext(NonCancellable) {
+                    lock.withLock {
+                        held.requests -= 1
+                        if (held.retired && held.requests == 0) held.client.close()
                     }
                 }
             }
-            val response = client.request("getCoverArt", parameters)
-            ArtworkEndpointResponse(
-                statusCode = response.statusCode,
-                body = response.body,
-                redactedUrl = response.redactedUrl,
-                cacheControl = response.headers.cacheControl,
-            )
         }
     }
 }

@@ -71,7 +71,7 @@ struct DulcetMacPlayerTransport: View {
 
     var body: some View {
         HStack(spacing: spacing) {
-            if store.snapshot.playbackFailed { failureActions } else { transport }
+            if store.snapshot.playbackFailed, !store.playbackFailureDismissed { failureActions } else { transport }
         }
     }
 
@@ -269,6 +269,7 @@ private struct DulcetMacPlayerBarSong: View {
                 }
             }
         }
+        .dulcetMacNowPlayingMenu(player)
         .onHover { isHovering = $0 }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: showsTimes)
     }
@@ -314,7 +315,11 @@ struct DulcetMacPlayerBarProgress: View {
     let showsTimes: Bool
     var identifier = DulcetNowPlayingBar.identifier
     @Binding var isScrubbing: Bool
-    @State private var preview: Double?
+    /// Where the pointer holds the song, and which song that is: the next one may start under a held scrubber.
+    @State private var scrubbed: (song: DulcetScrubSelection, seconds: Double)?
+
+    private var song: DulcetScrubSelection { .init(player) }
+    private var preview: Double? { scrubbed.flatMap { $0.song == song ? $0.seconds : nil } }
 
     private var length: Double? {
         guard let seconds = player.duration?.dulcetSeconds, seconds > 0 else { return nil }
@@ -340,6 +345,7 @@ struct DulcetMacPlayerBarProgress: View {
             if showsTimes { time(remaining(elapsed)) }
         }
         .frame(height: DulcetMetrics.macPlayerBarTimesHeight)
+        .onChange(of: song) { isScrubbing = false }
         // Pressing the song's line opens the player until the scrubber takes the line's place.
         .allowsHitTesting(showsTimes)
         .accessibilityRepresentation {
@@ -365,12 +371,14 @@ struct DulcetMacPlayerBarProgress: View {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 guard let length, width > 0 else { return }
+                // The rest of a drag that began on the song before is nobody's.
+                if let scrubbed, scrubbed.song != song, value.translation != .zero { return }
                 isScrubbing = true
-                preview = length * min(1, max(0, value.location.x / width))
+                scrubbed = (song, length * min(1, max(0, value.location.x / width)))
             }
             .onEnded { _ in
-                if let preview { seek(preview) }
-                preview = nil
+                if let preview, store.snapshot.nowPlaying.map(DulcetScrubSelection.init) == song { seek(preview) }
+                scrubbed = nil
                 isScrubbing = false
             }
     }

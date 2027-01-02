@@ -2,6 +2,12 @@ package com.legitimateapps.dulcet.tv
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -15,6 +21,8 @@ import androidx.tv.material3.darkColorScheme
 import com.legitimateapps.dulcet.core.AndroidLibraryItem
 import com.legitimateapps.dulcet.core.AndroidLibraryPlayability
 import com.legitimateapps.dulcet.core.AudioContainer
+import com.legitimateapps.dulcet.core.AndroidPlayingSource
+import com.legitimateapps.dulcet.core.AndroidQueueSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -32,6 +40,23 @@ class TvTrackRowTest {
 
     private fun show(block: @androidx.compose.runtime.Composable () -> Unit) = compose.setContent {
         MaterialTheme(colorScheme = darkColorScheme()) { Column { block() } }
+    }
+
+    @Test fun playStartsTheFocusedAlbumWithoutOpeningIt() {
+        val account = SearchAccount("tv-remote", "http://127.0.0.1:9", "test", "test", true)
+        val played = mutableListOf<AndroidPlayingSource>()
+        val remote = TvRemoteMusic(null, null) { source, _ -> played += source }
+        show {
+            CompositionLocalProvider(LocalTvRemoteMusic provides remote) {
+                Row {
+                    TvCard(account, album(), "first") { error("opened first") }
+                    TvCard(account, album().copy(rawId = "b"), "second") { error("opened second") }
+                }
+            }
+        }
+        compose.onNodeWithTag("second").performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.onNodeWithTag("second").performKeyInput { pressKey(Key.MediaPlay) }
+        assertEquals(listOf(AndroidPlayingSource(AndroidQueueSource.Album, "b")), played)
     }
 
     @Test fun aRankedRowSaysItsRankAheadOfItsCoverAndAnUnrankedOneSaysNone() {

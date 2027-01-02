@@ -1,6 +1,5 @@
 package com.legitimateapps.dulcet.tv
 
-import com.legitimateapps.dulcet.ui.rememberRailState
 import com.legitimateapps.dulcet.library.canBeQueued
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -74,7 +74,15 @@ internal fun TvMyLibraryHome(
     EnterRoute()
     val publication by myLibrary.state.collectAsState()
     val depth by session.depth.collectAsState()
-    val destinations = tvRootDestinations(browse = false, personal = true, pins = (depth?.pinCount ?: 0) > 0)
+    val pinned = (depth?.pinCount ?: 0) > 0
+    val destinations = tvRootDestinations(browse = false, personal = true, pins = pinned)
+    val list = rememberLazyListState()
+    val pending = LocalTvRouteFocus.current?.pending
+    list.restoreItem(when {
+        pinned && pending?.startsWith("library.pinned.item.") == true -> 0
+        pending?.startsWith("mylibrary.recent.album.") == true && !publication?.albums.isNullOrEmpty() -> if (pinned) 2 else 1
+        else -> null
+    })
     val context = LocalContext.current
     val plays = rememberPlaybackBinding(playback)
     val tile = tvShelfTile(session, account, readFailed = false)
@@ -83,6 +91,7 @@ internal fun TvMyLibraryHome(
             title = stringResource(R.string.tv_nav_library),
             modifier = Modifier.testTag("mylibrary.surface"),
             titleTag = "mylibrary.root.title",
+            contentState = list,
             rail = {
                 itemsIndexed(destinations) { index, destination ->
                     TvHomeEntry(stringResource(destination.label), "mylibrary.view.${destination.key}", destination.icon,
@@ -90,7 +99,7 @@ internal fun TvMyLibraryHome(
                 }
             },
             content = {
-                if ((depth?.pinCount ?: 0) > 0) item { TvLibraryPins(account, session, playback, navigator) }
+                if (pinned) item { TvLibraryPins(account, session, playback, navigator) }
                 val current = publication
                 when {
                     current == null || ((current.syncState == MyLibrarySyncState.Never || current.syncState == MyLibrarySyncState.Syncing) &&
@@ -116,7 +125,7 @@ internal fun TvMyLibraryHome(
                             }
                             item {
                                 LazyRow(Modifier.tvBleed(TV_PANE_GAP, TV_PAGE_GUTTER).testTag("mylibrary.recent.albums"),
-                                    state = rememberRailState(current.albums.first().rawId),
+                                    state = rememberTvShelf("mylibrary.recent.album.", current.albums.first().rawId, minOf(RECENT_COUNT, current.albums.size)),
                                     contentPadding = PaddingValues(start = TV_PANE_GAP, end = TV_PAGE_GUTTER, top = 20.dp, bottom = 20.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                                     itemsIndexed(current.albums.take(RECENT_COUNT), key = { _, album -> album.rawId }) { position, album ->
                                         TvContextCard(account, session, playback, album.toLibraryItem(), "mylibrary.recent.album.$position", width = tile) {
@@ -176,6 +185,7 @@ internal fun TvMyArtistsGrid(account: SearchAccount, session: LibrarySession, my
     val publication by myLibrary.state.collectAsState()
     LazyVerticalGrid(GridCells.Adaptive(180.dp),
         Modifier.fillMaxSize().testTag("mylibrary.artists"),
+        state = rememberTvGrid("mylibrary.artists.item.", publication?.artists?.size ?: 0),
         contentPadding = PaddingValues(start = 56.dp, top = 24.dp, end = 56.dp, bottom = TV_PAGE_BOTTOM),
         horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
@@ -201,6 +211,7 @@ internal fun TvMyAlbumsGrid(account: SearchAccount, session: LibrarySession, myL
     val publication by myLibrary.state.collectAsState()
     LazyVerticalGrid(GridCells.Adaptive(180.dp),
         Modifier.fillMaxSize().testTag("mylibrary.albums"),
+        state = rememberTvGrid("mylibrary.albums.item.", publication?.albums?.size ?: 0),
         contentPadding = PaddingValues(start = 56.dp, top = 24.dp, end = 56.dp, bottom = TV_PAGE_BOTTOM),
         horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {

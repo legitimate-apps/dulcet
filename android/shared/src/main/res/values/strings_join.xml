@@ -25,6 +25,7 @@
     <string name="join_panel_title">Already have Dulcet on another device?</string>
     <string name="join_panel_body">Open Account there and choose Add a device. Scan this, or type the code.</string>
     <string name="join_panel_qr">Square code for Dulcet on your other device</string>
+    <string name="join_new_code">New code</string>
     <string name="join_continue_there">Continue on your other device</string>
     <string name="join_asks_there">It asks whether to let this %1$s in.</string>
     <string name="join_too_many_tries">That wasn’t the code. Check that you chose the right device.</string>
@@ -98,6 +99,10 @@
     <string name="devices_last_used">Last used %1$s</string>
     <string name="devices_used_lately">Used in the last hour</string>
     <string name="devices_remove">Remove</string>
+    <string name="devices_new_title">New device: %1$s</string>
+    <string name="devices_new_body">It was let in on %1$s and is signed in as %2$s. If you don’t know it, remove it.</string>
+    <string name="devices_new_body_by">%1$s let it in on %2$s. It’s signed in as %3$s. If you don’t know it, remove it.</string>
+    <string name="devices_new_keep">It’s mine</string>
     <string name="devices_remove_question">Remove %1$s?</string>
     <string name="devices_remove_body">It can’t use your server any more. Music already downloaded on it may stay there.</string>
     <string name="devices_remove_failed">It couldn’t be removed. Try again.</string>

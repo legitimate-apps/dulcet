@@ -25,8 +25,8 @@ public enum DulcetDiscoverDestination: Hashable, Sendable {
 public struct DulcetDiscoverItemPresentation: Sendable {
     public let item: DulcetDiscoverItem
     public init(item: DulcetDiscoverItem) { self.item = item }
-    /// A whole artist is never one request: its page lists the albums.
-    public var canWish: Bool { item.wishable && item.target?.kind == item.kind && ["album", "song"].contains(item.kind) }
+    /// A whole artist is never one request: its page lists the albums. Of an album that is here, its page knows what is missing.
+    public var canWish: Bool { item.wishable && item.availability.status != "held" && item.target?.kind == item.kind && ["album", "song"].contains(item.kind) }
     public var availabilityText: String {
         let availability = item.availability
         if availability.status == "partlyHeld", let count = availability.matchedTrackCount, let total = availability.totalTrackCount {

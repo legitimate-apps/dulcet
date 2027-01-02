@@ -53,6 +53,17 @@ class TvNowPlayingControlsTest {
     private val resources = RuntimeEnvironment.getApplication().resources
     private val actions = Recording()
 
+    @Test fun theFirstPressOnlyWakesThePlayer() {
+        compose.setContent { MaterialTheme { TvNowPlayingScreen(null, playing(), actions) } }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(12_100)
+        key("tv.player.calm", Key.DirectionCenter)
+        assertTrue(focused("tv.player.playpause"))
+        assertTrue(actions.calls.isEmpty())
+        key("tv.player.playpause", Key.DirectionCenter)
+        assertEquals(listOf("toggle"), actions.calls)
+    }
+
     @Test fun shuffleAndRepeatAreReachedFromPlayAndSayTheirState() {
         var state by mutableStateOf(playing())
         compose.setContent { MaterialTheme(colorScheme = darkColorScheme()) { TvNowPlayingScreen(null, state, actions) } }
@@ -100,6 +111,29 @@ class TvNowPlayingControlsTest {
         // Clamped to the track.
         repeat(20) { key("tv.player.scrubber", Key.DirectionRight) }
         assertEquals("seek=200000", actions.calls.last())
+    }
+
+    @Test fun theStationHintTakesTheRemoteFromTheScrubberUntilBack() {
+        var shown by mutableStateOf(false)
+        var connected = false
+        val card = TvPlayerHint(emptyList(), { connected = true }, { shown = false })
+        compose.setContent { TvTheme { TvNowPlayingScreen(null, playing(), actions, hint = card.takeIf { shown }) } }
+        compose.waitForIdle()
+        key("tv.player.playpause", Key.DirectionUp)
+        assertTrue(focused("tv.player.scrubber"))
+        compose.runOnIdle { shown = true }
+        compose.waitForIdle()
+        val connect = "tv.player.hint.connect"
+        assertTrue(focused(connect))
+        key(connect, Key.DirectionRight)
+        key(connect, Key.DirectionLeft)
+        assertTrue(focused(connect))
+        key(connect, Key.DirectionCenter)
+        assertTrue(connected)
+        key(connect, Key.Back)
+        assertFalse(exists(connect))
+        assertTrue(focused("tv.player.playpause"))
+        assertTrue(actions.calls.isEmpty())
     }
 
     @Test fun aTrackThatCannotSeekHasNoScrubberStop() {

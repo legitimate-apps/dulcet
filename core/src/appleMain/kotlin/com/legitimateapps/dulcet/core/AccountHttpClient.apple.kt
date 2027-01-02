@@ -90,10 +90,10 @@ internal actual fun createAccountHttpClient(
 @OptIn(ExperimentalForeignApi::class)
 private fun HttpClientConfig<*>.installNetworkPathRefresh(session: NSURLSession) {
     val mutex = Mutex()
-    var observedTopology = ConnectionNetworkEvents.generation()
+    var observedTopology = ConnectionNetworkEvents.connections()
     install(createClientPlugin("DulcetNetworkPathRefresh") {
         onRequest { _, _ ->
-            val version = ConnectionNetworkEvents.generation()
+            val version = ConnectionNetworkEvents.connections()
             mutex.withLock {
                 if (version > observedTopology) {
                     // Foundation flushes transient caches and makes future requests use a new

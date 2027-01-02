@@ -16,6 +16,7 @@ enum DulcetQueueCarryCompletion: Equatable {
 struct DulcetQueueHandleDrag: Equatable {
     /// The upcoming order behind the geometry, captured at the start of the carry.
     let entryIDs: [DulcetQueueEntryID]
+    let indicesByID: [DulcetQueueEntryID: Int]
     let source: Int
     var sourceID: DulcetQueueEntryID { entryIDs[source] }
     /// Where every upcoming row sat when the drag began, in the list's space and upcoming order.
@@ -29,7 +30,11 @@ struct DulcetQueueHandleDrag: Equatable {
     let spacing: CGFloat
     private let typicalHeight: CGFloat
     /// How far the finger has moved since the drag began.
-    var translation: CGFloat = 0
+    var translation: CGFloat = 0 {
+        didSet { updateTarget() }
+    }
+    private(set) var target: Int
+    private var midpoints: [CGFloat]
     /// How far the list has scrolled since the drag began, positive when its content moved up.
     private(set) var scroll: CGFloat = 0
 
@@ -39,6 +44,7 @@ struct DulcetQueueHandleDrag: Equatable {
         guard frames.count == entryIDs.count, frames.indices.contains(source),
               let anchor = frames[source], anchor.height > 0 else { return nil }
         self.entryIDs = entryIDs
+        indicesByID = Dictionary(uniqueKeysWithValues: entryIDs.enumerated().map { ($0.element, $0.offset) })
         // Before this, a row without a frame counted as one at the top of the list, above any
         // drop point, so every unlaid row below the screen pushed the drop one place further:
         // in a 13-song queue a three-row drag landed near the end (OBSERVED on iPhone, 2026-11-27).
@@ -73,6 +79,8 @@ struct DulcetQueueHandleDrag: Equatable {
         measuredSlots = measured
         slots = Self.layout(count: frames.count, anchor: source, measured: measured,
                             spacing: spacing, typicalHeight: typicalHeight)
+        midpoints = Self.midpoints(of: slots, excluding: source)
+        target = source
     }
 
     /// Every slot: measured ones as measured, the rest a typical row one spacing from the slot
@@ -109,26 +117,31 @@ struct DulcetQueueHandleDrag: Equatable {
         if changed {
             slots = Self.layout(count: slots.count, anchor: source, measured: measuredSlots,
                                 spacing: spacing, typicalHeight: typicalHeight)
+            midpoints = Self.midpoints(of: slots, excluding: source)
         }
+        updateTarget()
     }
 
-    /// The dragged row's middle in the list's content, measured in the slots' space: where the
-    /// finger holds it, plus however far the list scrolled beneath it.
-    private var middle: CGFloat { slots[source].midY + translation + scroll }
+    private static func midpoints(of slots: [CGRect], excluding source: Int) -> [CGFloat] {
+        // A newly measured slot can cross a neighbouring estimate.
+        slots.indices.compactMap { $0 == source ? nil : slots[$0].midY }.sorted()
+    }
 
-    /// The upcoming position the row lands on if dropped now: the number of other rows whose
-    /// middle lies above the dragged row's middle. Rows of different heights (a long title wraps)
-    /// count by where they are, not by an assumed height.
-    var target: Int {
-        let middle = middle
-        return slots.indices.filter { $0 != source && slots[$0].midY < middle }.count
+    /// Count the other rows strictly above the held middle once per movement.
+    private mutating func updateTarget() {
+        let middle = slots[source].midY + translation + scroll
+        var low = 0, high = midpoints.count
+        while low < high {
+            let index = (low + high) / 2
+            if midpoints[index] < middle { low = index + 1 } else { high = index }
+        }
+        target = low
     }
 
     /// How far the row at `index` steps aside to open the gap where the dragged row would land:
     /// the dragged row's height and the list's spacing. The dragged row itself follows the finger.
     func displacement(of index: Int) -> CGFloat {
         let pitch = slots[source].height + spacing
-        let target = target
         if index == source { return 0 }
         if source < target, index > source, index <= target { return -pitch }
         if target < source, index >= target, index < source { return pitch }
@@ -141,7 +154,6 @@ struct DulcetQueueHandleDrag: Equatable {
 
     /// Where a lifted row dropped now comes to rest, as its translation from where it was lifted.
     var landing: CGFloat {
-        let target = target
         if target == source { return -scroll }
         return (target > source ? slots[target].maxY - slots[source].maxY : slots[target].minY - slots[source].minY) - scroll
     }
@@ -149,7 +161,6 @@ struct DulcetQueueHandleDrag: Equatable {
     /// The `onMove` destination for this drop -- `DulcetUpNextModel.moveIntent` reads it -- or nil
     /// when the row would land where it started.
     var moveDestination: Int? {
-        let target = target
         guard target != source else { return nil }
         return target > source ? target + 1 : target
     }

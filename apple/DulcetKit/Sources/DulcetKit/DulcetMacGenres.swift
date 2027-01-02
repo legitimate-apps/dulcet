@@ -73,7 +73,9 @@ struct DulcetMacGenrePage: View {
     }
 
     private func play(shuffle: Bool) {
+        let stillWanted = store.beginReaderPlay()
         store.librarySession?.resolveTracks(of: .songsByGenre(name)) { tracks, _ in
+            guard stillWanted() else { return }
             store.playReaderTracks(tracks, shuffle: shuffle, sourceKind: .library, sourceID: nil, sourceName: name)
         }
     }

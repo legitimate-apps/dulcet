@@ -1120,3 +1120,7 @@ subsystem you are about to touch. Numbers are stable references, not an order of
     handler on the `TabView`, no button inside it ever got the remote's Play, whatever its style; without it every one
     did. The app has one at its root and one over the player. A control that stands for music takes `DulcetTVPlayKey`,
     which tells the root's handler what the remote rests on.
+94. **`AVQueuePlayer` can fail to take over a song that is fine.** OBSERVED on tvOS 27.0 with FLACs of 2 Mbit/s: when the
+    playing song ends in the moment the next item becomes ready, as after a jump into its last seconds, that item fails
+    with -11800 and -12860 beneath it. `droppedAtItsTurn` in `DulcetAVPlayerEngine.swift` opens it once more. To see it,
+    move along such a song until it ends, several times.

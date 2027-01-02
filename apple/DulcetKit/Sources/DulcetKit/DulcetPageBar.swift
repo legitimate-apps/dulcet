@@ -122,8 +122,12 @@ struct DulcetMacPageBar: PreferenceKey {
 /// Shows what the page inside has in the toolbar. Around a stack's root it goes outside of what gives each page
 /// its identity, so the toolbar outlives the page.
 struct DulcetMacShowsPageBar: ViewModifier {
+    /// Not while the player covers the page.
+    var isShown = true
+
     func body(content: Content) -> some View {
-        content.backgroundPreferenceValue(DulcetMacPageBar.self) { bar in
+        content.backgroundPreferenceValue(DulcetMacPageBar.self) { page in
+            let bar = isShown ? page : DulcetMacPageBar()
             ZStack {
                 Color.clear.toolbar {
                     // On the right on every page: where a page hides its title, its buttons went to the left edge.

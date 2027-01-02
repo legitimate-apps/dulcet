@@ -69,7 +69,7 @@ private class AppleArtworkFetchOperationImpl(
     private var delivered = false
     private val job: Job = scope.launch(start = CoroutineStart.LAZY) {
         val result = try {
-            request.toCoreRequest()?.let { fetcher.fetch(it) }
+            request.toCoreRequest()?.let { fetcher.fetchWhenReady(it) }
                 ?: ArtworkFetchResult.Failed(DomainError.Protocol.MalformedEnvelope)
         } catch (_: CancellationException) {
             ArtworkFetchResult.Failed(DomainError.Transport.Cancelled)

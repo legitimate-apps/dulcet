@@ -8,6 +8,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -73,6 +78,7 @@ internal data class LibraryTrack(
     val service: String? = null,
     /** Its recording code; what a request for the song names. */
     val isrc: String? = null,
+    val mayPreload: Boolean = false,
 )
 
 /**
@@ -137,7 +143,7 @@ internal data class LibraryEndpointResponse(
      * it opportunistically as its total and never as its termination signal (spec §16.9, §16.12).
      */
     val totalCount: Int? = null,
-    /** The server's `Retry-After` header, raw; read only with an HTTP 429 (spec §18.6). */
+    /** The server's `Retry-After` header, raw. A write only honours it on a 429 (§18.6). */
     val retryAfter: String? = null,
 )
 
@@ -178,7 +184,7 @@ internal fun interface LibraryEndpointTransport {
     suspend fun request(endpoint: String, parameters: Map<String, String>, maxBodyBytes: Int): LibraryEndpointResponse {
         val response = request(endpoint, parameters)
         if (response.body.encodeToByteArray().size > maxBodyBytes) {
-            throw LibraryRequestFailure(bodyBeyondLimit(response.statusCode, response.retryAfter))
+            throw LibraryRequestFailure(bodyBeyondLimit(response.statusCode, response.retryAfter, endpoint.isLibraryRead))
         }
         return response
     }
@@ -191,12 +197,32 @@ internal fun interface LibraryEndpointTransport {
  * [okPayload] gives it — a 429 is the server asking for quiet, with its `Retry-After`, and a 401
  * refused credentials — since a body that large is never an envelope this client reads.
  */
-internal fun bodyBeyondLimit(statusCode: Int, retryAfter: String?): DomainError =
-    if (statusCode in 200..299) DomainError.Protocol.TooLarge else statusWithoutEnvelope(statusCode, retryAfter)
+internal fun bodyBeyondLimit(statusCode: Int, retryAfter: String?, read: Boolean = false): DomainError = when {
+    statusCode in 200..299 -> DomainError.Protocol.TooLarge
+    read -> readBusyStatus(statusCode, retryAfter) ?: statusWithoutEnvelope(statusCode, retryAfter)
+    else -> statusWithoutEnvelope(statusCode, retryAfter)
+}
 
 /** A 429, named from the status whatever the body: the server asking for quiet (spec §18.6). */
-internal fun busyStatus(statusCode: Int, retryAfter: String?): DomainError? =
+internal fun busyStatus(statusCode: Int, retryAfter: String?): DomainError.Server.Busy? =
     if (statusCode == 429) DomainError.Server.Busy(parseRetryAfterSeconds(retryAfter)) else null
+
+internal val String.isLibraryRead: Boolean
+    get() = startsWith("get") || startsWith("search") || this == "ping" || this == "listenNow"
+
+/** Only reads can treat a 503 as busy. A write may already have taken effect (§18.6). */
+internal fun readBusyStatus(
+    statusCode: Int, retryAfter: String?, body: String? = null, envelopeCode: Int? = null,
+): DomainError.Server.Busy? {
+    if (statusCode != 503) return busyStatus(statusCode, retryAfter)
+    val wait = parseRetryAfterSeconds(retryAfter) ?: return null
+    val code = envelopeCode ?: body?.let {
+        val envelope = parseLibraryEnvelope(it)?.takeIf { answer -> answer.status == "failed" }
+        (envelope?.payload?.get("error") as? JsonObject).int("code")
+    }
+    if (code != null && AccountConnectionContract.mapSubsonicError(code, "", "") is DomainError.Auth) return null
+    return DomainError.Server.Busy(wait)
+}
 
 /**
  * What a status says of a response whose body is no envelope (spec §18.6): a 429 is busy, a 401
@@ -595,7 +621,8 @@ internal suspend fun LibraryEndpointTransport.checkedRequest(
     parameters: Map<String, String> = emptyMap(),
 ): String {
     val response = request(endpoint, parameters)
-    response.okPayload()
+    if (endpoint == "getArtists" && response.statusCode == 200 && response.body.hasArtistSuccessStatus()) return response.body
+    response.okPayload(read = endpoint.isLibraryRead)
     return response.body
 }
 
@@ -608,10 +635,11 @@ internal suspend fun LibraryEndpointTransport.checkedRequest(
  * HTTP request itself, and is named as such, never as a malformed answer (spec §18.6): a 401 as
  * refused credentials, as playback names it; anything else — a 414 for a URL too long, a 502 from
  * a gateway, a 403 or 407 from a proxy — by its status. Any other body that is not an envelope is
- * malformed. An envelope, whatever the status, is judged as an envelope.
+ * malformed. A read also honours a 503 wait unless the envelope refuses authentication.
  */
-internal fun LibraryEndpointResponse.okPayload(): JsonObject {
-    busyStatus(statusCode, retryAfter)?.let { throw LibraryRequestFailure(it) }
+internal fun LibraryEndpointResponse.okPayload(read: Boolean = true): JsonObject {
+    val busy = if (read) readBusyStatus(statusCode, retryAfter, body) else busyStatus(statusCode, retryAfter)
+    if (busy != null) throw LibraryRequestFailure(busy)
     val envelope = parseLibraryEnvelope(body) ?: throw LibraryRequestFailure(statusWithoutEnvelope(statusCode, retryAfter))
     if (envelope.status != "ok") {
         val error = envelope.payload["error"] as? JsonObject
@@ -747,6 +775,8 @@ internal fun JsonObject.songPeak(): Double? =
 // booleanOrNull also accepts quoted booleans. Only a JSON literal advertises a mix.
 internal fun JsonObject.hasAtmosMix(): Boolean = this["atmos"] == JsonPrimitive(true)
 
+internal fun JsonObject.mayPreloadServiceSong(): Boolean = this["dulcetMayPreload"] == JsonPrimitive(true)
+
 /** The recording code of a song from a streaming service, the first where a server names several. */
 internal fun JsonObject.streamedIsrc(): String? = if (string("dulcetService") == null) null else
     (this["isrc"] as? JsonArray)?.firstNotNullOfOrNull { (it as? JsonPrimitive)?.takeIf { code -> code.isString }?.content?.takeIf(String::isNotBlank) }
@@ -768,7 +798,7 @@ internal fun JsonObject.libraryTrack(providerInstanceId: String): LibraryTrack =
     artworkKey = optionalOpaqueId("coverArt"),
     albumRawId = optionalOpaqueId("albumId"),
     service = string("dulcetService")?.takeIf(String::isNotBlank),
-    isrc = streamedIsrc(),
+    isrc = streamedIsrc(), mayPreload = mayPreloadServiceSong(),
 )
 
 private fun JsonObject.libraryAudioContainer(containerKey: String = "suffix"): AudioContainer? =
@@ -830,14 +860,16 @@ private fun malformed(): Nothing =
 // these map absence to false/0, while rows seeded on upgrade keep them unknown (NULL).
 
 /** One `getScanStatus` reading. [lastScan] is the raw string; it is compared, never parsed. */
-internal data class ScanStatusReading(val lastScan: String?, val scanning: Boolean)
+/** [songs]: how many the server has written by now. A first import grows for hours under one [lastScan]. */
+internal data class ScanStatusReading(val lastScan: String?, val scanning: Boolean, val songs: Long? = null)
 
 internal fun parseScanStatus(body: String): ScanStatusReading {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val status = payload["scanStatus"] as? JsonObject ?: malformed()
     val scanning = (status["scanning"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
         ?: malformed()
-    return ScanStatusReading(lastScan = status.string("lastScan")?.takeIf(String::isNotBlank), scanning = scanning)
+    val songs = (status["count"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+    return ScanStatusReading(lastScan = status.string("lastScan")?.takeIf(String::isNotBlank), scanning = scanning, songs = songs)
 }
 
 internal fun parseReaderMusicFolderIds(body: String): Set<String> =
@@ -858,14 +890,38 @@ internal fun parseReaderAlbum(body: String, expectedRawId: String): Pair<CacheAl
     return record to tracks
 }
 
-internal fun parseReaderArtists(body: String): List<CacheArtistRecord> {
-    val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
-    val container = payload["artists"] as? JsonObject ?: malformed()
-    return container.arrayOrEmpty("index").flatMap { index ->
-        (index as? JsonObject ?: malformed()).arrayOrEmpty("artist").map {
-            (it as? JsonObject ?: malformed()).readerArtist()
-        }
-    }.distinctBy { it.rawId }
+// getArtists is unpaged. Check the status without building a JSON tree for every artist,
+// then decode just one artist object at a time with the same fields as the detail reader.
+@Serializable private class ArtistEnvelope<T>(@SerialName("subsonic-response") val response: T)
+@Serializable private class ArtistStatus(val status: String)
+@Serializable private class ArtistResponse<T>(val artists: ArtistIndex<T>)
+@Serializable private class ArtistIndex<T>(val index: List<ArtistGroup<T>> = emptyList())
+@Serializable private class ArtistGroup<T>(val artist: List<T> = emptyList())
+
+private class ArtistRow(private val accept: (CacheArtistRecord) -> Unit) : KSerializer<Unit> {
+    override val descriptor = JsonObject.serializer().descriptor
+    override fun deserialize(decoder: Decoder) = accept(JsonObject.serializer().deserialize(decoder).readerArtist())
+    override fun serialize(encoder: Encoder, value: Unit): Unit = error("Read only")
+}
+
+private fun String.hasArtistSuccessStatus(): Boolean = try {
+    LIBRARY_JSON.decodeFromString(ArtistEnvelope.serializer(ArtistStatus.serializer()), this).response.status == "ok"
+} catch (_: IllegalArgumentException) {
+    false
+}
+
+internal fun readArtists(body: String, accept: (CacheArtistRecord) -> Unit) {
+    val seen = mutableSetOf<String>()
+    val row = ArtistRow { if (seen.add(it.rawId)) accept(it) }
+    try {
+        LIBRARY_JSON.decodeFromString(ArtistEnvelope.serializer(ArtistResponse.serializer(row)), body)
+    } catch (_: kotlinx.serialization.SerializationException) {
+        malformed()
+    }
+}
+
+internal fun parseReaderArtists(body: String): List<CacheArtistRecord> = buildList {
+    readArtists(body) { add(it) }
 }
 
 /** `getArtistInfo2`'s similar artists. A server without any leaves the list out; one it does not hold has no id. */
@@ -901,18 +957,29 @@ internal fun parseReaderPlaylist(body: String, expectedRawId: String): Pair<Cach
     if (record.rawId != expectedRawId) malformed()
     val songs = playlist.arrayOrEmpty("entry").map { it as? JsonObject ?: malformed() }
     val tracks = songs.map { it.readerTrack(null) }
-    val adders = buildMap { songs.forEachIndexed { at, song -> song.playlistAdder()?.let { put(tracks[at].rawId, it) } } }
-    return record.copy(addedBy = adders) to tracks
+    val adders = buildMap { songs.forEachIndexed { at, song -> song.playlistAdder()?.let { put(at.toString(), it) } } }
+    val ids = songs.mapNotNull { it.optionalOpaqueId("dulcetEntryId") }.takeIf { it.isNotEmpty() && it.size == songs.size && it.toSet().size == it.size }
+    return record.copy(places = PlaylistPlaces(ids, adders)) to tracks
 }
 
 /** `getStarred2`, in the server's order: artists, then albums, then songs. */
 internal fun parseReaderStarred(body: String): CacheEntities {
     val payload = parseLibraryEnvelope(body)?.payload ?: malformed()
     val starred = payload["starred2"] as? JsonObject ?: malformed()
+    // Membership is explicit even on servers that omit the starred timestamp.
     return CacheEntities(
-        artists = starred.arrayOrEmpty("artist").map { (it as? JsonObject ?: malformed()).readerArtist() },
-        albums = starred.arrayOrEmpty("album").map { (it as? JsonObject ?: malformed()).readerAlbum() },
-        tracks = starred.arrayOrEmpty("song").map { (it as? JsonObject ?: malformed()).readerTrack(null) },
+        artists = starred.arrayOrEmpty("artist").map {
+            val artist = (it as? JsonObject ?: malformed()).readerArtist()
+            artist.copy(userState = artist.userState.copy(starred = true))
+        },
+        albums = starred.arrayOrEmpty("album").map {
+            val album = (it as? JsonObject ?: malformed()).readerAlbum()
+            album.copy(userState = album.userState.copy(starred = true))
+        },
+        tracks = starred.arrayOrEmpty("song").map {
+            val track = (it as? JsonObject ?: malformed()).readerTrack(null)
+            track.copy(userState = track.userState.copy(starred = true))
+        },
     )
 }
 
@@ -1078,6 +1145,7 @@ private fun JsonObject.lookupV1Track(rawId: String): CacheTrackRecord? {
         trackGainDb = songGainDb(),
         trackPeak = songPeak(),
         sourceSizeBytes = audio?.long("sizeBytes")?.takeIf { it >= 0 },
+        sourceBitRateKbps = audio?.int("bitrate")?.div(1_000)?.takeIf { it > 0 },
         artworkKey = (this["artwork"] as? JsonObject)?.string("id"),
         userState = CacheUserState(
             starred = state?.let { favorite != null },
@@ -1106,8 +1174,12 @@ internal fun parseLookupSong(body: String, rawId: String): CacheTrackRecord? {
     if ("subsonic-response" !in root) return root.lookupV1Track(rawId)
     val payload = root["subsonic-response"] as? JsonObject ?: return null
     if (payload.string("status") != "ok") return null
-    val song = payload["song"] as? JsonObject ?: return null
-    if (song.string("id") != rawId) return null
+    return (payload["song"] as? JsonObject)?.takeIf { it.string("id") == rawId }?.lookupTrack(rawId)
+}
+
+/** An OpenSubsonic `song` as [parseLookupSong] reads it. */
+internal fun JsonObject.lookupTrack(rawId: String): CacheTrackRecord {
+    val song = this
     val title = song.string("title").orEmpty()
     fun lenientId(name: String): String? =
         (song[name] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf(String::isNotBlank)
@@ -1131,7 +1203,9 @@ internal fun parseLookupSong(body: String, rawId: String): CacheTrackRecord? {
         trackPeak = song.songPeak(),
         genre = song.string("genre")?.takeIf(String::isNotBlank),
         service = song.string("dulcetService")?.takeIf(String::isNotBlank), isrc = song.streamedIsrc(),
+        mayPreload = song.mayPreloadServiceSong(),
         sourceSizeBytes = song.long("size")?.takeIf { it >= 0 },
+        sourceBitRateKbps = song.int("bitRate")?.takeIf { it > 0 },
         artworkKey = lenientId("coverArt"),
         added = song.string("created"),
         userState = tolerant { song.readerUserState(withPlays = true) } ?: CacheUserState(),
@@ -1215,6 +1289,7 @@ private fun JsonObject.readerTrack(albumRawId: String?): CacheTrackRecord = Cach
     trackPeak = songPeak(),
     genre = string("genre")?.takeIf(String::isNotBlank),
     sourceSizeBytes = long("size")?.takeIf { it >= 0 },
+    sourceBitRateKbps = int("bitRate")?.takeIf { it > 0 },
     artworkKey = optionalOpaqueId("coverArt"),
     userState = readerUserState(withPlays = true),
     added = string("created"),

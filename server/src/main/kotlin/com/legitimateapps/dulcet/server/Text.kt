@@ -63,20 +63,48 @@ fun sortName(name: String): String {
     return name
 }
 
+private fun isLeadingMark(cp: Int): Boolean = Character.isWhitespace(cp) || when (Character.getType(cp)) {
+    Character.CONNECTOR_PUNCTUATION.toInt(),
+    Character.DASH_PUNCTUATION.toInt(),
+    Character.START_PUNCTUATION.toInt(),
+    Character.END_PUNCTUATION.toInt(),
+    Character.INITIAL_QUOTE_PUNCTUATION.toInt(),
+    Character.FINAL_QUOTE_PUNCTUATION.toInt(),
+    Character.OTHER_PUNCTUATION.toInt(),
+    Character.FORMAT.toInt(),
+    Character.CONTROL.toInt(),
+    Character.SPACE_SEPARATOR.toInt(),
+    Character.LINE_SEPARATOR.toInt(),
+    Character.PARAGRAPH_SEPARATOR.toInt() -> true
+    else -> false
+}
+
+/** Leaves out leading punctuation, format, control and space characters when a letter or digit follows. */
+internal fun stripLeadingMarks(value: String): String {
+    var i = 0
+    while (i < value.length) {
+        val cp = value.codePointAt(i)
+        if (!isLeadingMark(cp)) break
+        i += Character.charCount(cp)
+    }
+    if (i == 0 || i >= value.length) return value
+    return if (Character.isLetterOrDigit(value.codePointAt(i))) value.substring(i) else value
+}
+
 /**
  * Sort key for alphabetical catalog lists (songs, albums, artists): letters of any Unicode script
  * first (accents and case folded as [fold] does), then numbers and signs, keeping their existing
  * order among themselves.
  */
 fun catalogSortKey(value: String): String {
-    val trimmed = value.trim()
-    val folded = fold(trimmed)
-    val startsWithLetter = trimmed.isNotEmpty() && Character.isLetter(trimmed.codePointAt(0))
+    val effective = stripLeadingMarks(value.trim())
+    val folded = fold(effective)
+    val startsWithLetter = effective.isNotEmpty() && Character.isLetter(effective.codePointAt(0))
     return (if (startsWithLetter) "0" else "1") + folded
 }
 
 fun indexLetter(name: String): String {
-    val effective = sortName(name).trim()
+    val effective = stripLeadingMarks(sortName(name).trim())
     if (effective.isEmpty() || !Character.isLetter(effective.codePointAt(0))) return "#"
     val first = fold(effective).firstOrNull() ?: return "#"
     return if (first in 'a'..'z') first.uppercase() else "#"

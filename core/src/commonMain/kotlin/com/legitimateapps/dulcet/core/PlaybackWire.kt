@@ -14,6 +14,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -133,6 +135,8 @@ public data class PlaybackResolveRequest(
     val legacyPreference: LegacyPlaybackPreference,
     val legacyTimeOffset: Duration? = null,
     val atmos: Boolean = false,
+    /** The change into this song that is asked for in its place ([DjChange.id]). */
+    val mix: String? = null,
 ) {
     // Keep the initializer exported to Swift before Atmos was added.
     public constructor(
@@ -147,6 +151,22 @@ public data class PlaybackResolveRequest(
     ) : this(
         playbackSessionId, attemptId, itemId, sourceContainer, supportsTranscodingExtension,
         deviceProfile, legacyPreference, legacyTimeOffset, atmos = false,
+    )
+
+    // And the one before mixes.
+    public constructor(
+        playbackSessionId: PlaybackSessionId,
+        attemptId: AttemptId,
+        itemId: ProviderItemId,
+        sourceContainer: AudioContainer,
+        supportsTranscodingExtension: Boolean,
+        deviceProfile: PlaybackDeviceProfile,
+        legacyPreference: LegacyPlaybackPreference,
+        legacyTimeOffset: Duration?,
+        atmos: Boolean,
+    ) : this(
+        playbackSessionId, attemptId, itemId, sourceContainer, supportsTranscodingExtension,
+        deviceProfile, legacyPreference, legacyTimeOffset, atmos, mix = null,
     )
 
     init {
@@ -277,6 +297,10 @@ internal interface PlaybackEndpointTransport {
         options: AuthenticatedEndpointRequestOptions = AuthenticatedEndpointRequestOptions(),
     ): AuthenticatedEndpointResponse
 
+    /** As [get], where a name comes more than once. */
+    suspend fun getRepeated(endpoint: String, parameters: List<Pair<String, String>>): AuthenticatedEndpointResponse =
+        throw UnsupportedOperationException(endpoint)
+
     suspend fun postJson(
         endpoint: String,
         parameters: Map<String, String>,
@@ -381,11 +405,44 @@ public sealed interface PlaybackLoadResult {
     ) : PlaybackLoadResult
 }
 
+@OptIn(ExperimentalAtomicApi::class)
+internal class KnownSourceBitRates(private val limit: Int = 8_192) {
+    private val entries = AtomicReference<Map<Pair<String, String>, Int>>(emptyMap())
+
+    fun get(providerInstanceId: String, rawId: String): Int? =
+        entries.load()[providerInstanceId to rawId]
+
+    fun remember(providerInstanceId: String, rawId: String, kbps: Int) {
+        if (providerInstanceId.isBlank() || rawId.isBlank() || kbps <= 0) return
+        rememberAll(providerInstanceId, listOf(rawId to kbps))
+    }
+
+    fun rememberAll(providerInstanceId: String, rates: Iterable<Pair<String, Int>>) {
+        if (providerInstanceId.isBlank()) return
+        val updates = rates.mapNotNull { (rawId, kbps) ->
+            if (rawId.isNotBlank() && kbps > 0) (providerInstanceId to rawId) to kbps else null
+        }
+        if (updates.isEmpty()) return
+        while (true) {
+            val current = entries.load()
+            val base = if (current.size + updates.size <= limit) current else emptyMap()
+            val next = base + updates
+            if (next == current) return
+            if (entries.compareAndSet(current, next)) return
+        }
+    }
+
+    companion object {
+        val shared = KnownSourceBitRates()
+    }
+}
+
 public class PlaybackWireClient private constructor(
     private val account: PlaybackEndpointAccount,
     private val transport: PlaybackEndpointTransport,
     private val attemptIdSource: PlaybackAttemptIdSource,
     val transcodeBudget: PlaybackTranscodeBudget,
+    private val knownBitRates: KnownSourceBitRates?,
     @Suppress("UNUSED_PARAMETER") ownsTransportLifetime: Boolean,
 ) {
     constructor(
@@ -398,6 +455,7 @@ public class PlaybackWireClient private constructor(
         transport = KtorPlaybackEndpointTransport(account, saltSource, logSink, hostResolver),
         attemptIdSource = SecurePlaybackAttemptIdSource,
         transcodeBudget = PlaybackTranscodeBudget(),
+        knownBitRates = KnownSourceBitRates.shared,
         ownsTransportLifetime = true,
     )
 
@@ -406,7 +464,8 @@ public class PlaybackWireClient private constructor(
         transport: PlaybackEndpointTransport,
         attemptIdSource: PlaybackAttemptIdSource = SecurePlaybackAttemptIdSource,
         transcodeBudget: PlaybackTranscodeBudget = PlaybackTranscodeBudget(),
-    ) : this(account, transport, attemptIdSource, transcodeBudget, true)
+        knownBitRates: KnownSourceBitRates? = null,
+    ) : this(account, transport, attemptIdSource, transcodeBudget, knownBitRates, true)
 
     /** What the server says it offers, read once. */
     internal val extensions = AtmosAdvertisement { readOpenSubsonicExtensionsOrNull() }
@@ -414,7 +473,10 @@ public class PlaybackWireClient private constructor(
     suspend fun resolve(request: PlaybackResolveRequest): PlaybackResolutionResult {
         require(request.itemId.providerInstanceId == account.providerInstanceId)
         return try {
-            if (request.supportsTranscodingExtension) {
+            if (request.mix != null) {
+                // Made for this one place. It is played as it is: any other form of it would begin late.
+                PlaybackResolutionResult.Resolved(directPlan(request, PlaybackDeliveryPath.Legacy, AudioContainer.Flac, atmos = false))
+            } else if (request.supportsTranscodingExtension) {
                 resolveExtension(request)
             } else {
                 PlaybackResolutionResult.Resolved(resolveLegacy(withoutAHintTheSourceMeets(inAFormatAPlayerKnows(request))))
@@ -713,13 +775,40 @@ public class PlaybackWireClient private constructor(
         return request.copy(legacyPreference = LegacyPlaybackPreference(format = null, maxBitRateKbps = null))
     }
 
-    internal suspend fun sourceBitRateKbps(rawId: String): Int? = try {
+    internal suspend fun sourceBitRateKbps(rawId: String): Int? {
+        knownBitRates?.get(account.providerInstanceId, rawId)?.let { return it }
+        val fetched = sourceSong(rawId)?.bitRateKbps
+        if (fetched != null) knownBitRates?.remember(account.providerInstanceId, rawId, fetched)
+        return fetched
+    }
+
+    /** What the server says of a song and of its file. Null when it did not answer, or answered for another song. */
+    internal suspend fun sourceSong(rawId: String): SourceSong? = try {
         val response = transport.get(SONG_ENDPOINT, linkedMapOf("id" to rawId))
         val envelope = parseLibraryEnvelope(response.body.decodeToString())
         val song = envelope?.takeIf { response.statusCode in 200..299 && it.status == "ok" }
             ?.payload?.get("song") as? JsonObject
-        (song?.get("id") as? JsonPrimitive)?.contentOrNull?.takeIf { it == rawId }?.let {
-            (song["bitRate"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.takeIf { kbps -> kbps > 0 }
+        song?.takeIf { (it["id"] as? JsonPrimitive)?.contentOrNull == rawId }?.let(::SourceSong)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        null
+    }
+
+    /**
+     * What the mixer has for [songs], the one playing first. Null where the server has no such thing, or doesn't answer now.
+     * [from] is the first place in the first song at which a change may begin, [gain] how loud that song is played.
+     */
+    internal suspend fun djRow(songs: List<String>, keep: Int, show: Int, from: Duration, gain: Double, mix: String?): DjRow? = try {
+        if (DjRow.VERSION !in extensions.discover()?.get(DjRow.EXTENSION).orEmpty()) null
+        else {
+            val response = transport.getRepeated(DjRow.ENDPOINT, songs.map { "song" to it } + listOf(
+                "keep" to keep.coerceIn(0, 100).toString(), "show" to show.coerceIn(0, 100).toString(),
+                "from" to from.inWholeMilliseconds.coerceAtLeast(0).toString(), "gain" to gain.coerceIn(-60.0, 20.0).toString(),
+            ) + listOfNotNull(mix?.let { "mix" to it }))
+            val envelope = parseLibraryEnvelope(response.body.decodeToString())
+            (envelope?.takeIf { response.statusCode in 200..299 && it.status == "ok" }?.payload?.get(DjRow.EXTENSION) as? JsonObject)
+                ?.let(DjRow::parse)
         }
     } catch (cancelled: CancellationException) {
         throw cancelled
@@ -744,6 +833,7 @@ public class PlaybackWireClient private constructor(
         parameters = buildMap {
             put("id", request.itemId.rawId)
             if (atmos) put("rendition", "atmos")
+            request.mix?.let { put("mix", it) }
         },
         resolutionRequest = request,
     )
@@ -782,9 +872,8 @@ public class PlaybackWireClient private constructor(
 
     private fun responseError(response: AuthenticatedEndpointResponse): DomainError? {
         val envelope = response.body.inspectSubsonicBinaryEnvelope()
-        if (response.statusCode == 429) {
-            return DomainError.Server.Busy(parseRetryAfterSeconds(response.headers.retryAfter))
-        }
+        readBusyStatus(response.statusCode, response.headers.retryAfter,
+            envelopeCode = (envelope as? SubsonicBinaryEnvelopeInspection.Error)?.code)?.let { return it }
         if (envelope is SubsonicBinaryEnvelopeInspection.Error) {
             return AccountConnectionContract.mapSubsonicError(
                 envelope.code,
@@ -792,6 +881,7 @@ public class PlaybackWireClient private constructor(
                 requestUrl = response.redactedUrl,
             )
         }
+        if (response.statusCode.isGatewayStatus) return DomainError.Server.HttpStatus(response.statusCode)
         if (response.statusCode !in 200..299) return when (response.statusCode) {
             401 -> DomainError.Auth.InvalidCredentials
             403 -> DomainError.Auth.Forbidden
@@ -855,6 +945,14 @@ internal fun RemotePlaybackWirePlan.asOriginalFileDownload(): RemotePlaybackWire
     require(path == PlaybackDeliveryPath.Legacy && endpoint == "stream" && !isTranscoded()) {
         "a download is the original file over legacy stream"
     }
+    return asDownload()
+}
+
+/** Only Dulcet Server distinguishes a saved stream from one played now. */
+internal fun RemotePlaybackWirePlan.asDownload(dulcetServer: Boolean = false): RemotePlaybackWirePlan {
+    require(path == PlaybackDeliveryPath.Legacy && endpoint == "stream") {
+        "a download uses legacy stream"
+    }
     return RemotePlaybackWirePlan(
         playbackSessionId = playbackSessionId,
         attemptId = attemptId,
@@ -865,21 +963,12 @@ internal fun RemotePlaybackWirePlan.asOriginalFileDownload(): RemotePlaybackWire
         transcode = transcode,
         contentLength = contentLength,
         endpoint = endpoint,
-        parameters = LinkedHashMap(parameters).apply { put("format", ORIGINAL_FILE_FORMAT) },
+        parameters = LinkedHashMap(parameters).apply {
+            if (!isTranscoded()) put("format", ORIGINAL_FILE_FORMAT)
+            if (dulcetServer) put("dulcetDownload", "true")
+        },
         resolutionRequest = resolutionRequest,
     )
-}
-
-/**
- * The plan a download sends (spec §14.5): `stream` with `format=raw` when the original file was
- * chosen, or the capped legacy `stream` request (`format=mp3&maxBitRate=<cap>`) when download
- * quality caps a song above its bitrate.
- */
-internal fun RemotePlaybackWirePlan.asDownload(): RemotePlaybackWirePlan {
-    require(path == PlaybackDeliveryPath.Legacy && endpoint == "stream") {
-        "a download uses legacy stream"
-    }
-    return if (isTranscoded()) this else asOriginalFileDownload()
 }
 
 /** The Subsonic API's `format` value that disables transcoding (API 1.9.0). */
@@ -917,6 +1006,9 @@ internal class KtorPlaybackEndpointTransport(
         parameters: Map<String, String>,
         options: AuthenticatedEndpointRequestOptions,
     ): AuthenticatedEndpointResponse = client.request(endpoint, parameters, options)
+
+    override suspend fun getRepeated(endpoint: String, parameters: List<Pair<String, String>>): AuthenticatedEndpointResponse =
+        client.requestRepeated(endpoint, parameters, formPost = false)
 
     override suspend fun postJson(
         endpoint: String,
@@ -1000,6 +1092,26 @@ private fun String.toPlaybackDeliveryProtocolOrNull(): PlaybackDeliveryProtocol?
     "http", "https" -> PlaybackDeliveryProtocol.HttpProgressive
     "hls" -> PlaybackDeliveryProtocol.Hls
     else -> null
+}
+
+/** One `getSong` answer, read where it is asked for and never kept. A zero or an empty text is the server not knowing. */
+internal class SourceSong(private val song: JsonObject) {
+    val bitRateKbps: Int? get() = integer("bitRate")
+    val sampleRateHz: Int? get() = integer("samplingRate")
+    val bitDepth: Int? get() = integer("bitDepth")
+    val channels: Int? get() = integer("channelCount")
+    val sizeBytes: Long? get() = number("size")
+    val year: Int? get() = integer("year")
+    val plays: Long? get() = number("playCount")
+    val genre: String? get() = text("genre")
+    val composer: String? get() = text("displayComposer")
+    val comment: String? get() = text("comment")
+    val addedAtEpochMillis: Long? get() = text("created")?.let(::parseIsoInstantMillis)
+    val playedAtEpochMillis: Long? get() = text("played")?.let(::parseIsoInstantMillis)
+
+    private fun integer(name: String): Int? = number(name)?.takeIf { it <= Int.MAX_VALUE }?.toInt()
+    private fun number(name: String): Long? = (song[name] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.takeIf { it > 0 }
+    private fun text(name: String): String? = song.requiredString(name)?.takeIf(String::isNotBlank)
 }
 
 private fun JsonObject.requiredString(name: String): String? =

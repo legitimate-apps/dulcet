@@ -168,7 +168,7 @@ DELETE FROM deletion_reconciliation WHERE server_id = ?;
 deleteSeenCacheForServer {
   DELETE FROM discover_read WHERE server_id = :server_id;
   DELETE FROM wishlist_snapshot WHERE server_id = :server_id;
-  DELETE FROM library_depth_entry WHERE server_id = :server_id AND category NOT IN ('download.mediaBinding', 'account.serverIdentity', 'download.playlist');
+  DELETE FROM library_depth_entry WHERE server_id = :server_id AND category NOT IN ('download.mediaBinding', 'account.serverIdentity', 'account.download', 'download.playlist');
   DELETE FROM my_library_item WHERE server_id = :server_id;
   DELETE FROM my_library_state WHERE server_id = :server_id;
   DELETE FROM cache_lyrics_line WHERE server_id = :server_id;

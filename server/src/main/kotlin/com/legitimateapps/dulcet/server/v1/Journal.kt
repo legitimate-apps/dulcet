@@ -21,6 +21,8 @@ class Journal(private val db: Db, dataFolder: Path) {
     private val key: ByteArray
     @Volatile var instanceId: String
         private set
+    @Volatile var serverId: String
+        private set
     @Volatile var retentionMillis: Long = DEFAULT_RETENTION
         set(value) { require(value >= 0) { "Retention cannot be negative" }; field = value }
     private val databaseBinding: String
@@ -39,19 +41,25 @@ class Journal(private val db: Db, dataFolder: Path) {
         // On every start: one cut off after the rebuild still gives the space back on the next, and a
         // disk with no room for it costs only the space.
         runCatching { db.releaseUnusedSpace() }.onFailure { log.warn("could not shrink the database file", it) }
-        val identity = db.write {
-            string("SELECT value FROM meta WHERE key='api_database_id'") ?: UUID.randomUUID().toString().also {
-                execute("INSERT INTO meta VALUES('api_database_id',?)", it)
-            }
+        val (identity, existed) = db.write {
+            string("SELECT value FROM meta WHERE key='api_database_id'")?.let { it to true }
+                ?: UUID.randomUUID().toString().also { execute("INSERT INTO meta VALUES('api_database_id',?)", it) } to false
         }
         // A copied database or data directory cannot assert continuity on a different filesystem object.
         val location = db.file.let { "${it.toRealPath()}|${Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()}" }
         databaseBinding = hash("$identity|$location|${dataFolder.toRealPath()}")
+        val saved = if (Files.exists(marker)) Files.readString(marker).split('\n') else emptyList()
         instanceId = db.read {
-            val saved = if (Files.exists(marker)) Files.readString(marker).split('\n') else emptyList()
             val continuous = saved.size >= 4 && saved[1] == databaseBinding &&
                 "${saved[2]}\n${saved[3]}".let { it == position(this) || it == string("SELECT value FROM meta WHERE key='$OPENED'") }
             (if (continuous) saved[0] else UUID.randomUUID().toString()).also { saveMarker(this, it) }
+        }
+        // Devices remember this id across moves; api-timeline stays bound to the disk for sync cursors.
+        serverId = db.write {
+            string("SELECT value FROM meta WHERE key='api_server_id'") ?: run {
+                val inherited = saved.firstOrNull()?.takeIf { existed && saved.size >= 4 && runCatching { UUID.fromString(it) }.isSuccess }
+                (inherited ?: instanceId).also { execute("INSERT INTO meta VALUES('api_server_id',?)", it) }
+            }
         }
         // The first commit below, prune()'s, takes the remembered position away together with writing the
         // file: taken away earlier, a hard stop in between would look like another database.
@@ -75,6 +83,7 @@ class Journal(private val db: Db, dataFolder: Path) {
             val next = UUID.randomUUID().toString()
             saveMarker(this, next)
             instanceId = next
+            string("SELECT value FROM meta WHERE key='api_server_id'")?.let { serverId = it }
         }
     }
     fun visibilityEpoch(): Long = db.read { string("SELECT value FROM meta WHERE key='api_visibility_epoch'")?.toLongOrNull() ?: 0L }

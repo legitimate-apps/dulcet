@@ -12,6 +12,7 @@ import SwiftUI
 struct DulcetNowPlayingBar: View {
 #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
 #endif
     private var wideCompact: Bool {
 #if os(iOS)
@@ -65,6 +66,10 @@ struct DulcetNowPlayingBar: View {
         }
         .onChange(of: store.snapshot.nowPlaying?.current.artwork.remoteReference, initial: true) { _, reference in
             warmPlayerSizeArtwork(reference)
+        }
+        .onChange(of: defersExtraArtwork) { _, _ in
+            warmNearbyArtwork(nearbyArtworkReferences)
+            warmPlayerSizeArtwork(store.snapshot.nowPlaying?.current.artwork.remoteReference)
         }
         .onDisappear {
             warmNearbyArtwork([])
@@ -377,19 +382,24 @@ struct DulcetNowPlayingBar: View {
         return references
     }
 
+    private var defersExtraArtwork: Bool {
+        store.librarySession?.isMeteredNetwork == true && scenePhase != .active
+    }
+
     private func warmPlayerSizeArtwork(_ reference: DulcetArtworkReference?) {
         playerSizeArtworkLoad?.cancel()
         playerSizeArtworkLoad = nil
-        guard let reference, store.accountConnected,
+        guard !defersExtraArtwork, let reference, store.accountConnected,
               store.cachedArtwork(reference, sizeBucket: .pixels1024, allowingOtherSizes: false) == nil else { return }
         playerSizeArtworkLoad = store.loadArtwork(reference, sizeBucket: .pixels1024) { _ in }
     }
 
     private func warmNearbyArtwork(_ references: [DulcetArtworkReference]) {
-        for reference in nearbyArtworkLoads.keys.filter({ !references.contains($0) }) {
+        let wanted = defersExtraArtwork ? [] : references
+        for reference in nearbyArtworkLoads.keys.filter({ !wanted.contains($0) }) {
             nearbyArtworkLoads.removeValue(forKey: reference)?.cancel()
         }
-        for reference in references where nearbyArtworkLoads[reference] == nil {
+        for reference in wanted where nearbyArtworkLoads[reference] == nil {
             if store.cachedArtwork(reference, sizeBucket: .pixels256) == nil {
                 nearbyArtworkLoads[reference] = store.loadArtwork(reference, sizeBucket: .pixels256) { _ in }
             }
@@ -526,12 +536,14 @@ struct DulcetNowPlayingBar: View {
     /// The line under a failed track's name. It says what the player says (§3.1): a track that
     /// played and then stopped stopped partway, and is not said to have failed to play.
     static func failureLine(for failure: DulcetFailedPlayback) -> String {
+        if let message = failure.serviceMessage { return message }
         if failure.retryLimitReached { return DulcetStrings.playbackRetryStoppedShort }
         return failure.stoppedPartway ? DulcetStrings.playbackStoppedPartwayShort : DulcetStrings.playbackFailedShort
     }
 
     /// What VoiceOver hears first for a failed track, drawn from the same distinction.
     static func failureAnnouncement(for failure: DulcetFailedPlayback) -> String {
+        if let message = failure.serviceMessage { return message }
         guard let track = failure.track else { return failureLine(for: failure) }
         return failure.stoppedPartway
             ? DulcetStrings.playbackStoppedPartway(title: track.title)
@@ -675,11 +687,7 @@ struct DulcetNowPlayingBarPlacement: ViewModifier {
     func body(content: Content) -> some View {
         insettingBar(content
             .overlay(alignment: .bottom) {
-                if drawsNotices {
-                    DulcetPlaybackNoticeRegion {
-                        DulcetPlaybackNoticeStack(notices: notices)
-                    }
-                }
+                if drawsNotices { DulcetPageBottomNotices(store: store, notices: notices) }
             }
 #if os(macOS)
             .dulcetLibraryNotices(store: store)
@@ -794,6 +802,7 @@ struct DulcetMacStandingPlayerBar: ViewModifier {
                 let column = store.pageColumn
                 ZStack {
                     if isShown {
+                        DulcetMacClicksBesideBar(barWidth: min(column.width, DulcetMetrics.macPlayerBarMaxWidth))
                         DulcetMacPlayerBar(store: store) { store.selectDestination(.nowPlaying) }
                             .modifier(DulcetGlassCapsule())
                             .frame(maxWidth: DulcetMetrics.macPlayerBarMaxWidth)
@@ -806,6 +815,71 @@ struct DulcetMacStandingPlayerBar: ViewModifier {
                 .offset(x: column.minX - origin.x, y: column.maxY - Self.height - origin.y)
                 .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy, value: isShown)
             }
+        }
+    }
+}
+
+/// Gives the clicks beside the bar to the page's rows, which show there. A Mac scroll view gives none to what stands in
+/// the room it keeps for the bar.
+///
+/// What looks for the row lies over the window's content, not in it. Inside, the search would run within SwiftUI's own:
+/// that drops a view which isn't its own, takes the click from the bar's buttons and, while the bar moves, never ends
+/// (all three OBSERVED on macOS 27).
+private struct DulcetMacClicksBesideBar: NSViewRepresentable {
+    let barWidth: CGFloat
+
+    func makeNSView(context: Context) -> Strip { Strip() }
+    func updateNSView(_ strip: Strip, context: Context) { strip.search.barWidth = barWidth }
+    static func dismantleNSView(_ strip: Strip, coordinator: ()) { strip.search.removeFromSuperview() }
+
+    /// Only says where the strip is.
+    final class Strip: NSView {
+        let search = Search()
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            search.removeFromSuperview()
+            guard let content = window?.contentView, let frame = content.superview else { return }
+            search.strip = self
+            search.frame = content.frame
+            search.autoresizingMask = [.width, .height]
+            frame.addSubview(search, positioned: .above, relativeTo: content)
+        }
+    }
+
+    final class Search: NSView {
+        weak var strip: NSView?
+        var barWidth: CGFloat = 0
+        private weak var columns: NSSplitView?
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let superview, let strip, let columns = shownColumns() else { return nil }
+            let click = superview.convert(point, to: nil)
+            let place = strip.convert(strip.bounds, to: nil)
+            guard place.contains(click), abs(click.x - place.midX) > barWidth / 2 else { return nil }
+            // What stands just above the strip belongs to the page that shows; closed pages are kept in the window too.
+            let over = NSPoint(x: click.x, y: place.maxY + 1)
+            let above = columns.hitTest(columns.superview?.convert(over, from: nil) ?? over)
+            var list = above as? NSScrollView ?? above?.enclosingScrollView
+            while let found = list, !found.convert(found.bounds, to: nil).contains(click) { list = found.enclosingScrollView }
+            guard let rows = list?.documentView, let clip = rows.superview else { return nil }
+            return rows.hitTest(clip.convert(click, from: nil))
+        }
+
+        private func shownColumns() -> NSSplitView? {
+            if let columns, columns.window === window { return columns }
+            var views = window?.contentView.map { [$0] } ?? []
+            while !views.isEmpty {
+                let view = views.removeFirst()
+                if let found = view as? NSSplitView {
+                    columns = found
+                    return found
+                }
+                views += view.subviews
+            }
+            return nil
         }
     }
 }

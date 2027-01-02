@@ -138,6 +138,19 @@ public object AndroidServerIdentity {
             }
         }
     }
+    private val downloads = java.util.concurrent.ConcurrentHashMap<String, DownloadChecks>()
+    internal fun downloadChecks(id: String): DownloadChecks = downloads.getOrPut(id) { DownloadChecks() }
+
+    public fun rememberDownloadAccess(context: Context, id: String, allowed: Boolean) {
+        runCatching {
+            val store = DulcetDriverFactory(context.applicationContext).openDulcetDatabase()
+            try { DownloadAccess(store.database.libraryDepthQueries, id).remember(allowed) }
+            finally { store.close() }
+        }
+        downloadChecks(id).answered(allowed)
+        AndroidDownloadController.downloadAccessChanged(id, allowed)
+    }
+
     public fun accept(context: Context, providerInstanceId: String, identity: String, continuesSavedAccount: Boolean = false) {
         val generation = synchronized(validationLock) {
             if (!continuesSavedAccount || providerInstanceId in rejected) retireAuthorization(providerInstanceId)

@@ -3,6 +3,11 @@
      (spec §16.14, §16.15). Words the person sees are "Available offline", "Downloaded" and
      "Not available offline"; never "cached" or "sync". -->
 <resources>
+    <string name="service_playback_unavailable">%1$s couldn’t play this song. Try again shortly.</string>
+    <string name="service_playback_busy">%1$s is busy. Try again shortly.</string>
+    <string name="service_playback_elsewhere">%1$s is already playing on another device. Stop it there and try again.</string>
+    <string name="service_playback_sign_in">Reconnect %1$s in Streaming Services.</string>
+    <string name="service_playback_account">Check your %1$s account in Streaming Services.</string>
     <string name="now_playing_failed">Playback failed. Check your connection, then press Play to try again.</string>
     <string name="library_seen_at">Last\u00A0updated\u00A0%1$s</string>
     <string name="library_seen_unknown_age">Showing what this device had saved, age unknown</string>
@@ -178,6 +183,7 @@
     <string name="playlist_smart">Smart Playlist</string>
     <string name="playlist_publish">Add to Server Library</string>
     <string name="playlist_unpublish">Remove from Server Library</string>
+    <string name="playlist_unpublished">Removed from Server Library.</string>
     <string name="playlist_read_only">Read-only</string>
     <string name="playlist_read_only_owner">%1$s\'s playlist</string>
     <string name="playlist_edit_invalid">That change can\'t be made.</string>
@@ -346,6 +352,7 @@
     <string name="library_sorted_device">Sorted and filtered on this device.</string>
     <string name="library_depth_save_failed">Couldn’t save this Library choice on this device. Try the change again.</string>
     <string name="offline_storage_title">Offline music</string>
+    <string name="offline_downloads_off">Downloads are turned off for your account.</string>
     <string name="offline_automatic_downloads">Automatic downloads</string>
     <string name="offline_automatic_off_title">Turn off automatic downloads?</string>
     <string name="offline_automatic_off_action">Turn off</string>
@@ -395,6 +402,11 @@
     <string name="car_library">Library</string>
     <string name="car_radio">Radio</string>
     <string name="station_create">Create Station</string>
+    <string name="streaming_hint_more">%1$s and more</string>
+    <string name="streaming_hint_station">Hear new songs on this station</string>
+    <string name="streaming_hint_connect">Connect a streaming service</string>
+    <string name="radio_discovery">Discovery</string>
+    <string name="radio_made_for_you">Made for You</string>
     <string name="radio_none">No Stations Yet</string>
     <string name="radio_paused">Paused</string>
     <string name="radio_nothing">%1$s has nothing to play right now.</string>

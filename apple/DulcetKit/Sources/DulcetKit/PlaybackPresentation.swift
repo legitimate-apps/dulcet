@@ -47,9 +47,12 @@ public struct DulcetPlaybackSource: Sendable, Hashable {
     /// The source's own id; nil for `library` and `search`, which have none.
     public let id: DulcetProviderItemID?
 
-    public init(kind: DulcetPlaybackQueueSourceKind, id: DulcetProviderItemID?) {
+    public let playlistCopy: Int?
+
+    public init(kind: DulcetPlaybackQueueSourceKind, id: DulcetProviderItemID?, playlistCopy: Int? = nil) {
         self.kind = kind
         self.id = id
+        self.playlistCopy = playlistCopy
     }
 
     /// Similar-song playback is not the seed artist's own Play or Shuffle collection.
@@ -112,6 +115,8 @@ public struct DulcetPlaybackQueueIntent: Sendable, Hashable {
     public let sourceID: DulcetProviderItemID?
     public let sourceDisplayName: String
     public let startIndex: Int?
+    /// Somebody tapped the song at `startIndex` itself, rather than Play on the whole list.
+    public let isSongChosen: Bool
     public let shuffle: Bool
     /// Set when the tracks are a station's first songs: the queue then grows from it.
     public let station: DulcetStationQueue?
@@ -122,10 +127,12 @@ public struct DulcetPlaybackQueueIntent: Sendable, Hashable {
         sourceID: DulcetProviderItemID?,
         sourceDisplayName: String,
         startIndex: Int?,
+        isSongChosen: Bool? = nil,
         shuffle: Bool,
         station: DulcetStationQueue? = nil
     ) {
         self.station = station
+        self.isSongChosen = isSongChosen ?? ((startIndex ?? 0) > 0)
         self.tracks = tracks
         self.sourceKind = sourceKind
         self.sourceID = sourceID
@@ -167,6 +174,7 @@ public struct DulcetFailedPlayback: Sendable, Hashable {
     /// The queue entry and the attempt that failed, when the controller has them.
     public let queueEntryID: String?
     public let attemptID: String?
+    private let serverCode: Int?
 
     public init(
         track: DulcetTrack?,
@@ -175,7 +183,8 @@ public struct DulcetFailedPlayback: Sendable, Hashable {
         stoppedPartway: Bool = false,
         retryLimitReached: Bool = false,
         queueEntryID: String? = nil,
-        attemptID: String? = nil
+        attemptID: String? = nil,
+        serverCode: Int? = nil
     ) {
         self.track = track
         self.canSkip = canSkip
@@ -184,6 +193,19 @@ public struct DulcetFailedPlayback: Sendable, Hashable {
         self.retryLimitReached = retryLimitReached
         self.queueEntryID = queueEntryID
         self.attemptID = attemptID
+        self.serverCode = serverCode
+    }
+
+    var serviceMessage: String? {
+        guard let name = track?.streamed?.serviceName else { return nil }
+        return switch serverCode {
+        case 91: DulcetStrings.dynamicFormatted("service.playback.unavailable", fallback: "%@ couldn’t play this song. Try again shortly.", name)
+        case 92: DulcetStrings.dynamicFormatted("service.playback.busy", fallback: "%@ is busy. Try again shortly.", name)
+        case 93: DulcetStrings.dynamicFormatted("service.playback.elsewhere", fallback: "%@ is already playing on another device. Stop it there and try again.", name)
+        case 94: DulcetStrings.dynamicFormatted("service.playback.signIn", fallback: "Reconnect %@ in Streaming Services.", name)
+        case 95: DulcetStrings.dynamicFormatted("service.playback.account", fallback: "Check your %@ account in Streaming Services.", name)
+        default: nil
+        }
     }
 
     /// Which failure this is, apart from what can be done about it: the entry and the attempt
@@ -295,6 +317,9 @@ public protocol DulcetPlaybackControlling: AnyObject {
     func setServerAvailable(_ available: Bool)
     /// The server answers after a silence: what waits for its next try is asked for at once.
     func serverAnswersAgain()
+    /// Sends waiting offline plays once when the app returns to the foreground.
+    func drainPendingPlays()
+    func retirePlayDelivery(serverID: String) async
     /// Whether the app has just opened and is still signing in to the saved account. A song asked
     /// for meanwhile waits for the sign-in instead of failing. `triesAgain`: it ended because the
     /// server did not answer, and will be tried again; what already waits goes on waiting.
@@ -320,6 +345,8 @@ public extension DulcetPlaybackControlling {
     func setNetworkAvailable(_ available: Bool) {}
     func setServerAvailable(_ available: Bool) {}
     func serverAnswersAgain() {}
+    func drainPendingPlays() {}
+    func retirePlayDelivery(serverID: String) async {}
     func setConnectionPending(_ pending: Bool, triesAgain: Bool) {}
     func localMediaChanged() {}
     func rejectServerIdentity() { setServerAvailable(false) }

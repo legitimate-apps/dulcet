@@ -31,6 +31,8 @@ enum DulcetMetrics {
 #if os(tvOS)
     static let joinPageWidth: CGFloat = 1000
     static let joinSquareSize: CGFloat = 340
+    /// Read from the sofa, so larger than the one a new television shows beside its form.
+    static let servicesSquareSize: CGFloat = 480
     static let joinDigitsSize: CGFloat = 88
 #else
     static let joinPageWidth: CGFloat = 420
@@ -48,6 +50,10 @@ enum DulcetMetrics {
     static let joinBoxSize = CGSize(width: 48, height: 60)
     static let joinBoxDigitSize: CGFloat = 30
     static let joinBoxCornerRadius: CGFloat = 10
+    /// AutoPlay and DJ mode, in Up Next's header.
+    static let queueSwitchSize: CGFloat = 36
+    /// One of the two discs between songs that are mixed.
+    static let queueJointSize: CGFloat = 7
     /// A form on a television, in the middle of the screen.
     static let tvFormWidth: CGFloat = 1200
     static let sidebarMinWidth: CGFloat = 210
@@ -93,6 +99,18 @@ enum DulcetMetrics {
 extension DulcetMetrics {
     /// The disc of a one-tap control on a cover or at the end of a row; its hit area is `minimumTouchTarget`.
     static let coverButtonSize: CGFloat = 30
+    /// The hint to connect a streaming service: covers laid over one another, on the player's cover and above the small player.
+    static let serviceHintCoverSize: CGFloat = 48
+    static let serviceHintCoverOverlap: CGFloat = 15
+    static let serviceHintSmallCoverSize: CGFloat = 42
+    static let serviceHintSmallCoverOverlap: CGFloat = 17
+    static let serviceHintCoverRing: CGFloat = 2
+    static let serviceHintCornerRadius: CGFloat = 22
+    static let serviceHintWordsWidth: CGFloat = 108
+    /// On a cover smaller than the first, the hint stands past its edges, as wide as the second.
+    static let serviceHintSmallestCover: CGFloat = 240
+    static let serviceHintWidthPastCover: CGFloat = 300
+    static let serviceHintMaxWidth: CGFloat = 460
 
     /// Corner radius for square artwork drawn `size` points wide. One fixed 12 pt radius turned a
     /// 28 pt thumbnail into a circle, the shape Dulcet keeps for artists. Artists stay `Circle()`.
@@ -125,8 +143,13 @@ extension DulcetMetrics {
     /// The sign on a playlist that is only an idea yet, as a share of its cover, up to `coverButtonSize`.
     static let ideaSignShare: CGFloat = 0.36
     /// The dots around a playlist while it is being made, and the distance from one to the next.
+#if os(tvOS)
+    static let outlineDotSize: CGFloat = 5
+    static let outlineDotSpacing: CGFloat = 14
+#else
     static let outlineDotSize: CGFloat = 3
     static let outlineDotSpacing: CGFloat = 8
+#endif
     /// The circle at the top of the page of an artist without a photo.
     static let artistPlainArtworkSize: CGFloat = 140
     /// Play and Shuffle over a list keep to the width of a phone on iPad.
@@ -238,6 +261,9 @@ extension DulcetMetrics {
     static let macPickerSheetSize = CGSize(width: 480, height: 520)
     /// The Mac's page of people is as high as what is on it, up to this.
     static let macPeopleSheetMaxHeight: CGFloat = 640
+    /// Get Info on the Mac.
+    static let macSongInfoWidth: CGFloat = 420
+    static let macSongInfoCover: CGFloat = 88
     /// The rules of a smart playlist on the Mac: one rule to a line.
     static let macRulesSheetSize = CGSize(width: 600, height: 560)
     /// In a rule, a number of up to six digits, before Dynamic Type scaling, and what is typed into on iPhone and iPad.
@@ -984,12 +1010,15 @@ struct DulcetArtworkView: View {
     var onPicture: (() -> Void)? = nil
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.scenePhase) private var scenePhase
     @State private var decodedImage: CGImage?
     @State private var decodedReference: DulcetArtworkReference?
     @State private var operation: (any DulcetArtworkFetchOperation)?
     @State private var loadGeneration = 0
     @State private var retryTask: Task<Void, Never>?
     @State private var loadFinished = false
+    /// The last answer was that there is no picture. What stands in for it stays while it is asked for once more.
+    @State private var hasNoPicture = false
     /// A lazy grid keeps every tile it has drawn, with its state, long after the tile scrolled
     /// away. A tile out of sight therefore holds no picture: the bounded
     /// ``DulcetArtworkMemoryCache`` keeps the recent ones for the way back.
@@ -1022,6 +1051,12 @@ struct DulcetArtworkView: View {
             if showsBorder {
                 RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous)
                     .stroke(.white.opacity(0.16), lineWidth: 1)
+            } else if roundsCorners, role == .cover {
+#if !os(tvOS)
+                // A white cover on a white page, or a black one on black, has an edge.
+                RoundedRectangle(cornerRadius: DulcetMetrics.artworkCornerRadius(forSize: size), style: .continuous)
+                    .strokeBorder(Color.dulcetSeparator, lineWidth: 1 / displayScale)
+#endif
             }
         }
         .saturation(muted ? 0.28 : 1)
@@ -1031,6 +1066,7 @@ struct DulcetArtworkView: View {
             startLoading()
         }
         .onChange(of: loadIdentity) { _, _ in if isOnScreen { startLoading() } }
+        .onChange(of: defersRemoteLoad) { _, deferred in if !deferred && isOnScreen { startLoading() } }
         .onDisappear {
             cancelLoading()
             isOnScreen = false
@@ -1100,7 +1136,7 @@ struct DulcetArtworkView: View {
 
     /// There may be a picture, and nobody knows yet: neither it nor the word that there is none has come.
     private var isComing: Bool {
-        artwork.remoteReference != nil && !showsStockPicture && !(loadFinished && isNearViewport)
+        artwork.remoteReference != nil && !showsStockPicture && !hasNoPicture && !(loadFinished && isNearViewport)
     }
 
     /// The server sent its stock picture for this reference.
@@ -1114,10 +1150,17 @@ struct DulcetArtworkView: View {
         DulcetUIProofMarkers.record("artwork-\(image == nil ? "placeholder" : "image"):\(outcome)")
     }
 
+    private var defersRemoteLoad: Bool {
+        scenePhase == .background && store.librarySession?.isMeteredNetwork == true
+    }
+
     private func startLoading() {
         cancelLoading()
         loadFinished = false
-        if decodedReference != artwork.remoteReference { decodedImage = nil }
+        if decodedReference != artwork.remoteReference {
+            decodedImage = nil
+            hasNoPicture = false
+        }
         decodedReference = artwork.remoteReference
         if let reference = artwork.remoteReference, !reference.isSong,
            let cached = store.cachedArtwork(reference, sizeBucket: sizeBucket, allowingOtherSizes: false) {
@@ -1126,8 +1169,14 @@ struct DulcetArtworkView: View {
             onPicture?()
             return
         }
-        guard artwork.remoteReference != nil else {
+        guard let reference = artwork.remoteReference else {
             loadFinished = true
+            return
+        }
+        if defersRemoteLoad {
+            if let cached = store.cachedArtwork(reference, sizeBucket: sizeBucket) {
+                decodedImage = isNearViewport ? cached : nil
+            }
             return
         }
         load(attempt: 0)
@@ -1143,6 +1192,7 @@ struct DulcetArtworkView: View {
             switch outcome {
             case .loaded, .loadedFromOtherSize:
                 decodedReference = reference
+                hasNoPicture = false
                 // A made cover is a picture to show, but a collage looks for a real one first.
                 if let onNoPicture, store.isMadeCover(reference) {
                     Task { @MainActor in
@@ -1177,6 +1227,7 @@ struct DulcetArtworkView: View {
                 }
             case .unavailable, .failed:
                 loadFinished = true
+                hasNoPicture = true
                 if let onNoPicture {
                     Task { @MainActor in
                         guard generation == loadGeneration else { return }

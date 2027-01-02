@@ -119,8 +119,10 @@ public class AndroidArtworkRepository internal constructor(
         withContext(Dispatchers.IO) {
             val authorization = AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
                 ?: return@withContext null
-            val result = fetcher.fetch(ArtworkFetchRequest(account.providerInstanceId, key, bucket,
-                account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp))
+            val result = fetcher.fetchWhenReady(ArtworkFetchRequest(account.providerInstanceId, key, bucket,
+                account.normalizedBaseUrl, account.username, account.password, account.allowLocalHttp)) {
+                authorization == AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)
+            }
             currentCoroutineContext().ensureActive()
             if (authorization != AndroidServerIdentity.authorizationEpoch(account.providerInstanceId)) return@withContext null
             when (result) {

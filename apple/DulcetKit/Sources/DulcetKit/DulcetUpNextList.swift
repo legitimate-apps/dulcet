@@ -68,8 +68,12 @@ public struct DulcetUpNextSection: View {
     var lift: DulcetQueueLift?
 #endif
 
+    /// DJ mode: the rows that are mixed into, and for how long.
+    private let joints: [DulcetQueueEntryID: TimeInterval]
+
     public init(nowPlaying: DulcetNowPlaying?, onEdit: @escaping (DulcetQueueEditIntent) -> Void, autoplay: DulcetAutoplayToggle? = nil) {
         self.autoplay = autoplay
+        joints = nowPlaying?.dj?.mixed ?? [:]
         model = DulcetUpNextModel(nowPlaying: nowPlaying)
         self.onEdit = onEdit
     }
@@ -122,15 +126,15 @@ public struct DulcetUpNextSection: View {
             row(entry, offset: offset)
         }
         .onMove { source, destination in
-            let moves = model.moveIntents(fromOffsets: source, toOffset: destination)
-            if !moves.isEmpty { DulcetHaptic.reorder.play() }
-            moves.forEach(onEdit)
+            guard let move = model.moveIntent(fromOffsets: source, toOffset: destination) else { return }
+            DulcetHaptic.reorder.play()
+            onEdit(move)
         }
 #if os(macOS)
         .onDelete { offsets in
-            let removals = model.removeIntents(atOffsets: offsets)
-            if !removals.isEmpty { DulcetHaptic.remove.play() }
-            removals.forEach(onEdit)
+            guard let removal = model.removeIntent(atOffsets: offsets) else { return }
+            DulcetHaptic.remove.play()
+            onEdit(removal)
         }
         .deleteDisabled(dynamicTypeSize.isAccessibilitySize)
 #endif
@@ -241,8 +245,8 @@ public struct DulcetUpNextSection: View {
     private func observeRowFrames() {
         guard let drag = handleDrag else { return }
         var current: [Int: CGRect] = [:]
-        for (index, id) in drag.entryIDs.enumerated() {
-            if let frame = rowFrames[id] { current[index] = frame }
+        for (id, frame) in rowFrames {
+            if let index = drag.indicesByID[id] { current[index] = frame }
         }
         handleDrag?.observe(currentFrames: current)
     }
@@ -292,9 +296,10 @@ public struct DulcetUpNextSection: View {
             moreIdentifier: "dulcet.upNext.more.\(offset)",
             onActivate: { onEdit(model.jumpIntent(to: entry)) },
             entryID: entry.id,
+            together: joints[entry.id],
             menuActions: {
 #if os(macOS)
-                DulcetMacQueueMenu(entries: [entry], removes: true, onEdit: onEdit)
+                DulcetMacQueueMenu(entries: chosen.menuEntries(for: entry, in: model), removes: true, onEdit: onEdit)
 #else
                 rowActions(entry, offset: offset)
 #endif
@@ -423,6 +428,19 @@ private struct DulcetQueueHeader: View {
     let onEdit: (DulcetQueueEditIntent) -> Void
     @State private var confirmingClear = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(DulcetPresentationStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Where the finger has the dial.
+    @State private var dialAmount: Int?
+    /// The dial and the songs below it move as one, so the header's height changes in an animation of its own.
+    @State private var showsDial: Bool?
+
+    /// Nil where nobody mixes for this server. A station goes its own way.
+    private var dj: DulcetDJ? {
+        store.snapshot.nowPlaying?.dj == nil || model.isStation ? nil : store.listening?.dj
+    }
+
+    private var mixes: Bool { dj != nil && showsDial ?? (dj?.isOn == true) }
 
     var body: some View {
             VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
@@ -436,6 +454,18 @@ private struct DulcetQueueHeader: View {
                         // In a narrow column the title gives way, never the buttons' words.
                         headerActions.fixedSize()
                     }
+                }
+#if !os(tvOS)
+                if let dj, mixes {
+                    DulcetDJDial(dj: dj, shown: $dialAmount, set: store.setDJ)
+                        // Gone before the first song arrives in its place, and there only once the songs have left it.
+                        .transition(.asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.12)), removal: .opacity.animation(.easeOut(duration: 0.1))))
+                }
+#endif
+            }
+            .onChange(of: dj?.isOn == true, initial: true) { _, isOn in
+                if showsDial == nil { showsDial = isOn } else {
+                    withAnimation(reduceMotion ? nil : .snappy) { showsDial = isOn }
                 }
             }
             .textCase(nil)
@@ -453,7 +483,8 @@ private struct DulcetQueueHeader: View {
 #else
                 .font(.headline)
 #endif
-            if let line = goesOnByItself ? DulcetQueueStrings.autoPlayingSimilar : model.sourceDisplayName.map(DulcetQueueStrings.playingFrom) {
+            if let line = mixes ? DulcetDJStrings.says(dialAmount ?? dj?.amount ?? 0)
+                : goesOnByItself ? DulcetQueueStrings.autoPlayingSimilar : model.sourceDisplayName.map(DulcetQueueStrings.playingFrom) {
                 Text(line)
                     .font(.caption)
                     .dulcetForeground(.primaryTextOnWindow)
@@ -482,14 +513,11 @@ private struct DulcetQueueHeader: View {
                 EditButton().accessibilityIdentifier("dulcet.upNext.edit")
 #endif
             }
+            if let dj { DulcetDJButton(dj: dj, set: store.setDJ) }
             // A station never runs out, so AutoPlay has nothing to do while one plays.
             if let autoplay, !model.isStation {
                 Button { autoplay.set(!autoplay.isOn) } label: {
-                    Image(systemName: "infinity")
-                        .frame(minWidth: 36, minHeight: 36)
-#if !os(tvOS)
-                        .background(autoplay.isOn ? Color.primary.opacity(0.12) : .clear, in: Circle())
-#endif
+                    Image(systemName: "infinity").dulcetQueueSwitch(isOn: autoplay.isOn)
                 }
 #if os(tvOS)
                 // Off rests bare and on holds the plate, in Apple TV's one focus treatment.
@@ -626,9 +654,9 @@ struct DulcetAutoplaySection: View {
             row(entry, offset: offset)
         }
         .onDelete { offsets in
-            let removals = model.removeAutoplayIntents(atOffsets: offsets)
-            if !removals.isEmpty { DulcetHaptic.remove.play() }
-            removals.forEach(onEdit)
+            guard let removal = model.removeIntent(atOffsets: offsets, autoplay: true) else { return }
+            DulcetHaptic.remove.play()
+            onEdit(removal)
         }
         #else
         ForEach(Array(model.autoplay.enumerated()), id: \.element.id) { offset, entry in
@@ -651,7 +679,7 @@ struct DulcetAutoplaySection: View {
             entryID: entry.id,
             menuActions: {
 #if os(macOS)
-                DulcetMacQueueMenu(entries: [entry], removes: true, onEdit: onEdit)
+                DulcetMacQueueMenu(entries: chosen.menuEntries(for: entry, in: model), removes: true, onEdit: onEdit)
 #else
                 Section {
                     Button(DulcetQueueStrings.remove, systemImage: "minus.circle", role: .destructive) { removeAutoplay(offset: offset) }
@@ -705,9 +733,9 @@ struct DulcetAutoplaySection: View {
     }
 
     private func removeAutoplay(offset: Int) {
-        let removals = model.removeAutoplayIntents(atOffsets: IndexSet(integer: offset))
-        if !removals.isEmpty { DulcetHaptic.remove.play() }
-        withAnimation(.snappy) { removals.forEach(onEdit) }
+        guard let removal = model.removeIntent(atOffsets: [offset], autoplay: true) else { return }
+        DulcetHaptic.remove.play()
+        withAnimation(.snappy) { onEdit(removal) }
     }
 }
 
@@ -758,7 +786,10 @@ public struct DulcetUpNextList: View {
     /// The rows chosen, as in Music's Playing Next: a click chooses one, Shift and Command several.
     @State private var selection: Set<DulcetQueueEntryID> = []
     @FocusState private var hasKeyboard: Bool
+    @State private var listID = UUID()
     @Environment(\.controlActiveState) private var controlActiveState
+    @Environment(\.dulcetShowsLibrary) private var showsLibrary
+    @Environment(DulcetPresentationStore.self) private var store: DulcetPresentationStore?
 #endif
 
     public init(
@@ -854,10 +885,13 @@ public struct DulcetUpNextList: View {
     private var list: some View {
         let model = DulcetUpNextModel(nowPlaying: nowPlaying)
         let entries = model.upcoming + model.autoplay + model.recentHistory
+        let picked = chosen.hasKeyboard ? entries.filter { selection.contains($0.id) } : []
         return List(selection: $selection) { sections }
             .listStyle(.plain)
             .background { DulcetMacListKeepsOwnFill() }
             .focused($hasKeyboard)
+            .onChange(of: picked.map(\.id), initial: true) { tellSongMenu(picked, removes: !picked.contains(where: model.history.contains)) }
+            .onDisappear { store?.songSelection.leaveQueue(listID) }
             .contextMenu(forSelectionType: DulcetQueueEntryID.self) { ids in
                 let chosen = entries.filter { ids.contains($0.id) }
                 if !chosen.isEmpty {
@@ -869,11 +903,20 @@ public struct DulcetUpNextList: View {
             .dulcetSongShareHost(pointsAtMouse: true)
             .onDeleteCommand {
                 let removed = (model.upcoming + model.autoplay).filter { selection.contains($0.id) }
-                if !removed.isEmpty { DulcetHaptic.remove.play() }
-                removed.forEach { onEdit(.remove($0.id)) }
+                guard !removed.isEmpty else { return }
+                DulcetHaptic.remove.play()
+                onEdit(.removeEntries(removed.map(\.id)))
             }
             .onChange(of: entries.map(\.id)) { _, ids in selection.formIntersection(ids) }
             .accessibilityIdentifier("dulcet.upNext")
+    }
+
+    private func tellSongMenu(_ picked: [DulcetQueueEntry], removes: Bool) {
+        guard let store else { return }
+        guard let first = picked.first else { return store.songSelection.leaveQueue(listID) }
+        store.songSelection.choose(inQueue: .init(list: listID, rows: picked.map(\.id), song: first.track.id) { [onEdit, showsLibrary] in
+            AnyView(DulcetMacQueueMenu(entries: picked, removes: removes, onEdit: onEdit).environment(\.dulcetShowsLibrary, showsLibrary))
+        })
     }
 
     private var chosen: DulcetMacQueueChoice {
@@ -974,7 +1017,7 @@ public struct DulcetUpNextList: View {
         if let entry = lift.entry {
             DulcetPlayerQueueRow(
                 track: entry.track,
-                sourceDisplayName: DulcetUpNextModel(nowPlaying: nowPlaying).sourceDisplayName,
+                sourceDisplayName: nowPlaying?.sourceDisplayName,
                 accessibilityLayout: false,
                 isEditing: false,
                 activationIdentifier: "dulcet.upNext.lifted",
@@ -1150,7 +1193,7 @@ extension View {
 
 /// The playback feedback's notices on screen now, handed down to the page that draws them.
 struct DulcetPlaybackNotices: Equatable {
-    var showingRefusal = false
+    var refusal: String?
     var skipMessage: String?
     /// Play Next or Add to Queue took (the brief confirmation).
     var confirmation: DulcetQueueEditConfirmation?
@@ -1171,7 +1214,7 @@ private struct DulcetPlaybackFeedback: ViewModifier {
     let store: DulcetPresentationStore
     let isActive: Bool
     let drawsNotices: Bool
-    @State private var showingRefusal = false
+    @State private var refusal: String?
     @State private var refusalHideTask: Task<Void, Never>?
     @State private var skipMessage: String?
     @State private var skipHideTask: Task<Void, Never>?
@@ -1180,7 +1223,7 @@ private struct DulcetPlaybackFeedback: ViewModifier {
 
     func body(content: Content) -> some View {
         let notices = DulcetPlaybackNotices(
-            showingRefusal: showingRefusal,
+            refusal: refusal,
             skipMessage: skipMessage,
             confirmation: confirmation
         )
@@ -1196,13 +1239,14 @@ private struct DulcetPlaybackFeedback: ViewModifier {
             }
             .onChange(of: store.snapshot.refusedQueueEdits) { previous, current in
                 guard isActive, current > previous else { return }
-                AccessibilityNotification.Announcement(DulcetStrings.queueEditRefused).post()
-                withAnimation(.easeInOut(duration: 0.2)) { showingRefusal = true }
+                let words = store.refusedEditWords
+                AccessibilityNotification.Announcement(words).post()
+                withAnimation(.easeInOut(duration: 0.2)) { refusal = words }
                 refusalHideTask?.cancel()
                 refusalHideTask = Task { @MainActor in
                     try? await Task.sleep(for: .seconds(3))
                     guard !Task.isCancelled else { return }
-                    withAnimation(.easeInOut(duration: 0.2)) { showingRefusal = false }
+                    withAnimation(.easeInOut(duration: 0.2)) { refusal = nil }
                 }
             }
             .onChange(of: store.snapshot.queueEditConfirmation) { previous, current in
@@ -1280,8 +1324,8 @@ struct DulcetPlaybackNoticeStack: View {
 
     var body: some View {
         VStack(spacing: DulcetSpacing.xs) {
-            if notices.showingRefusal {
-                DulcetPlaybackNotice(text: DulcetStrings.queueEditRefused, systemImage: "exclamationmark.circle")
+            if let refusal = notices.refusal {
+                DulcetPlaybackNotice(text: refusal, systemImage: "exclamationmark.circle")
                     .accessibilityIdentifier("dulcet.queue.edit-refused")
             }
             if let confirmation = notices.confirmation {

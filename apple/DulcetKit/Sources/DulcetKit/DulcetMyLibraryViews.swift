@@ -452,6 +452,8 @@ struct DulcetMyLibrarySectionPage: View {
 #endif
     }
 
+    private var category: String { "myLibrary.\(section.rawValue)" }
+
     /// Nothing to put in order yet.
     private var isEmpty: Bool {
         guard let library = store.librarySession?.myLibrary else { return true }
@@ -461,6 +463,11 @@ struct DulcetMyLibrarySectionPage: View {
         case .songs: library.songs.isEmpty
         default: false
         }
+    }
+
+    private var emptiedByFilter: DulcetReaderEmptyState? {
+        guard isEmpty, let session = store.librarySession, !session.myLibrary.isFillingFirst else { return nil }
+        return session.emptiedByFilter(ofCategory: category)
     }
 
     private var picked: some View {
@@ -490,7 +497,7 @@ struct DulcetMyLibrarySectionPage: View {
                                 if section == .songs && !library.songs.isEmpty {
                                     let songs = library.songs.compactMap(\.playableTrack).filter { $0.availability == .playable }
                                     DulcetListPlayActions(identifier: "dulcet.myLibrary", isEnabled: !songs.isEmpty) {
-                                        if let first = songs.first { store.playSong(first, inMyLibrary: songs, sourceName: DulcetLibraryPlace.myLibrary.title) }
+                                        if let first = songs.first { store.playSong(first, inMyLibrary: songs, sourceName: DulcetLibraryPlace.myLibrary.title, isChosen: false) }
                                     } shuffle: {
                                         store.playReaderTracks(songs, shuffle: true, sourceKind: .library, sourceID: nil,
                                                                sourceName: DulcetLibraryPlace.myLibrary.title)
@@ -549,11 +556,11 @@ struct DulcetMyLibrarySectionPage: View {
 #endif
         .accessibilityIdentifier("dulcet.myLibrary.sectionPage.\(section.rawValue)")
 #if !os(tvOS)
-        .dulcetPageBarItem(.sort, isShown: section != .recent && section != .playlists && !isEmpty) {
+        .dulcetPageBarItem(.sort, isShown: section != .recent && section != .playlists && (!isEmpty || emptiedByFilter != nil)) {
 #if os(macOS)
-            DulcetMacListOrderMenu(category: "myLibrary.\(section.rawValue)", offered: offeredOrders)
+            DulcetMacListOrderMenu(category: category, offered: offeredOrders)
 #else
-            DulcetListFilterMenu(category: "myLibrary.\(section.rawValue)")
+            DulcetListFilterMenu(category: category)
 #endif
         }
 #endif
@@ -575,17 +582,20 @@ struct DulcetMyLibrarySectionPage: View {
 
 #if os(tvOS)
     private var tvControls: AnyView? {
-        guard section != .recent, !isEmpty else { return nil }
+        guard section != .recent, !isEmpty || emptiedByFilter != nil else { return nil }
         return AnyView(HStack(spacing: DulcetSpacing.sm) {
             if section == .songs { DulcetMyLibraryShuffle(songs: store.librarySession?.myLibrary.songs ?? []) }
-            DulcetLibraryCategoryControls(category: "myLibrary.\(section.rawValue)", offered: offeredOrders)
+            DulcetLibraryCategoryControls(category: category, offered: offeredOrders)
         })
     }
 #endif
 
     @ViewBuilder private func collection(_ library: DulcetMyLibrarySnapshot, width: CGFloat, height: CGFloat) -> some View {
 #if os(macOS)
-        if section == .albums, library.albums.isEmpty, !library.isFillingFirst {
+        if let state = emptiedByFilter {
+            DulcetStateMessage(symbol: state.systemImage, title: state.title, action: state.action)
+                .embeddedInScrollingPage()
+        } else if section == .albums, library.albums.isEmpty, !library.isFillingFirst {
             nothingYet(DulcetStrings.noAlbums, buttonTitle: DulcetStrings.browseServerAlbums,
                        identifier: "dulcet.myLibrary.albums.browse") { store.showServerAlbums() }
         } else if section == .artists, library.artists.isEmpty, !library.isFillingFirst {
@@ -616,7 +626,10 @@ struct DulcetMyLibrarySectionPage: View {
 
 #if os(iOS)
     @ViewBuilder private func rows(_ library: DulcetMyLibrarySnapshot, width: CGFloat, height: CGFloat) -> some View {
-        if let nothing = nothing(in: library) {
+        if let state = emptiedByFilter {
+            DulcetStateMessage(symbol: state.systemImage, title: state.title, action: state.action)
+                .embeddedInList(pageHeight: height)
+        } else if let nothing = nothing(in: library) {
             if !library.isFillingFirst {
                 DulcetStateMessage(
                     symbol: section.symbolName,
@@ -651,7 +664,10 @@ struct DulcetMyLibrarySectionPage: View {
             DulcetMyLibraryCollection(library: library, section: section, width: width)
         }
 #else
-        if section == .songs && library.songs.isEmpty && !library.isFillingFirst {
+        if let state = emptiedByFilter {
+            DulcetStateMessage(symbol: state.systemImage, title: state.title, action: state.action)
+                .embeddedInScrollingPage()
+        } else if section == .songs && library.songs.isEmpty && !library.isFillingFirst {
             DulcetStateMessage(symbol: "music.note", title: DulcetStrings.readerEmptyList,
                                accessibilityIdentifier: "dulcet.myLibrary.songs.empty")
                 .embeddedInScrollingPage()

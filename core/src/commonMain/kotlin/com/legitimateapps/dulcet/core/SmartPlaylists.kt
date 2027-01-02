@@ -32,7 +32,7 @@ internal fun smartPlaylists(cacheText: String?): Map<String, Boolean> =
  * changing it takes a connection. Everything else about one is as with any playlist. The rules pass through here as the
  * text they are: the server works them out, and the sheet that changes them reads them.
  */
-internal class SmartPlaylists(private val reader: LibraryReader, private val store: DiscoverStore, private val formPost: Boolean) {
+internal class SmartPlaylists(private val reader: LibraryReader, private val store: DiscoverStore, private val formPost: () -> Boolean) {
     /** Whether this server keeps playlists to rules. While it can't be asked, what it said last. */
     suspend fun isOffered(): Boolean = try {
         val offered = 1 in reader.readOpenSubsonicExtensions()[EXTENSION].orEmpty()
@@ -65,7 +65,7 @@ internal class SmartPlaylists(private val reader: LibraryReader, private val sto
     private suspend fun smart(method: String, vararg parameters: Pair<String, String?>) = ask(method, "dulcetSmartPlaylist", *parameters)
 
     private suspend fun ask(method: String, child: String, vararg parameters: Pair<String, String?>): JsonObject {
-        val sent = reader.sendRepeatedChecked(method, parameters.mapNotNull { (name, value) -> value?.let { name to it } }, formPost)
+        val sent = reader.sendRepeatedChecked(method, parameters.mapNotNull { (name, value) -> value?.let { name to it } }, formPost())
         return decode { parseLibraryEnvelope(sent.response.body)?.payload?.get(child) as? JsonObject } ?: malformed()
     }
 

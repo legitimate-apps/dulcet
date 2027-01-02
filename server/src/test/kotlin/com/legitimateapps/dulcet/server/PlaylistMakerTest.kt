@@ -212,6 +212,8 @@ class PlaylistMakerTest {
             client.serve(worker) { job, tool -> tool("save_playlist", list(client.numbers(job, "A1 – R1 song 1", "A2 – R2 song 1"), "First")) }
             val playlist = client.get("/me/playlist-recipes/$id", token).body.said("playlistId")
             val copied = client.post("/playlists/$playlist/copy", token, j("name" to "Frozen")); assertEquals(201, copied.status); val copy = copied.body.said("id")
+            assertEquals("make", client.post("/me/playlist-recipes/$id/make", token, j("request" to "Never mind")).body.said("kind"))
+            assertEquals("First words", client.post("/me/playlist-recipes/$id/cancel", token).body.said("request"), "cancelled words don't make it anew at the next update")
             assertEquals("make", client.post("/me/playlist-recipes/$id/make", token, j("request" to "Other words")).body.said("kind"))
             client.serve(worker) { job, tool -> assertContains(job.said("prompt"), "Other words"); assertFalse("The playlist as it is now" in job.said("prompt")); tool("save_playlist", list(client.numbers(job, "A5 – R5 song 1"), "Second")) }
             assertEquals(listOf("R5/1"), client.items(playlist, token)); assertEquals(listOf("R1/1", "R2/1"), client.items(copy, token)); assertEquals("Frozen", client.get("/playlists/$copy", token).body.said("name"))
@@ -225,6 +227,8 @@ class PlaylistMakerTest {
             client.ask(HttpMethod.Patch, "/playlists/$playlist", token, j("visibility" to "public")); val theirs = client.post("/playlists/$playlist/copy", token(bob))
             assertEquals(201, theirs.status); assertEquals(bob.id, theirs.body.getValue("owner").jsonObject.said("id")); assertEquals("private", theirs.body.said("visibility"))
             assertEquals(listOf("More like this"), client.get("/me/playlist-recipes", token(bob)).body.each("items").map { it.said("request") }, "the request stays its owner's")
+            ctx.db.write { execute("DELETE FROM track WHERE id IN ('R1/1','R2/1')") }
+            assertEquals(409, client.post("/me/playlist-recipes/$id/undo", token).status); assertEquals(listOf("R5/1"), client.items(playlist, token), "an undo with no song left doesn't empty the playlist")
         }
     }
 

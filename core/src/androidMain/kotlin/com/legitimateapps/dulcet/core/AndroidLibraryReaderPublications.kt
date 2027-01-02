@@ -196,6 +196,7 @@ public sealed interface AndroidLibraryItem {
         val trackGainDb: Double? = null,
         val trackPeak: Double? = null,
         val downloadedArtistRawId: String? = null,
+        val playlistEntryKey: String? = null,
     ) : AndroidLibraryItem
 
     public data class Playlist(
@@ -360,8 +361,12 @@ public sealed interface AndroidLibraryChangeOutcome {
     public val target: AndroidLibraryEntity
     public val field: AndroidLibraryChangeField
 
-    public data class Saved(override val target: AndroidLibraryEntity, override val field: AndroidLibraryChangeField, val value: Int) :
-        AndroidLibraryChangeOutcome
+    public data class Saved(
+        override val target: AndroidLibraryEntity,
+        override val field: AndroidLibraryChangeField,
+        val value: Int,
+        val sent: Boolean = true,
+    ) : AndroidLibraryChangeOutcome
 
     /** The server refused it, or it failed repeatedly: the server's value shows again. */
     public data class NotSaved(override val target: AndroidLibraryEntity, override val field: AndroidLibraryChangeField, val error: DomainError) :
@@ -471,6 +476,15 @@ internal fun AndroidLibraryHomeRow.toCore(): LibraryHomeRow = when (this) {
     AndroidLibraryHomeRow.Favourites -> LibraryHomeRow.Favourites
 }
 
+/** A large window already owns an immutable snapshot. Convert just the rows the shell reads. */
+private fun List<LibraryItem>.androidRows(): List<AndroidLibraryItem> {
+    if (size <= 1024) return map(LibraryItem::toAndroid)
+    return object : AbstractList<AndroidLibraryItem>() {
+        override val size: Int get() = this@androidRows.size
+        override fun get(index: Int): AndroidLibraryItem = this@androidRows[index].toAndroid()
+    }
+}
+
 internal fun LibraryPublication.toAndroid(sequence: Int): AndroidLibraryPublication = AndroidLibraryPublication(
     sequence = sequence,
     freshness = freshness.toAndroid(),
@@ -478,7 +492,7 @@ internal fun LibraryPublication.toAndroid(sequence: Int): AndroidLibraryPublicat
     total = total,
     leadingOffset = leadingOffset,
     header = header?.toAndroid(),
-    items = items.map(LibraryItem::toAndroid),
+    items = items.androidRows(),
     itemsState = when (itemsState) {
         LibraryItemsState.Present -> AndroidLibraryItemsState.Present
         LibraryItemsState.Loading -> AndroidLibraryItemsState.Loading
@@ -503,6 +517,9 @@ internal fun LibraryPublication.toAndroid(sequence: Int): AndroidLibraryPublicat
     },
 )
 
+internal fun DomainError.forReaderDisplay(): DomainError =
+    if (isGatewayFailure) DomainError.Transport.Unreachable else this
+
 internal fun LibraryFreshness.toAndroid(): AndroidLibraryFreshness = when (this) {
     LibraryFreshness.Live -> AndroidLibraryFreshness.Live
     LibraryFreshness.Loading -> AndroidLibraryFreshness.Loading
@@ -511,7 +528,7 @@ internal fun LibraryFreshness.toAndroid(): AndroidLibraryFreshness = when (this)
         when (val cause = reason) {
             LibraryCachedReason.Revalidating -> AndroidLibraryCachedReason.Revalidating
             LibraryCachedReason.Offline -> AndroidLibraryCachedReason.Offline
-            is LibraryCachedReason.Failed -> AndroidLibraryCachedReason.Failed(cause.error)
+            is LibraryCachedReason.Failed -> AndroidLibraryCachedReason.Failed(cause.error.forReaderDisplay())
             LibraryCachedReason.Stale -> AndroidLibraryCachedReason.Stale
             LibraryCachedReason.Owed -> AndroidLibraryCachedReason.Owed
             LibraryCachedReason.InternalFailure -> AndroidLibraryCachedReason.InternalFailure
@@ -523,7 +540,7 @@ internal fun LibraryFreshness.toAndroid(): AndroidLibraryFreshness = when (this)
 internal fun LibraryUnavailableReason.toAndroid(): AndroidLibraryUnavailableReason = when (this) {
     LibraryUnavailableReason.NotCachedOffline -> AndroidLibraryUnavailableReason.NotCachedOffline
     LibraryUnavailableReason.Gone -> AndroidLibraryUnavailableReason.Gone
-    is LibraryUnavailableReason.Failed -> AndroidLibraryUnavailableReason.Failed(error)
+    is LibraryUnavailableReason.Failed -> AndroidLibraryUnavailableReason.Failed(error.forReaderDisplay())
     LibraryUnavailableReason.InternalFailure -> AndroidLibraryUnavailableReason.InternalFailure
 }
 
@@ -552,7 +569,7 @@ internal fun LibraryItem.toAndroid(): AndroidLibraryItem = when (this) {
         rawId, title, albumRawId, albumTitle, artistName, artistRawId, discNumber, trackNumber, durationMilliseconds,
         sourceContainer, artworkKey, favourite = starred, rating = userRating, playCount = playCount,
         playability = playability.toAndroid(), metadataMissing = metadataMissing,
-        trackGainDb = trackGainDb, trackPeak = trackPeak, downloadedArtistRawId = downloadedArtistRawId,
+        trackGainDb = trackGainDb, trackPeak = trackPeak, downloadedArtistRawId = downloadedArtistRawId, playlistEntryKey = playlistEntryKey,
     )
     is LibraryItem.Playlist -> AndroidLibraryItem.Playlist(
         rawId, name, songCount, durationMilliseconds, owner, artworkKey,
@@ -575,7 +592,7 @@ internal fun LibrarySearchPublication.toAndroid(sequence: Int): AndroidLibrarySe
         SearchScope.ServerAndDevice -> AndroidLibrarySearchScope.ServerAndDevice
         SearchScope.DeviceWhileServerPending -> AndroidLibrarySearchScope.DeviceWhileServerPending
         is SearchScope.DeviceOffline -> AndroidLibrarySearchScope.DeviceOffline(current.seen.toAndroid())
-        is SearchScope.DeviceServerFailed -> AndroidLibrarySearchScope.DeviceServerFailed(current.error, current.seen.toAndroid())
+        is SearchScope.DeviceServerFailed -> AndroidLibrarySearchScope.DeviceServerFailed(current.error.forReaderDisplay(), current.seen.toAndroid())
     },
     rows = rankedRows().map { row ->
         AndroidLibrarySearchRow(
@@ -622,7 +639,7 @@ internal fun MutationField.toAndroid(): AndroidLibraryChangeField = when (this) 
 }
 
 internal fun MutationOutcome.toAndroid(): AndroidLibraryChangeOutcome = when (this) {
-    is MutationOutcome.Saved -> AndroidLibraryChangeOutcome.Saved(target.toAndroid(), field.toAndroid(), value)
+    is MutationOutcome.Saved -> AndroidLibraryChangeOutcome.Saved(target.toAndroid(), field.toAndroid(), value, sent)
     is MutationOutcome.NotSaved -> AndroidLibraryChangeOutcome.NotSaved(target.toAndroid(), field.toAndroid(), error)
     is MutationOutcome.Held -> AndroidLibraryChangeOutcome.Held(target.toAndroid(), field.toAndroid(), error)
     is MutationOutcome.Superseded -> AndroidLibraryChangeOutcome.Superseded(target.toAndroid(), field.toAndroid(), serverValue)

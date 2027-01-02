@@ -97,16 +97,19 @@ fun browseHandlers(ctx: ServerContext): Map<String, Handler> {
             val artist = call.param("artistId")
             val offset = number("offset", 0, 0..RadioStations.MAX_OFFSET)
             if (offset > 0) ctx.serviceSongs.awaitFirst(call.user.id, artist?.let { "artist:$it" } ?: call.required("id"))
-            val page = ctx.radio.station(
-                call.user.id, if (artist == null) call.required("id") else null, artist, call.required("session").also { if (it.length > 200) throw SubsonicError.missing("session") },
-                offset, number("size", 25, 1..50),
-            ) ?: throw SubsonicError.notFound("Station")
-            ctx.serviceSongs.remember(call.user.id, page.songs, more = offset > 0)
-            ok { child("dulcetStation") {
-                this["id"] = page.id; this["title"] = page.title; this["session"] = page.session
-                emptyList("song")
-                ctx.serviceSongs.nodes(call.user.id, page.songs, elementName = "song").forEach { add(it) }
-            } }
+            db.read {
+                if (!call.stillIn()) throw SubsonicError.notAuthorized()
+                val page = ctx.radio.station(
+                    call.user.id, if (artist == null) call.required("id") else null, artist, call.required("session").also { if (it.length > 200) throw SubsonicError.missing("session") },
+                    offset, number("size", 25, 1..50),
+                ) ?: throw SubsonicError.notFound("Station")
+                ctx.serviceSongs.remember(call.user.id, page.songs, more = offset > 0)
+                ok { child("dulcetStation") {
+                    this["id"] = page.id; this["title"] = page.title; this["session"] = page.session
+                    emptyList("song")
+                    ctx.serviceSongs.nodes(call.user.id, page.songs, elementName = "song").forEach { add(it) }
+                } }
+            }
         },
         "ping" to { _ -> ok() },
         "getLicense" to { _ -> ok { child("license") { this["valid"] = true } } },

@@ -14,6 +14,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -21,6 +24,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -58,13 +62,14 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
             query("SELECT id,artist,played FROM service_song WHERE user_id=?", userId) { Triple(it.string("id"), it.string("artist"), it.longOrNull("played")) }
         }.groupBy { SongTitles.artist(it.second) }.mapValues { (_, songs) -> RadioSkips.artist(songs.mapNotNull { (id) -> skipped[id]?.at }, songs.count { it.third != null }, now) }
         return ctx.db.read {
-        query("SELECT s.id,s.artist,p.weight,s.played FROM service_pick p JOIN service_song s ON s.id=p.song_id WHERE p.user_id=? AND p.station=? AND p.retired IS NULL ORDER BY s.id", userId, station) {
+        query("SELECT s.id,s.artist,p.weight,s.played,s.uri FROM service_pick p JOIN service_song s ON s.id=p.song_id WHERE p.user_id=? AND p.station=? AND p.retired IS NULL ORDER BY s.id", userId, station) {
+            if (songs.quiet(userId, it.string("uri").substringBefore("://"))) return@query null
             val rested = it.longOrNull("played")?.let { at -> ((now - at).toDouble() / REST_MILLIS).coerceIn(0.0, 1.0).let { share -> share * share } } ?: 1.0
             val left = skipped[it.string("id")]?.let { one -> RadioSkips.new(one, now) } ?: 1.0
             val liked = against[SongTitles.artist(it.string("artist"))] ?: 1.0
             Pick(it.string("id"), it.string("artist"), it.double("weight") * rested * left * liked)
         }
-        }.filter { it.weight > 0 }
+        }.filterNotNull().filter { it.weight > 0 }
     }
 
     private val turn = kotlinx.coroutines.sync.Mutex()
@@ -156,7 +161,8 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     /** By person and station. A few hundred rows of text at most, and found again in seconds. */
     private class Held(val songs: List<Find>, val at: Long) { @Volatile var looked = at }
     private val finds = ConcurrentHashMap<Pair<String, String>, Held>()
-    private val finding = Mutex()
+    private val finding = HashMap<Pair<String, String>, Deferred<List<Find>>>()
+    private val previews = kotlinx.coroutines.sync.Semaphore(3)
 
     /** The cover of a [Find] of [userId]. */
     fun cover(userId: String, find: String) = finds.entries.asSequence().filter { it.key.first == userId }.flatMap { it.value.songs }.firstOrNull { it.id == find }?.row?.cover
@@ -165,17 +171,34 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     suspend fun finds(userId: String, station: String, artists: () -> List<TasteArtist>, now: Long = System.currentTimeMillis()): List<Find> {
         val key = userId to station
         fun held() = finds[key]?.takeIf { now - it.at < AGAIN_MILLIS }?.also { it.looked = now }?.songs
-        return held() ?: finding.withLock {
-            held() ?: run {
-                val taste = (if (station.isEmpty()) taste(userId).ifEmpty { ctx.radio.ownedArtists(userId).sortedWith(compareByDescending<TasteArtist> { it.weight }.thenBy { it.name }) } else artists()).take(FIRST_SEEDS)
-                if (taste.isEmpty()) return emptyList()
-                candidates(userId, taste, first = true).first.filter { it.row.cover != null }.sortedByDescending { it.weight }
-                    .distinctBy { SongTitles.artist(it.row.artist) }.take(SHOWN).map { Find(it.row) }.also { found ->
-                        if (finds.size > 300) finds.entries.minByOrNull { it.value.looked }?.let { finds.remove(it.key) }
-                        if (found.isNotEmpty()) finds[key] = Held(found, now)
+        val work = synchronized(finding) {
+            held()?.let { return it }
+            finding[key] ?: run {
+                if (finding.size >= 12) return emptyList()
+                val search = scope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                    withTimeoutOrNull(8_000L) {
+                        previews.withPermit { preview(userId, station, artists) }
+                    }.orEmpty().also { found ->
+                        if (found.isNotEmpty()) synchronized(finding) {
+                            if (finds.size >= 300) finds.entries.minByOrNull { it.value.looked }?.let { finds.remove(it.key) }
+                            finds[key] = Held(found, now)
+                        }
                     }
+                }
+                finding[key] = search
+                search.invokeOnCompletion { synchronized(finding) { finding.remove(key, search) } }
+                search.start()
+                search
             }
         }
+        return work.await()
+    }
+
+    private suspend fun preview(userId: String, station: String, artists: () -> List<TasteArtist>): List<Find> {
+        val taste = (if (station.isEmpty()) taste(userId).ifEmpty { ctx.radio.ownedArtists(userId).sortedWith(compareByDescending<TasteArtist> { it.weight }.thenBy { it.name }) } else artists()).take(FIRST_SEEDS)
+        if (taste.isEmpty()) return emptyList()
+        return candidates(userId, taste, first = true).first.filter { it.row.cover != null }.sortedByDescending { it.weight }
+            .distinctBy { SongTitles.artist(it.row.artist) }.take(SHOWN).map { Find(it.row) }
     }
 
     /** What somebody was shown before they connected a service is what plays first now that they have. Ahead of the searches, which take minutes. Answers with the station looked at last. */
@@ -231,8 +254,10 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
         val now = System.currentTimeMillis()
         val kept = ArrayList<Pair<String, Double>>()
         // Found before, and still where the person wants it from: at the service they put first, or found since they last changed them.
-        val preferred = services.of(userId).firstOrNull { it.working }?.instance
-        val known = ctx.db.read { query("SELECT source,id,uri FROM service_song WHERE user_id=? AND source IS NOT NULL AND cover IS NOT NULL AND (created>? OR uri LIKE ?)", userId, services.changedAt(userId), "$preferred://%") { it.string("source") to it.string("id") } }.toMap()
+        val preferred = services.of(userId).firstOrNull { it.working && !songs.quiet(userId, it.instance) }?.instance
+        val known = ctx.db.read { query("SELECT source,id,uri FROM service_song WHERE user_id=? AND source IS NOT NULL AND cover IS NOT NULL AND (created>? OR uri LIKE ?)", userId, services.changedAt(userId), "$preferred://%") {
+            if (songs.quiet(userId, it.string("uri").substringBefore("://"))) null else it.string("source") to it.string("id")
+        } }.filterNotNull().toMap()
         // The first ones are asked for a few at a time: somebody waits, and not every service has them.
         for (some in candidates.sortedByDescending { it.weight }.take(if (own) CANDIDATES else STATION_CANDIDATES).chunked(if (first) FIRST_AT_ONCE else 1)) {
             songs.letPlay()
@@ -324,7 +349,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     /** The same recording at one of the services of [userId], asked in the order they are in. */
     /** [isMeant]: somebody chose this very song, so film music and Christmas are no reason to leave it out. */
     internal suspend fun resolve(userId: String, row: OpenSongRow, isMeant: Boolean = false): ServiceSong? {
-        val sources = services.of(userId).filter { it.working }
+        val sources = services.of(userId).filter { it.working && (isMeant || !songs.quiet(userId, it.instance)) }
         return if (isMeant) sources.firstAnswer { resolve(userId, row, it, true) } else sources.firstNotNullOfOrNull { quietly { resolve(userId, row, it, false) } }
     }
 
@@ -378,7 +403,7 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     internal suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<OpenSongRow>): List<ServiceSong?>? {
         val all = arrayOfNulls<ServiceSong>(rows.size)
         try {
-            services.of(userId).filter { it.working }.firstAnswer { source ->
+            services.of(userId).filter { it.working }.also { check(it.isNotEmpty()) }.firstAnswer { source ->
                 album(userId, title, artist, tracks, rows, source)?.forEachIndexed { n, song -> if (all[n] == null) all[n] = song }
                 all.takeIf { found -> found.all { it != null } }
             }
@@ -390,14 +415,14 @@ internal class NewSongs(private val ctx: ServerContext, private val songs: Servi
     }
 
     private suspend fun album(userId: String, title: String, artist: String, tracks: Int?, rows: List<OpenSongRow>, source: StreamingServices.Source): List<ServiceSong?>? {
-        val albums = (services.ask(userId, "music/search") {
+        val albums = ((services.ask(userId, "music/search") {
             put("search_query", "$artist $title"); putJsonArray("media_types") { add("album") }; put("limit", 8); putJsonArray("providers") { add(source.instance) }
-        } as? JsonObject)?.get("albums").objects().filter { album ->
+        } as JsonObject).getValue("albums") as JsonArray).objects().filter { album ->
             at(album, source) != null && SongTitles.album(name(album)) == SongTitles.album(title) && album["artists"].objects().any { SongTitles.sameArtist(it.text("name").orEmpty(), artist) }
         }
         // Editions of one name: the one that holds most of what is asked for.
         return albums.take(EDITIONS).firstNotNullOfOrNull { album ->
-            val on = services.ask(userId, "music/albums/album_tracks") { put("item_id", at(album, source)); put("provider_instance_id_or_domain", source.instance) }.objects().filter { at(it, source) != null }
+            val on = (services.ask(userId, "music/albums/album_tracks") { put("item_id", at(album, source)); put("provider_instance_id_or_domain", source.instance) } as JsonArray).objects().filter { at(it, source) != null }
             val matched = rows.map { row -> onAlbum(on, row)?.let { song(userId, row, it, source, album) } }
             matched.takeIf { found -> found.any { it != null } && (found.all { it != null } || tracks == null || on.size >= tracks || album === albums.last()) }
         }

@@ -14,6 +14,8 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
     let onActivate: () -> Void
     /// iPhone and iPad: a touch only marks the row, and its play button plays it.
     var entryID: DulcetQueueEntryID? = nil
+    /// DJ mode: the song above runs into this one, for so many seconds.
+    var together: TimeInterval? = nil
     @ViewBuilder let menuActions: () -> MenuActions
     @ViewBuilder let editingActions: () -> EditingActions
     /// Up Next's grabber, at the trailing edge where the system player's queue has it.
@@ -31,6 +33,20 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
 
     var body: some View {
         Group {
+#if os(tvOS)
+            // The plate under the remote holds the whole row, as in every other list, and a long press has the menu.
+            Button(action: onActivate) {
+                HStack(alignment: accessibilityLayout ? .top : .center, spacing: DulcetSpacing.sm) {
+                    // Read from across a room, beside a row this tall.
+                    DulcetPlayerQueueArtwork(artwork: track.artwork, size: 88)
+                    words
+                    Text(track.duration.dulcetDuration).font(.caption.monospacedDigit()).dulcetForeground(.primaryTextOnWindow)
+                }
+                .padding(.vertical, DulcetSpacing.xxs)
+            }
+            .buttonStyle(DulcetTVFocusedRowButtonStyle())
+            .accessibilityIdentifier(activationIdentifier)
+#else
             if accessibilityLayout {
                 if isEditing {
                     VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
@@ -58,22 +74,16 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
                     }
                 }
             } else {
-#if os(tvOS)
-                // The plate under the remote holds the whole row, as in every other list, and a long press has the menu.
-                Button(action: onActivate) {
-                    HStack(spacing: DulcetSpacing.sm) {
-                        // Read from across a room, beside a row this tall.
-                        DulcetPlayerQueueArtwork(artwork: track.artwork, size: 88)
-                        words
-                        Text(track.duration.dulcetDuration).font(.caption.monospacedDigit()).dulcetForeground(.primaryTextOnWindow)
-                    }
-                    .padding(.vertical, DulcetSpacing.xxs)
-                }
-                .buttonStyle(DulcetTVFocusedRowButtonStyle())
-                .accessibilityIdentifier(activationIdentifier)
-#else
                 HStack(spacing: DulcetSpacing.sm) {
                     DulcetPlayerQueueArtwork(artwork: track.artwork, size: Self.compactArtworkSize)
+                        .overlay(alignment: .top) {
+                            if let together {
+                                DulcetDJJoint(together: together)
+                                    .offset(y: DulcetDJJoint.above(rowInset: DulcetUpNextList.rowVerticalInset))
+                                    .transition(.scale(scale: 0.4).combined(with: .opacity))
+                            }
+                        }
+                        .animation(.snappy, value: together)
                     activation
                     if !isEditing {
 #if os(iOS)
@@ -93,8 +103,8 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
 #endif
                     }
                 }
-#endif
             }
+#endif
         }
         .padding(.vertical, accessibilityLayout ? DulcetSpacing.xs : Self.compactVerticalPadding)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)

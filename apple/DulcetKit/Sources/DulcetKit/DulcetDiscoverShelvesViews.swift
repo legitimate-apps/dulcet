@@ -153,25 +153,32 @@ struct DulcetDiscoverListView: View {
     }
     var body: some View {
         DulcetReaderPage(title: title, titleInHeader: shelf == nil) { width in
-            DulcetDiscoverStatusView(status: status, prefix: prefix) { page.load() }
+            DulcetDiscoverStatusView(status: status, prefix: prefix) { page.again() }
             if page.hasPage {
                 content(width: width)
                 if page.nextCursor != nil {
                     // The list goes on by itself.
-                    ProgressView().frame(maxWidth: .infinity, minHeight: DulcetMetrics.minimumTouchTarget)
-                        .accessibilityIdentifier(prefix + ".more").onAppear { page.more() }
-                        .id(page.nextCursor)
+                    Group {
+                        if page.error != nil {
+                            Button(DulcetStrings.tryAgain) { page.again() }.dulcetForeground(.accentTextOnWindow)
+                        } else {
+                            ProgressView().onAppear { page.more() }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: DulcetMetrics.minimumTouchTarget)
+                    .accessibilityIdentifier(prefix + ".more")
+                    .id(page.nextCursor)
                 }
             } else if page.loading {
                 ProgressView().frame(maxWidth: .infinity, minHeight: DulcetListenNowShelfMetrics.waitingHeight)
                     .accessibilityIdentifier(prefix + ".loading")
             }
         }
-        .dulcetDiscoverConnection(status, prefix: prefix) { page.load() }
+        .dulcetDiscoverConnection(status, prefix: prefix) { page.again() }
         .accessibilityIdentifier(prefix)
         .onAppear { model.open(); page.open() }.onDisappear { page.close(); model.close() }
         .onChange(of: store.librarySession?.isOnline) { _, online in
-            if online == true, page.error?.code == "offline" { page.load() }
+            if online == true, page.error?.code == "offline" { page.again() }
         }
     }
 
@@ -199,6 +206,7 @@ struct DulcetDiscoverListView: View {
 
     private func songs(_ songs: [DulcetDiscoverItem], name: String) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
+            Color.clear.frame(height: 0).dulcetServiceSongs()
             // A playlist can name one song twice: its place says which.
             ForEach(songs.indices, id: \.self) { index in
                 if index > 0 { Divider() }
@@ -210,7 +218,8 @@ struct DulcetDiscoverListView: View {
     private func header(_ summary: DulcetDiscoverPlaylistSummary, songs: [DulcetDiscoverItem], width: CGFloat) -> some View {
         let accessibilitySize = dynamicTypeSize.isAccessibilitySize
         let arrangement = DulcetDetailHeaderArrangement.forWidth(width, accessibilitySize: accessibilitySize)
-        let here = songs.compactMap { model.references(for: $0).first }
+        let service = store.serviceSongs
+        let list = songs.map { DulcetOutsideSong(item: $0, ref: model.references(for: $0).first) }.filter { $0.ref != nil || service != nil }
         return DulcetDetailHeader(title: summary.title, titleIdentifier: "discover.playlist.title", arrangement: arrangement,
                                   artworkSize: arrangement.artworkSize(width: width, accessibilitySize: accessibilitySize)) { size in
             DulcetDiscoverArtworkView(reader: model.reader, artworkId: summary.artworkId, size: size, title: summary.title)
@@ -219,11 +228,11 @@ struct DulcetDiscoverListView: View {
         } accessory: {
             EmptyView()
         } actions: {
-            if !here.isEmpty {
+            if !list.isEmpty {
                 HStack(spacing: DulcetSpacing.sm) {
-                    DulcetHeaderPlayAction(isEnabled: true, isCollectionAction: true, isPlaying: false) { store.playDiscoverSongs(here, name: summary.title) }
+                    DulcetHeaderPlayAction(isEnabled: true, isCollectionAction: true, isPlaying: false) { store.playOutside(list, name: summary.title) }
                         .accessibilityIdentifier("discover.playlist.play")
-                    DulcetHeaderShuffleAction(isEnabled: true) { store.playDiscoverSongs(here.shuffled(), name: summary.title) }
+                    DulcetHeaderShuffleAction(isEnabled: true) { store.playOutside(list, shuffle: true, name: summary.title) }
                 }
             }
         }

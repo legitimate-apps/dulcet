@@ -21,6 +21,86 @@ struct RemovedDeviceTests {
         connector.complete(.failed(DulcetAccountErrorPresenter.presentation(for: .init(kind: kind, serverName: "Music"))))
     }
 
+    /// A new server at home has no certificate yet: one yes, and nobody types http:// or a port or looks for the switch.
+    @Test func aHomeServerWithoutEncryptionIsAskedAboutOnceAndThenSignedInAt() throws {
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(
+            connector: connector, credentialStore: SavedServerMemoryCredentials(), downloadController: downloads))
+        store.accountServerURL = "nas"; store.accountUsername = "sam"; store.accountPassword = "a password"
+        func found() {
+            let words = DulcetAccountErrorPresenter.presentation(for: .init(kind: .transportUnreachable, serverName: "nas"))
+            connector.complete(.failed(.init(kind: words.kind, serverName: words.serverName, title: words.title, message: words.message,
+                                             recovery: words.recovery, plainHTTPAddress: "http://nas:4533")))
+        }
+        store.submitAccountConnection()
+        found()
+        #expect(store.plainHTTPOffer == "http://nas:4533" && store.snapshot.accountConnection == .idle)
+        store.answerPlainHTTPOffer(connect: false)
+        #expect(store.plainHTTPOffer == nil && store.accountServerURL == "nas" && store.accountPassword == "a password" && connector.requests.count == 1)
+        store.submitAccountConnection()
+        found()
+        store.answerPlainHTTPOffer(connect: true)
+        #expect(connector.requests.last == .init(serverURL: "http://nas:4533", username: "sam", password: "a password", allowLocalHTTP: true))
+        #expect(connector.requests.count == 3 && store.plainHTTPOffer == nil && store.snapshot.accountConnection == .connecting)
+    }
+
+    /// Whoever adds a second server and says no is back at that form, not at "Not Connected" and Reconnect.
+    @Test func noToASecondServerWithoutEncryptionGoesBackToItsForm() throws {
+        let saved = DulcetAccountConnectRequest(serverURL: "https://one.example.invalid", username: "sam", password: "one", allowLocalHTTP: false)
+        let (store, _) = try launched(saved)
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: saved.serverURL, canonicalUsername: "sam", serverIdentity: "one")))
+        store.addServer()
+        store.accountServerURL = "nas"; store.accountUsername = "sam"; store.accountPassword = "a password"
+        store.submitAccountConnection()
+        let words = DulcetAccountErrorPresenter.presentation(for: .init(kind: .transportUnreachable, serverName: "nas"))
+        connector.complete(.failed(.init(kind: words.kind, serverName: words.serverName, title: words.title, message: words.message,
+                                         recovery: words.recovery, plainHTTPAddress: "http://nas:4533")))
+        store.answerPlainHTTPOffer(connect: false)
+        #expect(store.snapshot.accountConnection == .idle && store.accountServerURL == "nas")
+        store.submitAccountConnection()
+        store.cancelAccountConnection()
+        #expect(store.snapshot.accountConnection == .idle && store.accountServerURL == "nas")
+    }
+
+    /// What is saved goes to its own server or nowhere; the same password typed again is the person's word for the new one.
+    @Test func aSavedPasswordLooksForItsServerAndATypedOneGoesWhereThePersonSays() throws {
+        let saved = DulcetAccountConnectRequest(serverURL: "http://192.0.2.7:4533", username: "sam", password: "a password", allowLocalHTTP: true)
+        let credentials = SavedServerMemoryCredentials()
+        try credentials.save(saved, providerInstanceID: "here", serverIdentity: "home")
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials, downloadController: downloads))
+        if connector.requests.isEmpty { store.submitAccountConnection() }
+        #expect(connector.requests == [saved] && connector.savedIdentities == ["home"])
+        fail(.transportUnreachable)
+        store.accountServerURL = "http://192.0.2.8:4533"
+        store.submitAccountConnection()
+        #expect(connector.savedIdentities == ["home", "home"], "Another address is no word for another server")
+        fail(.serverIdentityChanged)
+        store.accountServerURL = saved.serverURL
+        store.submitAccountConnection()
+        fail(.serverIdentityChanged)
+        #expect(store.accountPassword.isEmpty && store.canTrySavedSignIn && !store.offersSignOutWhileRefused)
+        store.accountPassword = "typed and"
+        store.accountPassword = ""
+        store.submitAccountConnection()
+        #expect(connector.requests.last == saved && connector.savedIdentities == ["home", "home", "home", "home"], "Nor is Try Again")
+        fail(.serverIdentityChanged)
+        store.accountPassword = saved.password
+        store.submitAccountConnection()
+        #expect(connector.requests.last == saved && connector.savedIdentities == ["home", "home", "home", "home", ""])
+    }
+
+    @Test func changingTheNameClearsOnlyTheSavedPassword() throws {
+        let request = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: saved.username, password: "one", allowLocalHTTP: false)
+        let (store, _) = try launched(request)
+        fail(.transportUnreachable)
+        store.accountServerURL = "https://other.example.invalid"
+        #expect(store.accountPassword == request.password)
+        store.accountUsername = "other"
+        #expect(store.accountPassword.isEmpty)
+        store.accountPassword = "typed"
+        store.accountUsername = "corrected"
+        #expect(store.accountPassword == "typed")
+    }
+
     /// Whoever read a key on an open network could remove the others with it. Signing out gives up what is kept here, as always.
     @Test func aRemovedDeviceSaysSoAndKeepsItsMusicUntilItSignsOut() async throws {
         let (store, credentials) = try launched(saved)
@@ -36,6 +116,21 @@ struct RemovedDeviceTests {
         for _ in 0..<500 where (try? credentials.load()) != nil || store.snapshot.accountRemoval == .removing { await Task.yield() }
         #expect(downloads.removeAccountDataCount == 1)
         #expect((try? credentials.load()) == nil)
+    }
+
+    @Test func signingOutForgetsTheServerThatWasTriedAgain() async throws {
+        let request = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: "sam", password: "old", allowLocalHTTP: false)
+        let (store, credentials) = try launched(request)
+        store.selectSavedServer("here")
+        fail(.invalidCredentials)
+        store.removeAccount()
+        for _ in 0..<500 where store.snapshot.accountRemoval == .removing { await Task.yield() }
+        store.accountServerURL = saved.serverURL
+        store.accountUsername = saved.username
+        store.accountPassword = "new"
+        store.submitAccountConnection()
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: saved.serverURL, canonicalUsername: saved.username)))
+        #expect(credentials.providerInstanceID != nil && credentials.providerInstanceID != "here")
     }
 
     /// Removed while the app is open: a page or the connection hears it first, and one look at the server says why.
@@ -119,6 +214,58 @@ struct RemovedDeviceTests {
         #expect(connector.requests.suffix(2) == [saved, saved] && !store.offersSignOutWhileRefused)
     }
 
+    @Test func cancellingASwitchReconnectsOnlyTheOpenAccount() throws {
+        let credentials = SavedServerMemoryCredentials(), session = DulcetLibrarySession(factory: nil)
+        let other = DulcetAccountConnectRequest(serverURL: "https://other.example.invalid", username: "other", password: "two", allowLocalHTTP: false)
+        try credentials.save(other, providerInstanceID: "there", serverIdentity: "away")
+        try credentials.save(saved, providerInstanceID: "here", serverIdentity: "home")
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(
+            connector: connector, credentialStore: credentials, librarySession: session))
+        fail(.transportUnreachable)
+        store.selectSavedServer("there")
+        #expect(connector.requests.last == other)
+        store.cancelAccountConnection()
+        #expect(store.canSignOut && store.accountFormRequest == saved)
+        session.onSavedReconnectRequested?()
+        #expect(connector.requests.last == saved && connector.savedIdentities.last == "home")
+    }
+
+    @Test func typingTheOpenAccountAfterARefusedSwitchKeepsBothAccounts() throws {
+        let credentials = SavedServerMemoryCredentials()
+        let other = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: "other", password: "two", allowLocalHTTP: false)
+        try credentials.save(other, providerInstanceID: "there")
+        try credentials.save(saved, providerInstanceID: "here")
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials))
+        store.selectSavedServer("there")
+        fail(.invalidCredentials)
+        store.accountUsername = saved.username
+        store.accountPassword = "new"
+        store.submitAccountConnection()
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: saved.serverURL, canonicalUsername: saved.username)))
+        #expect(store.snapshot.accountConnection.isConnected && store.pendingDownloadRemovalCount == nil)
+        #expect(credentials.providerInstanceID == "here")
+        #expect(try credentials.load()?.password == "new")
+        #expect(try credentials.load(providerInstanceID: "there") == other)
+    }
+
+    @Test func aHandoffAfterARefusedSwitchGoesToItsOwnAccount() async throws {
+        let credentials = SavedServerMemoryCredentials()
+        let other = DulcetAccountConnectRequest(serverURL: saved.serverURL, username: "other", password: "two", allowLocalHTTP: false)
+        try credentials.save(other, providerInstanceID: "there")
+        try credentials.save(saved, providerInstanceID: "here")
+        let policy = DulcetAccountIdentityPolicy(samePrincipal: { $0 == $2 && $1 == $3 }, isReplacement: { _, _ in false },
+            joinedAddress: { old, _, new in old.username == new.username ? .same : .another })
+        let store = DulcetPresentationStore(source: DulcetAccountDataSource(connector: connector, credentialStore: credentials, identityPolicy: policy))
+        store.selectSavedServer("there")
+        fail(.invalidCredentials)
+        let joined = await store.besideSaved(saved)
+        #expect(joined.savedID == "here")
+        store.signIn(joined)
+        connector.complete(.connected(.init(serverName: "Music", normalizedServerURL: saved.serverURL, canonicalUsername: saved.username)))
+        #expect(store.snapshot.accountConnection.isConnected && store.pendingDownloadRemovalCount == nil)
+        #expect(try credentials.load(providerInstanceID: "there") == other)
+    }
+
     /// The other device may know the same server by another address: the music here must neither go nor seem gone.
     @Test(arguments: [(DulcetJoinedAddress.saved, "works"), (.saved, "is busy"), (.saved, "is gone"), (.savedIsPlain, "works"), (.another, "works")])
     func signingInAgainThroughAnotherDeviceKeepsTheMusic(_ address: DulcetJoinedAddress, savedAddress: String) async throws {
@@ -193,8 +340,7 @@ struct RemovedDeviceTests {
         let store = DulcetPresentationStore(source: source)
         if connector.requests.isEmpty { store.submitAccountConnection() }
         credentials.failures["here"] = failure
-        store.fillIn(.init(serverURL: saved.serverURL, username: "sam", password: "dulcet_dk_2.key@home", allowLocalHTTP: false))
-        store.submitAccountConnection()
+        store.signIn(.init(.init(serverURL: saved.serverURL, username: "sam", password: "dulcet_dk_2.key@home", allowLocalHTTP: false)))
         fail(.invalidCredentials)
         #expect(!ended.contains(other.password))
         #expect(failure == .credentialMissing || ended.isEmpty)
@@ -209,15 +355,14 @@ struct RemovedDeviceTests {
         source.onKeyDropped = { ended.append($0.password) }
         let store = DulcetPresentationStore(source: source)
         func letIn(_ key: String) {
-            store.fillIn(.init(serverURL: saved.serverURL, username: "sam", password: key, allowLocalHTTP: false))
-            store.submitAccountConnection()
+            store.signIn(.init(.init(serverURL: saved.serverURL, username: "sam", password: key, allowLocalHTTP: false)))
         }
         store.cancelAccountConnection()
         #expect(ended.isEmpty, "The saved one stays, whatever is cancelled")
         letIn("dulcet_dk_2.key@home")
         fail(.transportTimeout)
         #expect(ended.isEmpty, "The server is only out of reach: the same key is tried again")
-        letIn("dulcet_dk_2.key@home")
+        store.submitAccountConnection()
         store.cancelAccountConnection()
         #expect(ended == ["dulcet_dk_2.key@home"] && store.accountPassword.isEmpty)
         letIn("dulcet_dk_3.key@home")

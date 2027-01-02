@@ -56,14 +56,23 @@ public enum DulcetQueueEditIntent: Sendable, Hashable {
     /// The next songs of the list the queue was started from, after the person's own; of the songs already
     /// heard the last `keepingHeard` stay. Nobody asked for it, so nothing is said of it.
     case goOn(DulcetQueueAddition, keepingHeard: Int)
+    /// Songs found late, each at its place in `order`, the list the queue was started from, whose unknown songs are
+    /// empty. A queue that is another one by now is left as it is, and nothing is said of it.
+    case place(DulcetQueueAddition, at: [Int], order: [String])
     /// Moves an entry to `toIndex` in `DulcetNowPlaying.queueEntries` -- the entries the app can
     /// show, which may omit ones the library has not read yet. The controller maps it to the
     /// core queue's position.
     case move(DulcetQueueEntryID, toIndex: Int)
-    /// Removes an entry that is not the current one.
-    case remove(DulcetQueueEntryID)
+    /// A drop names the first row after the gap, so hidden entries need no index translation.
+    case moveEntries([DulcetQueueEntryID], before: DulcetQueueEntryID?)
+    /// Removes the named entries except the current one.
+    case removeEntries([DulcetQueueEntryID])
+
+    public static func remove(_ id: DulcetQueueEntryID) -> Self { .removeEntries([id]) }
     /// Removes everything after the current entry.
     case clearUpcoming
+    /// The station that plays goes on after this song in a new order. Nobody asked for it, so nothing is said of it.
+    case renewStation
     /// Plays the named entry now, as a new playback session.
     case jump(DulcetQueueEntryID)
 }
@@ -94,6 +103,11 @@ enum DulcetRowMoves {
         }
         return steps
     }
+}
+
+@MainActor
+public protocol DulcetQueueIdentifying: AnyObject {
+    var queueGeneration: Int { get }
 }
 
 @MainActor
@@ -162,28 +176,21 @@ public struct DulcetUpNextModel: Sendable, Hashable {
     /// arrives as `destination == source + 2`.
     public func moveIntent(fromOffsets source: IndexSet, toOffset destination: Int)
         -> DulcetQueueEditIntent? {
-        guard source.count == 1, let from = source.first, upcoming.indices.contains(from),
+        guard let first = source.first, let last = source.last, upcoming.indices.contains(last),
               (0...upcoming.count).contains(destination) else { return nil }
-        let target = destination > from ? destination - 1 : destination
-        guard target != from else { return nil }
-        return .move(upcoming[from].id, toIndex: upcomingBase + target)
-    }
-
-    /// The same for several rows, which arrive together at the gap in the order they had: one move
-    /// after the other, each named as the queue stands once the ones before it are made.
-    public func moveIntents(fromOffsets source: IndexSet, toOffset destination: Int) -> [DulcetQueueEditIntent] {
-        DulcetRowMoves.steps(count: upcoming.count, from: source, to: destination).map {
-            .move(upcoming[$0.row].id, toIndex: upcomingBase + $0.to)
+        if last - first + 1 == source.count, (first...(last + 1)).contains(destination) { return nil }
+        if source.count == 1 {
+            let target = destination > first ? destination - 1 : destination
+            return .move(upcoming[first].id, toIndex: upcomingBase + target)
         }
+        let next = (destination..<upcoming.count).first { !source.contains($0) }
+        return .moveEntries(source.map { upcoming[$0].id }, before: next.map { upcoming[$0].id } ?? autoplay.first?.id)
     }
 
-    public func removeIntents(atOffsets offsets: IndexSet) -> [DulcetQueueEditIntent] {
-        offsets.compactMap { upcoming.indices.contains($0) ? .remove(upcoming[$0].id) : nil }
-    }
-
-    /// Removes rows of the AutoPlay section.
-    public func removeAutoplayIntents(atOffsets offsets: IndexSet) -> [DulcetQueueEditIntent] {
-        offsets.compactMap { autoplay.indices.contains($0) ? .remove(autoplay[$0].id) : nil }
+    public func removeIntent(atOffsets offsets: IndexSet, autoplay: Bool = false) -> DulcetQueueEditIntent? {
+        let rows = autoplay ? self.autoplay : upcoming
+        let ids = offsets.compactMap { rows.indices.contains($0) ? rows[$0].id : nil }
+        return ids.isEmpty ? nil : .removeEntries(ids)
     }
 
     public func jumpIntent(to entry: DulcetQueueEntry) -> DulcetQueueEditIntent {

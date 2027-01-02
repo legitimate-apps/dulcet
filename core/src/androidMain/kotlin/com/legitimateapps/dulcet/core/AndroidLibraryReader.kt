@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.TimeSource
 
 /**
  * The Android composition root of the reader (spec §16.18, the Android paragraph): one
@@ -223,10 +224,17 @@ public class AndroidLibraryReader internal constructor(
             // before any of it.
             compose(readerScope, reportedForeground).also { made ->
                 built = made
+                account?.let { current ->
+                    made.session.reader.downloadChecks = AndroidServerIdentity.downloadChecks(current.providerInstanceId)
+                    made.session.reader.downloadUsername = current.username
+                    made.session.reader.downloadAccessChanged = { allowed ->
+                        AndroidDownloadController.downloadAccessChanged(current.providerInstanceId, allowed)
+                    }
+                }
                 made.session.reader.reconnectObserver = { outcome ->
                     serverAvailableForPlayback = when (outcome) {
                         is ReaderConnectionOutcome.Read -> true
-                        is ReaderConnectionOutcome.Failed -> if (outcome.error == DomainError.Transport.Unreachable) false else serverAvailableForPlayback
+                        is ReaderConnectionOutcome.Failed -> if (outcome.error.forReaderDisplay() == DomainError.Transport.Unreachable) false else serverAvailableForPlayback
                         else -> serverAvailableForPlayback
                     }
                     automaticDownloadsMayStart = outcome is ReaderConnectionOutcome.Read
@@ -308,7 +316,11 @@ public class AndroidLibraryReader internal constructor(
     public fun setLibraryPin(kind: String, rawId: String, pinned: Boolean): Boolean = depthChange {
         it.cache.setLibraryPin(kind, rawId, pinned)
     }
-    public fun recordSearch(text: String): Boolean = depthChange { it.cache.recordSearch(text) }
+    public fun recordSearch(text: String): Boolean {
+        if (closed.get()) return false
+        onReader { composed()?.session?.recordSearch(text) }
+        return true
+    }
     public fun clearRecentSearches(): Boolean = depthChange { it.cache.clearRecentSearches() }
     private fun depthChange(work: (LibraryReader) -> Unit): Boolean {
         if (closed.get()) return false
@@ -659,8 +671,7 @@ public class AndroidLibraryReader internal constructor(
     public fun downloadsChanged(rawIds: Set<String>) {
         if (rawIds.isEmpty()) return
         onReader {
-            composition?.session?.reader?.republishPendingChanges(rawIds)
-            myLibraries.toList().forEach { it.republishAll() }
+            composition?.session?.reader?.downloadsChanged(rawIds)
         }
     }
 
@@ -1191,7 +1202,7 @@ private fun LibraryReaderSession.connection(outcome: ReaderConnectionOutcome, di
             readerOnline = reader.online,
         )
         is ReaderConnectionOutcome.Failed -> AndroidLibraryConnection(
-            false, false, discarded, outcome.error, internalFailure = false, closed = false, readerOnline = reader.online,
+            false, false, discarded, outcome.error.forReaderDisplay(), internalFailure = false, closed = false, readerOnline = reader.online,
         )
         ReaderConnectionOutcome.InternalFailure -> AndroidLibraryConnection(
             false, false, discarded, null, internalFailure = true, closed = false, readerOnline = reader.online,
@@ -1233,10 +1244,8 @@ private fun productionComposer(
             // Downloads (§14.5) are read from the `download` table on the reader's own connection:
             // a track whose file is complete publishes as `downloaded` and plays offline, on the
             // phone and on Android TV alike, which has app-private storage and a download executor.
-            // Playlist editing reaches the shells through [AndroidLibraryPlaylists]. The Android
-            // account does not carry the server's extensions, so `formPost` is off, as on Apple:
-            // without it an edit is batched within the parameter budget (§18.6), never refused for
-            // want of it.
+            // Playlist editing reaches the shells through [AndroidLibraryPlaylists], using the
+            // server's advertised `formPost` capability (remembered across launches).
             session = LibraryReaderSession(
                 opened.database, cache, live, scope,
                 LibraryReaderConfig().let { config ->
@@ -1247,7 +1256,7 @@ private fun productionComposer(
                     )
                 },
                 downloads = DownloadedTrackSource.fromDownloads(opened.database),
-                formPost = false,
+                formPost = null,
                 foreground = foreground,
                 identityAuthorization = { AndroidServerIdentity.authorizationEpoch(account.providerInstanceId) },
                 validateServerIdentity = {
@@ -1498,6 +1507,7 @@ public class AndroidLibrarySearch internal constructor(
 
     public fun updateQuery(text: String) {
         if (listener.get() == null) return
+        val typedAt = TimeSource.Monotonic.markNow()
         lastTyped.set(text)
         owner.onReader(onDropped = ::emitClosed) {
             memory.type(text)
@@ -1507,7 +1517,7 @@ public class AndroidLibrarySearch internal constructor(
                 return@onReader
             }
             try {
-                current.updateQuery(text)
+                current.updateQuery(text, typedAt)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {

@@ -193,7 +193,8 @@ class ApiUserData(private val ctx: ServerContext) {
                 val people=if(ctx.access.playlists.belongs(p.user.id,id)) query("SELECT u.id,u.name,a.display_name FROM user u LEFT JOIN api_profile a ON a.user_id=u.id WHERE u.id IN (SELECT user_id FROM api_playlist_adder WHERE playlist_id=?)",id) {
                     it.string("id") to JsonObject(j("id" to it.string("id"),"name" to it.string("name"))+(it.stringOrNull("display_name")?.let { name -> j("displayName" to name) } ?: j()))
                 }.toMap() else emptyMap()
-                val items=playlistEntries(id).mapIndexed { i,e ->
+                val hidden=query("SELECT t.id FROM track t WHERE t.id IN (SELECT track_id FROM playlist_track WHERE playlist_id=?) AND NOT COALESCE((${ctx.access.catalogPredicate(p.user.id,"track","t")}),0)",id) { it.string("id") }.toSet()
+                val items=playlistEntries(id).filter { it.track !in hidden }.mapIndexed { i,e ->
                     val base=JsonObject(j("entryId" to e.id,"position" to i,"itemId" to e.track,"addedAt" to stamp(e.added))+(people[e.addedBy]?.let { j("addedBy" to it) } ?: j()))
                     if("catalog:read" in p.scopes) JsonObject(base+mapOf("track" to (ctx.apiCatalog.resource("track",e.track,p) ?: JsonNull))) else base
                 }
@@ -267,7 +268,7 @@ class ApiUserData(private val ctx: ServerContext) {
     }
 
     /** As [p] is shown it; whoever calls has made sure that they may see it. */
-    private fun playlist(id:String,p:Principal):JsonObject? = db.read { single("""SELECT p.*,u.name AS owner_name,(SELECT display_name FROM api_profile WHERE user_id=p.owner_id) AS owner_display,(SELECT COUNT(*) FROM playlist_track WHERE playlist_id=p.id) AS item_count,
+    private fun playlist(id:String,p:Principal):JsonObject? = db.read { single("""SELECT p.*,u.name AS owner_name,(SELECT display_name FROM api_profile WHERE user_id=p.owner_id) AS owner_display,(SELECT COUNT(*) FROM playlist_track pt LEFT JOIN track t ON t.id=pt.track_id WHERE pt.playlist_id=p.id AND (t.id IS NULL OR (${ctx.access.catalogPredicate(p.user.id,"track","t")}))) AS item_count,
             (SELECT COALESCE(SUM(t.duration),0) FROM playlist_track pt JOIN track t ON t.id=pt.track_id WHERE pt.playlist_id=p.id AND ${ctx.access.catalogPredicate(p.user.id,"track","t")}) AS duration FROM playlist p JOIN user u ON u.id=p.owner_id WHERE p.id=?""",id) { r ->
             val may=ctx.access.playlists.allowed(p.user.id,id); val public=r.bool("public")
             j("id" to id,"type" to "playlist","name" to r.string("name"),"description" to r.stringOrNull("comment"),"owner" to JsonObject(j("id" to r.string("owner_id"),"name" to r.string("owner_name"))+(r.stringOrNull("owner_display")?.let { j("displayName" to it) } ?: j())),"visibility" to if(public) "public" else "private","readOnly" to (PlaylistAction.ChangeSongs !in may),

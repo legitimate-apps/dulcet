@@ -5,10 +5,11 @@ public enum class AndroidDeviceProblem { NotOffered, DifferentServer, Refused, G
 
 public class AndroidDeviceProblemException public constructor(public val problem: AndroidDeviceProblem) : Exception(problem.name)
 
-/** One of the person's devices. [letInBy] is what let it in was called; times are ISO 8601, as the server wrote them. */
-public class AndroidOwnDevice internal constructor(
+/** One of the person's devices. [letInBy] is what let it in was called, [letInById] who that was; times are ISO 8601, as the server wrote them. */
+public class AndroidOwnDevice public constructor(
     public val id: String, public val name: String, public val kind: String, public val letInBy: String?,
     public val addedAt: String?, public val lastUsedAt: String?, public val isThisOne: Boolean,
+    public val letInById: String?,
 )
 
 /** The new device's half ([NewDeviceAccess]). */
@@ -34,8 +35,8 @@ public class AndroidDeviceAccess public constructor(account: AccountConnectionRe
     /** The id of a server that gives each device its own key; null elsewhere. */
     public suspend fun offeredBy(): String? = answered { access.offeredBy() }
 
-    /** Whether the server still takes this device itself; [AndroidDeviceProblem.SignInAgain] when not. */
-    public suspend fun check(): Unit = answered { access.check() }
+    /** Whether the server still takes this device itself; [AndroidDeviceProblem.SignInAgain] when not. The id it lets others in as. */
+    public suspend fun check(): String = answered { access.check() }
 
     /** The name of the device behind the server's code. */
     public suspend fun asking(code: String): String = answered { access.asking(code).name }
@@ -43,7 +44,7 @@ public class AndroidDeviceAccess public constructor(account: AccountConnectionRe
     public suspend fun answer(code: String, letIn: Boolean): Unit = answered { access.answer(code, letIn) }
 
     public suspend fun devices(): List<AndroidOwnDevice> = answered {
-        access.devices().map { AndroidOwnDevice(it.id, it.name, it.kind, it.letInBy, it.addedAt, it.lastUsedAt, it.isThisOne) }
+        access.devices().map { AndroidOwnDevice(it.id, it.name, it.kind, it.letInBy, it.addedAt, it.lastUsedAt, it.isThisOne, it.letInById) }
     }
 
     public suspend fun remove(id: String): Unit = answered { access.remove(id) }

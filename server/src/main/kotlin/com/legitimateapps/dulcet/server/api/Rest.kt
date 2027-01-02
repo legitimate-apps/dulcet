@@ -157,7 +157,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
     }
 
     fun install(route: Route) {
-        for (method in listOf("stream", "getTranscodeStream")) for (suffix in listOf("", ".view")) {
+        for (method in listOf("stream", "getTranscodeStream", "connectDulcetStreaming")) for (suffix in listOf("", ".view")) {
             route.route("/rest/$method$suffix") {
                 install(HttpRequestLifecycle) { cancelCallOnClose = true }
                 handle { dispatch(call, method) }
@@ -281,6 +281,12 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             call.respondText("Transcode capacity reached", ContentType.Text.Plain, HttpStatusCode.TooManyRequests)
             return
         } catch (error: SubsonicError) {
+            if (method == "stream" && error.retryAfterSeconds != null && error.reason?.startsWith("service-") == true) {
+                call.response.headers.append(io.ktor.http.HttpHeaders.RetryAfter, error.retryAfterSeconds.toString())
+                call.response.headers.append("Dulcet-Reason", error.reason)
+                call.respondText(error.message, ContentType.Text.Plain, HttpStatusCode.TooManyRequests)
+                return
+            }
             if (method == "stream" && "mix" in merged && error.code == 70) call.response.status(HttpStatusCode.NotFound)
             Envelope.error(error.code, error.message, error.reason, error.retryAfterSeconds, error.replacedBy)
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -355,7 +361,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
 
         /** Answered with files, ffmpeg, somebody else's server or work on another thread, which no transaction may wait for. */
         private val OUTSIDE = setOf(
-            "stream", "download", "getCoverArt", "getTranscodeDecision", "getTranscodeStream", "getLyrics", "getLyricsBySongId",
+            "getDulcetStation", "stream", "download", "getCoverArt", "getTranscodeDecision", "getTranscodeStream", "getLyrics", "getLyricsBySongId",
             "searchDulcetDiscover", "getDulcetDiscoverShelf", "getDulcetDiscoverArtist", "getDulcetDiscoverArtistAlbums", "getDulcetDiscoverAlbum",
             "getDulcetDiscoverAlbumTracks", "getDulcetCompleteAlbum", "searchDulcetDiscoverPlaylists", "getDulcetDiscoverPlaylist", "getDulcetDiscoverCoverArt",
             // These may read the whole library, on another thread and in transactions of their own.

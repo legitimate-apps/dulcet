@@ -59,7 +59,7 @@ extension DulcetPresentationStore {
     public func nowPlayingRating(for track: DulcetTrack) -> (target: DulcetFavouriteTarget, published: Int?)? {
         guard track.streamed == nil, let session = librarySession, session.reader != nil,
               track.id.providerInstanceID == session.account?.providerInstanceID else { return nil }
-        return (DulcetFavouriteTarget(kind: .track, id: track.id), session.knownRatings[track.id])
+        return (DulcetFavouriteTarget(kind: .track, id: track.id), session.knownRatings[DulcetFavouriteKey(kind: .track, id: track.id)])
     }
 }
 
@@ -79,7 +79,7 @@ struct DulcetRatingControl: View {
 
     var body: some View {
         if let session = store.librarySession {
-            let rating = session.rating(target.id, published: published)
+            let rating = session.rating(target, published: published)
             let state = session.ratingState(target)
             stars(rating: rating, state: state, session: session)
         }
@@ -225,7 +225,7 @@ struct DulcetRatingMenu: View {
     var body: some View {
         if let session = store.librarySession, session.reader != nil,
            session.account?.providerInstanceID == target.id.providerInstanceID {
-            let rating = session.rating(target.id, published: published)
+            let rating = session.rating(target, published: published)
             Menu {
                 // An unknown rating checks nothing; choosing is absolute, so it is always safe.
                 Picker(DulcetStrings.readerRating, selection: Binding<Int?>(
