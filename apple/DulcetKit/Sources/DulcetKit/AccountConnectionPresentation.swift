@@ -4034,7 +4034,7 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
             allowLocalHTTP: request.allowLocalHTTP,
             credentialGeneration: credentialStore?.credentialGeneration ?? 0
         ))
-        downloadController?.rememberDownloadAccess(account.canDownload)
+        if let allowed = account.canDownload { downloadController?.rememberDownloadAccess(allowed) }
         downloadController?.setAutomaticDownloadContactPermitted(true)
     }
 

@@ -80,6 +80,39 @@ class AppleDownloadFacadeCacheTest {
     }
 
     @Test
+    fun unusableAnswersSpendATryOnceTheServerWaitsAreOver() = fixture { client ->
+        client.clock = { 1_000L }
+        client.identityValidator = { null }
+        assertTrue(client.enqueueOriginalDownload("broken", AudioContainer.Wav, 1, 1, 1, true))
+        val id = client.meteredDownloadIdentifiers().single()
+        val file = assertNotNull(client.fileTarget(id).temporaryFilePath).toPath()
+        FileSystem.SYSTEM.createDirectories(assertNotNull(file.parent))
+        for ((status, body) in listOf(302 to "", 200 to "<html>error</html>", 200 to """{"subsonic-response":{""")) {
+            client.restoreServerWait(9, 1_000, 0, songsFail = true)
+            runBlocking { assertNull(client.validateServerIdentity()) }
+            FileSystem.SYSTEM.write(file) { writeUtf8(body) }
+            assertEquals("interrupted", client.finishDownload(id, status, "text/html", -1, -1, 1_000).state)
+        }
+        assertEquals(3L, client.retryAttemptCount("broken"))
+    }
+
+    @Test
+    fun aDulcetDownloadRefusalPausesTheQueueWithoutLosingTheSong() = fixtureWithName { client, name ->
+        assertTrue(AppleMediaBindingClient.acceptServerIdentity(name, "provider:cache-bridge", ServerIdentityPolicy.identity("Dulcet")))
+        assertTrue(client.enqueueOriginalDownload("song", AudioContainer.Wav, 1, 1, 1, true))
+        val id = client.meteredDownloadIdentifiers().single()
+        val file = assertNotNull(client.fileTarget(id).temporaryFilePath).toPath()
+        FileSystem.SYSTEM.createDirectories(assertNotNull(file.parent))
+        val body = """{"subsonic-response":{"status":"failed","error":{"code":50,"message":"Forbidden"}}}"""
+        FileSystem.SYSTEM.write(file) { writeUtf8(body) }
+        assertEquals("queued", client.finishDownload(id, 200, "application/json", body.length.toLong(), -1, 2).state)
+        assertFalse(client.canDownload)
+        assertEquals(0L, client.retryAttemptCount("song"))
+        client.rememberDownloadAccess(true)
+        assertTrue(client.nextDownloadWork() < Long.MAX_VALUE)
+    }
+
+    @Test
     fun repeatedServerErrorsBelongToTheSongWhenAnotherSongArrives() = fixture { client ->
         var now = 1_000L
         client.clock = { now }

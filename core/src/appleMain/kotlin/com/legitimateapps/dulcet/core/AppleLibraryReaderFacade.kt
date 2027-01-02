@@ -873,7 +873,12 @@ private fun productionComposer(
                 foreground = foreground,
                 identityAuthorization = authorization::currentToken,
                 validateServerIdentity = validateIdentity,
-            ).also { if (readsDownloads) it.reader.downloadUsername = account.username },
+            ).also {
+                if (readsDownloads) {
+                    it.reader.downloadChecks = authorization.downloadChecks
+                    it.reader.downloadUsername = account.username
+                }
+            },
             pendingOtherChanges = {
                 try {
                     PersistentScrobbleOutbox(opened.database, scrobbleClock)
