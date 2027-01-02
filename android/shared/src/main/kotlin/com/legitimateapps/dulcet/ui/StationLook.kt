@@ -91,7 +91,7 @@ public object StationLook {
         val hue = hue(station.kind, station.title)
         val deep = Color.hsv((hue + .04f) % 1f * 360, .90f, .20f)
         val middle = Color.hsv(hue * 360, .66f, .80f)
-        val light = Color.hsv(hue * 360, .16f, 1f)
+        val light = Color.hsv(hue * 360, .34f, 1f)
         val tones = IntArray(256) { tone ->
             (if (tone < MIDDLE) lerp(deep, middle, tone / MIDDLE) else lerp(middle, light, (tone - MIDDLE) / (255 - MIDDLE))).toArgb()
         }

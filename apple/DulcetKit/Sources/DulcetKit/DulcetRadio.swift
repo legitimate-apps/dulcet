@@ -649,6 +649,8 @@ struct DulcetRadioArt: View {
                         .blendMode(.luminosity)
                     // Shadows in the colour too, instead of black.
                     deep.opacity(0.8).blendMode(.screen)
+                    // And the light: a photo on white would lose its square's edge.
+                    Color(hue: hue, saturation: 0.34, brightness: 1).blendMode(.multiply)
                     // Where the name is, whatever the picture has there.
                     LinearGradient(colors: [.clear, deep.opacity(0.8)], startPoint: .center, endPoint: .bottom)
                 }
