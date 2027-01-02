@@ -278,7 +278,7 @@ private struct DulcetStreamingStepSheet: View {
         }
 #if os(macOS)
         // A service shows a Mac its page for a desktop, SoundCloud's at least 1040 wide.
-        .frame(width: services.step?.isSignIn == true ? 1060 : 460, height: services.step?.isSignIn == true ? 700 : 420) // design-token: allow a Mac sheet has a size of its own
+        .frame(width: services.step?.isSignIn == true ? 1060 : 460, height: services.step?.isSignIn == true ? 700 : macHeight) // design-token: allow a Mac sheet has a size of its own
 #endif
         .interactiveDismissDisabled(!typed.isEmpty)
         .onChange(of: services.step?.url, initial: true) { _, url in if services.step?.kind == .open { show(url) } }
@@ -288,6 +288,18 @@ private struct DulcetStreamingStepSheet: View {
 #endif
     }
 
+#if os(macOS)
+    /// As tall as what is asked, up to the height where the form scrolls.
+    private var macHeight: CGFloat {
+        guard let step = services.step, step.kind == .form, !asksNothing else { return 420 }
+        let rows = step.fields.filter { !$0.isExtra }.reduce(CGFloat(0)) { sum, field in
+            sum + 36 + (field.help == nil ? 0 : 32) + (field.error == nil ? 0 : 20) + (field.link == nil ? 0 : 24)
+        }
+        let words = [step.text, step.error].compactMap(\.self).reduce(CGFloat(0)) { $0 + 18 * CGFloat(1 + $1.count / 55) }
+        return min(420, 184 + rows + words + (step.fields.contains(where: \.isExtra) ? 56 : 0))
+    }
+
+#endif
     private func show(_ url: URL?) {
 #if os(iOS)
         opened = url.map(Page.init)
