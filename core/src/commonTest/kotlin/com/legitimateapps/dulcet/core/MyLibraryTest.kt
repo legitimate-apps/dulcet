@@ -747,7 +747,7 @@ class MyLibraryTest {
         val server = DulcetLibraryTestServer()
         server.serverAdd("album", albumId(5))
         server.serverAdd("song", "${albumId(7)}-track-0")
-        val session = online(session(env, server))
+        val session = online(session(env, server, downloads = DownloadedTrackSource { setOf("${albumId(9)}-track-0") }))
         session.reader.open(LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName)) {}
         listOf(5, 7, 9).forEach { session.reader.open(LibraryQuery.Album(albumId(it))) {} }
         advanceUntilIdle()

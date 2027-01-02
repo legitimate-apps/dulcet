@@ -2937,6 +2937,20 @@ final class DulcetAppleDownloadIntegrationTest: XCTestCase {
         print("DULCET FIXTURE CLEANUP database=\(name) deferred=0 openFiles=0 removed=\(removed)")
     }
 
+    func testOnlyTheRestOfTheSameRecordingCanFinishAPartialDownload() throws {
+        let first = DownloadPart(server: "library", tag: "\"one\"", total: 10, received: 6)
+        func finish(_ tag: String, server: String = "library", range: String = "bytes 6-9/10") -> DownloadPart? {
+            DownloadPart.answer(after: first, request: "bytes=6-9", server: server, tag: tag,
+                                contentRange: range, length: 4, declared: "4")
+        }
+        XCTAssertEqual(finish(first.tag)?.received, 10)
+        XCTAssertNil(finish("\"two\""))
+        XCTAssertNil(finish("W/\"one\""))
+        XCTAssertNil(finish(first.tag, server: "another"))
+        XCTAssertNil(finish(first.tag, range: "bytes 6-9/11"))
+        XCTAssertNil(finish(first.tag, range: "bytes 5-8/10"))
+    }
+
     func http206ExactLengthFailsClosedWithoutAValidConsistentContentRange() throws {
         let cases: [(label: String, headers: [String: String], expected: Int64?)] = [
             (

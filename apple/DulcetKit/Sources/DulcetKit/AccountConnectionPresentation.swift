@@ -935,11 +935,11 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
     private var libraryAlbums: [DulcetAlbum] = []
     private var downloadStateChangeHandler: (@MainActor () -> Void)?
     /// What the controller last said for each track a row asked about, so drawing a list does not
-    /// read the download database once per row per frame. When the controller says its answers may
-    /// have changed they are all read again at once, and only a row whose own answer differs is
-    /// drawn again; until then it shows what it showed.
+    /// read the download database once per row per frame. Only changes without a song ID
+    /// need a fresh read of all the marks.
     private var downloadMarks: [DulcetProviderItemID: DownloadMark] = [:]
-    private var downloadMarksRevision = 0
+    private var refreshMarksAgain = false
+    private var reportedDuringRead = Set<DulcetProviderItemID>()
     private var downloadMarksRead: Task<Void, Never>?
 
     @MainActor @Observable
@@ -4098,9 +4098,10 @@ public final class DulcetAccountDataSource: DulcetDataSource, DulcetExternalPlay
         _ state: DulcetDownloadState,
         for id: DulcetProviderItemID
     ) {
-        downloadMarksRevision &+= 1
+        if downloadMarksRead != nil { reportedDuringRead.insert(id) }
         setDownloadMark(state, for: id)
         librarySession?.reader?.downloadsChanged()
+        playbackController?.localMediaChanged()
         downloadStateChangeHandler?()
         libraryAlbums = libraryAlbums.map { album in
             album.replacingTracks(album.tracks.map { track in
@@ -4189,25 +4190,31 @@ extension DulcetAccountDataSource: DulcetDownloadStateReading {
     }
 
     private func readDownloadMarksAgain() {
-        downloadMarksRevision &+= 1
-        guard downloadMarksRead == nil, let downloadController else { return }
+        guard downloadMarksRead == nil else { refreshMarksAgain = true; return }
+        guard let downloadController else { return }
         downloadMarksRead = Task { @MainActor [weak self] in
-            while let self {
-                let revision = downloadMarksRevision
+            while let self, !Task.isCancelled {
+                refreshMarksAgain = false
+                reportedDuringRead.removeAll()
                 let states = await downloadController.readStatuses(for: Array(downloadMarks.keys))
-                // Changed meanwhile: these answers may be from before.
-                guard revision == downloadMarksRevision else { continue }
-                for (id, state) in states where downloadMarks[id] != nil { setDownloadMark(state, for: id) }
-                downloadMarksRead = nil
+                guard !Task.isCancelled else { return }
+                // A song can finish while the snapshot is being read.
+                for (id, state) in states where !reportedDuringRead.contains(id) { setDownloadMark(state, for: id) }
                 downloadStateChangeHandler?()
-                return
+                if !refreshMarksAgain {
+                    downloadMarksRead = nil
+                    reportedDuringRead.removeAll()
+                    return
+                }
             }
         }
     }
 
     /// Another account: whatever is still on screen asks again.
     private func forgetDownloadMarks() {
-        downloadMarksRevision &+= 1
+        downloadMarksRead?.cancel()
+        downloadMarksRead = nil
+        reportedDuringRead.removeAll()
         let old = downloadMarks
         downloadMarks = [:]
         for mark in old.values where mark.state != .notDownloaded { mark.state = .notDownloaded }

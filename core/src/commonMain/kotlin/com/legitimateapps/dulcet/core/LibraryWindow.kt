@@ -715,6 +715,9 @@ internal suspend fun LibraryReader.listPage(spec: ListRequestSpec, offset: Int, 
     }
 }
 
+internal data class SongPage(val list: String, val offset: Int, val size: Int, val fill: Boolean,
+                             val epoch: String, val path: Long)
+
 /** Every song, as far as it has been read under one stamp: what the pages so far held (§16.9). */
 internal class SongsPartRead(val epochKey: String?, val startedAt: Long, val step: Int, val total: Int?) {
     val members = mutableListOf<CacheListMember>()
@@ -1013,6 +1016,7 @@ internal class ListWindow(
                 val beyond = async { readPage(limit, 1, bracketed = false) }
                 first.await() to beyond.await()
             }
+            reader.forgetSongPages()
             if (first == null || beyond == null || gen != generation || closed) return true
             if (beyond.parsed.members.isNotEmpty() || (first.totalCount ?: 0) > limit) {
                 reader.songsTooManyUnder += epoch.key
@@ -1022,6 +1026,7 @@ internal class ListWindow(
             // empty page, or the total, ends the list (§16.12).
             SongsPartRead(epoch.key, startedAt, step = first.parsed.members.size, total = first.totalCount).also { it.keep(first, epoch) }
         }
+        reader.songsPartRead = read
         val total = read.total
         var ended = read.step == 0 || (total != null && read.rows >= total)
         // A short first page is followed by one alone.
@@ -1032,19 +1037,19 @@ internal class ListWindow(
                 (0 until together).map { async { readPage(start + it * read.step, read.step, bracketed = false) } }.awaitAll()
             }
             if (gen != generation || closed) return true
+            reader.forgetSongPages()
             for (page in pages) {
-                if (page == null) {
-                    reader.songsPartRead = read
-                    return true
-                }
+                if (page == null) return true
                 // A row past a short page means the list moved between the two: read it again.
                 if (page.offset != read.rows && page.parsed.members.isNotEmpty()) {
+                    reader.songsPartRead = null
                     return if (attempt < reader.config.maxTearRetries) readAllSongs(reader.sessionEpoch ?: epoch, attempt + 1) else false
                 }
                 read.keep(page, epoch)
                 if (page.parsed.members.isEmpty()) ended = true
             }
             if (read.rows > limit) {
+                reader.songsPartRead = null
                 reader.songsTooManyUnder += epoch.key
                 return false
             }
@@ -1053,6 +1058,7 @@ internal class ListWindow(
         }
         val after = readAfter(owe = { readOwed = true }) ?: return true
         if (gen != generation || closed) return true
+        reader.songsPartRead = null
         val members = read.members
         val issueSeq = read.issueSeq
         val checks = read.befores.map { checkPage(epoch.stamp, it, after.reading) }
@@ -1507,8 +1513,14 @@ internal class ListWindow(
             owe()
             return null
         }
+        // Let only the batch already requested finish off screen. The window that takes it
+        // still checks the scan stamp after the read before it can extend its list.
+        val request = spec
+        val key = reader.sessionEpoch?.key?.takeIf { query is LibraryQuery.Songs }?.let {
+            SongPage(request.listKey, offset, size, fill, it, reader.networkPathRevision)
+        }
         val page = try {
-            reader.listPage(spec, offset, size, fill)
+            if (key == null) reader.listPage(request, offset, size, fill) else reader.songPage(key, request)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (thrown: Throwable) {
@@ -1523,6 +1535,7 @@ internal class ListWindow(
         }
         if (!bracketed) return page
         val after = readAfter(owe) ?: return null
+        if (key != null) reader.forgetSongPage(key)
         return page.copy(after = after.reading, afterError = after.error)
     }
 
