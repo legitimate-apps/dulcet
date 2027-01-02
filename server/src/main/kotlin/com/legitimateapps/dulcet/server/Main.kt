@@ -293,7 +293,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         "dulcetSongSort" to listOf(1, 2),
         "dulcetAlbumSort" to listOf(1),
         "dulcetRadio" to listOf(1),
-        "dulcetDj" to listOf(1),
+        "dulcetDj" to listOf(1, 2),
         "dulcetPlaylistMaker" to listOf(1),
         "dulcetPlaylistFolders" to listOf(1),
         "dulcetSmartPlaylists" to listOf(1),

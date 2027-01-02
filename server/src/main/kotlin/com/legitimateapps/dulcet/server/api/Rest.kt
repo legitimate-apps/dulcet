@@ -365,7 +365,7 @@ class RestApi(private val users: Users, private val handlers: Map<String, Handle
             "searchDulcetDiscover", "getDulcetDiscoverShelf", "getDulcetDiscoverArtist", "getDulcetDiscoverArtistAlbums", "getDulcetDiscoverAlbum",
             "getDulcetDiscoverAlbumTracks", "getDulcetCompleteAlbum", "searchDulcetDiscoverPlaylists", "getDulcetDiscoverPlaylist", "getDulcetDiscoverCoverArt",
             // These may read the whole library, on another thread and in transactions of their own.
-            "getDulcetDjChanges", "getDulcetPlaylistMaker", "setDulcetPlaylistMaker", "getDulcetPlaylistRecipes", "getDulcetPlaylistRecipe", "getDulcetPlaylistIngredients",
+            "getDulcetDjChanges", "getDulcetDjOrder", "getDulcetDjNext", "getDulcetPlaylistMaker", "setDulcetPlaylistMaker", "getDulcetPlaylistRecipes", "getDulcetPlaylistRecipe", "getDulcetPlaylistIngredients",
             "saveDulcetPlaylistRecipe", "removeDulcetPlaylistRecipe", "askDulcetPlaylistQuestions", "makeDulcetPlaylist", "cancelDulcetPlaylist", "undoDulcetPlaylist",
             // Music Assistant answers these, and may take a minute.
             "getDulcetStreaming", "getDulcetStreamingFinds", "findDulcetStreamingSongs", "orderDulcetStreaming", "disconnectDulcetStreaming", "connectDulcetStreaming", "getDulcetStreamingStep", "answerDulcetStreamingStep",
