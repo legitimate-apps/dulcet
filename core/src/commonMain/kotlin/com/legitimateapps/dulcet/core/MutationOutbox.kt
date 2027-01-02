@@ -939,7 +939,8 @@ internal class LibraryFavourites(
 
     private suspend fun delivered(change: PendingMutation): Boolean? {
         if (change.catalogKey == null || change.value == 0 || change.field == MutationField.InLibrary) return finishSaved(change)
-        if (!current(change)) return null
+        // Taken back or changed again while it was on its way: the server holds it now, and that is what shows underneath.
+        if (!current(change)) return finishSaved(change)
         val epoch = reader.sessionEpoch.takeUnless { reader.awaitingReconnectEpoch }
         val acknowledged = change.copy(acknowledgedSeq = reader.cache.issue(), failures = 0)
         if (epoch != null && !epoch.needsCheck(acknowledged)) return finishSaved(acknowledged)
