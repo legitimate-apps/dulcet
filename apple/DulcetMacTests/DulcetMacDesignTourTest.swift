@@ -584,7 +584,7 @@ final class DulcetMacDesignTourTest: XCTestCase {
                 store.selectLibrarySection(.albums)
                 return await self.find("dulcet.library.album", label: "Threshold Boundary") != nil
             }
-            await photographMenu("album-sort-options", expectedItem: DulcetStrings.readerSortBy) {
+            await photographMenu("album-sort-options", expectedItem: DulcetStrings.orderAToZ) {
                 await self.press("dulcet.library.albums.options")
             }
             await photographMenu("album-menu", expectedItem: "Play") {

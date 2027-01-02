@@ -3626,36 +3626,13 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
     private func openAlphabeticalAlbumGrid(in app: XCUIApplication, compact: Bool) -> Bool {
         guard openLibraryDestinationForAlbums(in: app, compact: compact) else { return false }
         guard compact else { return true }
-        let options = app.buttons["dulcet.library.albums.options"].firstMatch
-        guard options.waitForExistence(timeout: 10), options.isHittable else {
-            XCTFail("The Albums collection must expose its toolbar menu")
+        let title = app.buttons["dulcet.library.albums.order.title"].firstMatch
+        guard title.waitForExistence(timeout: 10), title.isHittable else {
+            XCTFail("The Albums collection must show its orders under its title")
             return false
         }
-        options.tap()
-        let sort = app.buttons["dulcet.library.albums.sort"].firstMatch
-        guard sort.waitForExistence(timeout: 10) else {
-            XCTFail("The Albums collection must expose its sort control")
-            return false
-        }
-        sort.tap()
-        let title = app.buttons["Title"].firstMatch
-        guard title.waitForExistence(timeout: 5) else {
-            XCTFail("The Albums sort menu must offer Title")
-            return false
-        }
-        title.tap()
-        // A selected Picker action can leave its parent menu open. Only send an
-        // outside tap while that menu's own action is still visible.
-        if sort.exists && sort.isHittable {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.12)).tap()
-        }
-        let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            !sort.exists || !sort.isHittable
-        }, object: nil)
-        guard XCTWaiter.wait(for: [closed], timeout: 10) == .completed else {
-            XCTFail("The Albums toolbar menu must close before the drag proof")
-            return false
-        }
+        // A tap on the order it is in would turn it round.
+        if !title.isSelected { title.tap() }
         return true
     }
 

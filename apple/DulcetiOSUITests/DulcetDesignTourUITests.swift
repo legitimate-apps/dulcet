@@ -1555,14 +1555,12 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
         }
         step("album-sort", app) {
             guard self.openSection("albums", in: app, compact: compact) else { return false }
-            // Sort and filter live in the navigation bar's Sort By menu.
-            let sort = app.buttons["dulcet.library.albums.options"].firstMatch
-            guard sort.waitForExistence(timeout: 10) else { return false }
-            sort.tap()
-            // The menu holds Sort By and Filter submenus (run 41695770448); open Sort By.
-            let sortBy = app.buttons["dulcet.library.albums.sort"].firstMatch
-            if sortBy.waitForExistence(timeout: 5) { sortBy.tap() }
-            return app.buttons["Artist"].firstMatch.waitForExistence(timeout: 10) && self.settle(app)
+            // The orders stand under the title; the filter is in the bar.
+            guard app.buttons["dulcet.library.albums.order.title"].firstMatch.waitForExistence(timeout: 10) else { return false }
+            let filter = app.buttons["dulcet.library.albums.filter"].firstMatch
+            guard filter.waitForExistence(timeout: 5) else { return false }
+            filter.tap()
+            return app.buttons["Favorites"].firstMatch.waitForExistence(timeout: 10) && self.settle(app)
         }
         if app.buttons["Done"].firstMatch.exists { app.buttons["Done"].firstMatch.tap() }
         dismissOverlay(in: app)
@@ -2078,20 +2076,11 @@ final class DulcetDesignTourUITests: PlayerHittabilityTestCase {
                 && app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 30)
         }
         if nativeAccount {
-            let options = app.buttons["dulcet.library.albums.options"].firstMatch
             step("album-sort-options", app) {
-                guard options.waitForExistence(timeout: 10) else { return false }
-                options.tap()
-                let sort = app.buttons["Sort By"].firstMatch
-                guard sort.waitForExistence(timeout: 5) else { return false }
-                sort.tap()
-                return app.buttons["Title"].firstMatch.waitForExistence(timeout: 5)
+                app.buttons["dulcet.library.albums.order.title"].firstMatch.waitForExistence(timeout: 10)
             }
-            dismissAlbumOptions(in: app)
             step("album-filter-options", app) {
-                guard options.exists else { return false }
-                options.tap()
-                let filter = app.buttons["Filter"].firstMatch
+                let filter = app.buttons["dulcet.library.albums.filter"].firstMatch
                 guard filter.waitForExistence(timeout: 5) else { return false }
                 filter.tap()
                 return app.buttons["All"].firstMatch.waitForExistence(timeout: 5)

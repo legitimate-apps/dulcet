@@ -1257,9 +1257,13 @@ final class DulcetMyLibraryUITests: XCTestCase {
         // every accessibility descendant in the cached Songs list.
         let sort = app.buttons["dulcet.library.songs.sort"].firstMatch
         XCTAssertTrue(sort.waitForExistence(timeout: 20))
-        XCTAssertEqual(sort.value as? String, "Title")
+        XCTAssertEqual(sort.value as? String, "A to Z")
 #else
-        let sort = app.descendants(matching: .any)["dulcet.library.songs.sort"].firstMatch
+#if os(macOS)
+        let sort = app.descendants(matching: .any)["dulcet.library.songs.options"].firstMatch
+#else
+        let sort = app.buttons["dulcet.library.songs.order.title"].firstMatch
+#endif
         XCTAssertTrue(sort.waitForExistence(timeout: 20), "The Songs row must open Songs with its sort control: " + app.debugDescription)
 #endif
         try capture("Library-Depth-Songs")
@@ -1365,32 +1369,17 @@ final class DulcetMyLibraryUITests: XCTestCase {
         let albums = app.buttons["dulcet.reader.section.albums"].firstMatch
         try reveal(albums)
         activate(albums)
-        let options = app.buttons["dulcet.library.albums.options"].firstMatch
-        XCTAssertTrue(options.waitForExistence(timeout: 20)); activate(options)
-        let sort = app.buttons["dulcet.library.albums.sort"].firstMatch
-        XCTAssertTrue(sort.waitForExistence(timeout: 20))
-        activate(sort)
-        let release = app.buttons["Release Date"].firstMatch
-        XCTAssertTrue(release.waitForExistence(timeout: 10))
+        let release = app.buttons["dulcet.library.albums.order.releaseDate"].firstMatch
+        XCTAssertTrue(release.waitForExistence(timeout: 20))
         activate(release)
-        XCTAssertTrue(options.waitForExistence(timeout: 10)); activate(options)
-        XCTAssertTrue(sort.waitForExistence(timeout: 10))
-        dismissToolbarMenu(options, action: sort)
         XCTAssertTrue(app.buttons["dulcet.library.album"].firstMatch.waitForExistence(timeout: 20))
         try capture("Library-Depth-Release-Sort")
         app.terminate()
         try launch(connect: false)
         try select("browse")
         try reveal(albums); activate(albums)
-        XCTAssertTrue(options.waitForExistence(timeout: 10)); activate(options)
-        XCTAssertTrue(sort.waitForExistence(timeout: 20))
-        // UIKit's native submenu exports Sort By without its SwiftUI accessibilityValue.
-        // Read the actual selected Picker action inside it after the saved launch.
-        activate(sort)
-        XCTAssertTrue(release.waitForExistence(timeout: 10))
-        XCTAssertTrue(release.isSelected, "The selected Release Date action must survive relaunch")
-        dismissToolbarMenu(options, action: release)
-        dismissToolbarMenu(options, action: sort)
+        XCTAssertTrue(release.waitForExistence(timeout: 20))
+        XCTAssertTrue(release.isSelected, "The chosen Newest Release must survive relaunch")
         // Return through a different tab and reselect Browse to reach its navigation root.
         try select("library"); try select("browse")
         for _ in 0..<8 {
