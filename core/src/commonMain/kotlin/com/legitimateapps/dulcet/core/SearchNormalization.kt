@@ -26,6 +26,54 @@ internal fun stripCatalogArticle(value: String): String {
     return trimmed
 }
 
+private fun isSupplementaryCatalogLetter(cp: Int): Boolean =
+    cp in 0x10000..0x104FF ||
+        cp in 0x10500..0x10C4F ||
+        cp in 0x10D00..0x11FFF ||
+        cp in 0x12000..0x123FF ||
+        cp in 0x13000..0x16FFF ||
+        cp in 0x17000..0x18DFF ||
+        cp in 0x1B000..0x1BC9F ||
+        cp in 0x1E000..0x1EEFF ||
+        cp in 0x20000..0x3FFFF
+
+/** Leaves out leading punctuation, format, control and space characters when a letter or digit follows. */
+internal fun stripLeadingCatalogMarks(value: String): String {
+    var i = 0
+    while (i < value.length) {
+        val c = value[i]
+        if (c.isHighSurrogate()) break
+        val skippable = c.isWhitespace() || when (c.category) {
+            CharCategory.CONNECTOR_PUNCTUATION,
+            CharCategory.DASH_PUNCTUATION,
+            CharCategory.START_PUNCTUATION,
+            CharCategory.END_PUNCTUATION,
+            CharCategory.INITIAL_QUOTE_PUNCTUATION,
+            CharCategory.FINAL_QUOTE_PUNCTUATION,
+            CharCategory.OTHER_PUNCTUATION,
+            CharCategory.FORMAT,
+            CharCategory.CONTROL,
+            CharCategory.SPACE_SEPARATOR,
+            CharCategory.LINE_SEPARATOR,
+            CharCategory.PARAGRAPH_SEPARATOR -> true
+            else -> false
+        }
+        if (!skippable) break
+        i += 1
+    }
+    if (i == 0 || i >= value.length) return value
+    val next = value[i]
+    val startsLetterOrDigit = if (!next.isHighSurrogate()) {
+        next.isLetterOrDigit()
+    } else if (i + 1 < value.length && value[i + 1].isLowSurrogate()) {
+        val cp = 0x10000 + ((next.code - 0xD800) shl 10) + (value[i + 1].code - 0xDC00)
+        isSupplementaryCatalogLetter(cp) || cp in 0x1D7CE..0x1D7FF
+    } else {
+        false
+    }
+    return if (startsLetterOrDigit) value.substring(i) else value
+}
+
 /**
  * True when [value]'s first non-whitespace character is a letter in any Unicode script.
  * BMP characters use [Char.isLetter]; supplementary-plane characters check Unicode script ranges
@@ -38,15 +86,7 @@ internal fun startsWithCatalogLetter(value: String): Boolean {
     if (!first.isHighSurrogate()) return first.isLetter()
     if (trimmed.length < 2 || !trimmed[1].isLowSurrogate()) return false
     val cp = 0x10000 + ((first.code - 0xD800) shl 10) + (trimmed[1].code - 0xDC00)
-    return cp in 0x10000..0x104FF ||
-        cp in 0x10500..0x10C4F ||
-        cp in 0x10D00..0x11FFF ||
-        cp in 0x12000..0x123FF ||
-        cp in 0x13000..0x16FFF ||
-        cp in 0x17000..0x18DFF ||
-        cp in 0x1B000..0x1BC9F ||
-        cp in 0x1E000..0x1EEFF ||
-        cp in 0x20000..0x3FFFF
+    return isSupplementaryCatalogLetter(cp)
 }
 
 /**
@@ -55,7 +95,7 @@ internal fun startsWithCatalogLetter(value: String): Boolean {
  * existing order among themselves.
  */
 internal fun catalogSortKey(value: String, stripArticles: Boolean = false): String {
-    val effective = if (stripArticles) stripCatalogArticle(value) else value.trim()
+    val effective = stripLeadingCatalogMarks(if (stripArticles) stripCatalogArticle(value) else value.trim())
     var folded = normalizeSearchText(effective)
     // Nearly every name has single plain spaces only, and the expression costs more than the rest of the key.
     if (folded.indices.any { folded[it].isWhitespace() && (folded[it] != ' ' || it == 0 || folded[it - 1] == ' ') }) {

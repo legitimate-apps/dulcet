@@ -402,4 +402,4 @@ class ApiCatalog(private val ctx: ServerContext) {
     }
 }
 fun container(suffix:String):String=when(suffix.lowercase()) { "m4a","m4b","mp4","alac" -> "mp4"; "oga","opus","ogg" -> "ogg";else -> suffix.lowercase() }
-private const val CATALOG_ORDER_VERSION = 2
+private const val CATALOG_ORDER_VERSION = 3
