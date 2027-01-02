@@ -6495,6 +6495,10 @@ final class DulcetiOSUITests: PlayerHittabilityTestCase {
             if secondRow.exists {
                 let before = proofMarkers(in: app)
                 secondRow.tap()
+                let play = app.buttons["dulcet.history.row.1.play"].firstMatch
+                XCTAssertTrue(play.waitForExistence(timeout: 5), "A touch must mark the row with its play button")
+                XCTAssertFalse(title.label.hasPrefix("Twenty Nine Seconds"), "A touch alone must leave the song playing; title=\(title.label)")
+                if play.exists { play.tap() }
                 jumpMarkers = waitForMarkers(after: before, ["history-jump:1"], in: app, timeout: 5)
                 replayed = waitForLabel("Twenty Nine Seconds", of: title, timeout: 15)
             }

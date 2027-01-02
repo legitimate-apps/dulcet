@@ -35,7 +35,8 @@ enum DulcetQueueStrings {
     }
 }
 
-/// The Up Next section: the entries after the current one. Tap a row to play it now; drag to
+/// The Up Next section: the entries after the current one. On iPhone and iPad a touch marks a
+/// row and the play button it then has plays it, so the song never changes by accident. Drag to
 /// reorder and swipe to remove where the platform has those gestures; a context menu carries the
 /// same actions everywhere, including tvOS, which has neither.
 ///
@@ -290,6 +291,7 @@ public struct DulcetUpNextSection: View {
             activationIdentifier: "dulcet.upNext.row.\(offset)",
             moreIdentifier: "dulcet.upNext.more.\(offset)",
             onActivate: { onEdit(model.jumpIntent(to: entry)) },
+            entryID: entry.id,
             menuActions: {
 #if os(macOS)
                 DulcetMacQueueMenu(entries: chosen.menuEntries(for: entry, in: model), removes: true, onEdit: onEdit)
@@ -646,6 +648,7 @@ struct DulcetAutoplaySection: View {
             activationIdentifier: "dulcet.upNext.autoplay.row.\(offset)",
             moreIdentifier: "dulcet.upNext.autoplay.more.\(offset)",
             onActivate: { onEdit(model.jumpIntent(to: entry)) },
+            entryID: entry.id,
             menuActions: {
 #if os(macOS)
                 DulcetMacQueueMenu(entries: chosen.menuEntries(for: entry, in: model), removes: true, onEdit: onEdit)
@@ -735,7 +738,7 @@ final class DulcetQueueLift {
 }
 #endif
 
-/// A standalone Up Next list, for a sheet or a column. Rows stay tappable: on iOS a long press
+/// A standalone Up Next list, for a sheet or a column. Rows can still be touched: on iOS the handle
 /// drags a row and a swipe removes it without entering edit mode, which would disable the tap.
 public struct DulcetUpNextList: View {
     private let nowPlaying: DulcetNowPlaying?
@@ -748,6 +751,7 @@ public struct DulcetUpNextList: View {
     /// The row a grabber drag holds, drawn above the list so it stays under the finger while the
     /// list scrolls its own place away.
     @State private var lift = DulcetQueueLift()
+    @State private var mark = DulcetQueueMark()
     @State private var listFrame: CGRect = .zero
 #endif
 #if os(macOS)
@@ -912,6 +916,8 @@ public struct DulcetUpNextList: View {
                 .accessibilityIdentifier("dulcet.upNext")
         }
         .environment(\.editMode, $editMode)
+        .environment(mark)
+        .onChange(of: editMode.isEditing) { mark.clear() }
 #else
         List { sections }
             .accessibilityIdentifier("dulcet.upNext")
@@ -1050,12 +1056,20 @@ struct DulcetQueueHistorySection: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 #else
     @Environment(DulcetPresentationStore.self) private var store
+    @Environment(DulcetQueueMark.self) private var mark: DulcetQueueMark?
 #endif
 
     init(nowPlaying: DulcetNowPlaying?, onEdit: @escaping (DulcetQueueEditIntent) -> Void) {
         model = DulcetUpNextModel(nowPlaying: nowPlaying)
         self.onEdit = onEdit
     }
+
+#if os(iOS)
+    private func playAgain(_ entry: DulcetQueueEntry, offset: Int) {
+        DulcetUIProofMarkers.record("history-jump:\(offset)")
+        onEdit(model.jumpIntent(to: entry))
+    }
+#endif
 
     var body: some View {
         if !model.recentHistory.isEmpty {
@@ -1077,22 +1091,33 @@ struct DulcetQueueHistorySection: View {
                         )
                         .standing(on: chosen.surface(of: entry.id))
 #else
-                        Button {
-                            DulcetUIProofMarkers.record("history-jump:\(offset)")
-                            onEdit(model.jumpIntent(to: entry))
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.track.title)
-                                    .lineLimit(1)
-                                Text(DulcetStrings.artistNames(entry.track.artistNames))
-                                    .font(.caption)
-                                    .dulcetForeground(.primaryTextOnWindow)
-                                    .lineLimit(1)
+                        HStack(spacing: DulcetSpacing.sm) {
+                            Button { mark?.tap(entry.id) } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.track.title)
+                                        .lineLimit(1)
+                                    Text(DulcetStrings.artistNames(entry.track.artistNames))
+                                        .font(.caption)
+                                        .dulcetForeground(.primaryTextOnWindow)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityHint(DulcetQueueStrings.playAgain)
+                            .accessibilityAction { playAgain(entry, offset: offset) }
+                            .accessibilityIdentifier("dulcet.history.row.\(offset)")
+                            if mark?.isOn(entry.id) == true {
+                                DulcetQueuePlayButton(title: entry.track.title, identifier: "dulcet.history.row.\(offset).play") {
+                                    mark?.clear()
+                                    playAgain(entry, offset: offset)
+                                }
+                            }
                         }
-                        .buttonStyle(.plain)
+                        // As high with its play button as without.
+                        .frame(minHeight: DulcetMetrics.minimumTouchTarget)
+                        .dulcetQueueMarkSurface(mark?.isOn(entry.id) == true)
                         .dulcetHoverEffect()
                         .contextMenu {
                             DulcetTrackMenuItems(
@@ -1102,8 +1127,6 @@ struct DulcetQueueHistorySection: View {
                             )
                         }
                         .dulcetSongShareHost()
-                        .accessibilityHint(DulcetQueueStrings.playAgain)
-                        .accessibilityIdentifier("dulcet.history.row.\(offset)")
 #endif
                     }
                 } label: {

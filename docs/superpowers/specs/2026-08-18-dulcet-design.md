@@ -9056,6 +9056,12 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2027-01-01 — A touch in Up Next no longer changes the song on iPhone and iPad (§12.10, §18.6).** The whole row was a button that
+played it at once and passed over the songs before it, so a touch while scrolling or reaching for the handle ended the song. It
+now marks the row: for six seconds a play button stands where the handle was, and only that plays the song. This holds for Up
+Next, AutoPlay and Previously Played. A second touch, or another row, takes the mark away. Play in the row's menu and
+VoiceOver's double tap play at once, as does a press on Apple TV's remote; on the Mac a click already only chose the row.
+
 **2027-01-01 — Every list shows the order it is in, and a tap changes it (§3.1, §16.9, §16.14, §16.15, §18, §29.9).** The
 order stood behind an arrows symbol, then Sort By: three taps, and no page named the order it was in. On iPhone and iPad the orders now stand in a
 row under the title of Albums, Artists, Songs, Playlists and Downloaded, in both libraries: A to Z, Recently Added, Recently
