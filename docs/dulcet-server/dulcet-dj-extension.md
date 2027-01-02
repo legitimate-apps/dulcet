@@ -16,9 +16,10 @@ in whole milliseconds from zero. `gain` is how loudly the app plays that song, i
 `mix` is the change the first song came in with, while it still plays from that file. The next file can then
 begin on exactly the sample the app leaves it at.
 
-Ask again every few seconds for the latest answer. A different order or setting replaces the row for
-this account and client name (`c`). The server remembers up to 200 rows, each for three minutes after the
-last request. Without songs the call just checks for a worker and returns an empty `change` list.
+Ask again every few seconds for the latest answer. A different order or setting replaces the row for this
+account, client name (`c`) and first song, so two devices of one account keep their own rows. The server
+remembers up to 200 rows, each for three minutes after the last request. Without songs the call just checks
+for a worker and returns an empty `change` list.
 `worker` is true when a worker for this account has asked for work in the last 90 seconds.
 
 Each pair of neighbours has one entry, in order, with song ids `from` and `to` and a `state`.
