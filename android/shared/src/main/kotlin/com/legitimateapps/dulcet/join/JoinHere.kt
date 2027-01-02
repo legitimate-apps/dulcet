@@ -25,6 +25,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
 
+/** The instance the server says it is, out of its identity, `["dulcet","…"]`. */
+suspend fun serverInstance(context: Context, provider: String): String? = withContext(Dispatchers.IO) {
+    runCatching {
+        val store = AndroidAccountCredentialStore(context)
+        val account = store.load()?.takeIf { it.id == provider } ?: return@runCatching null
+        val parts = org.json.JSONArray(store.acceptedServerIdentity(account))
+        if (parts.length() == 2) (parts.get(1) as? String)?.takeIf { it.isNotEmpty() } else null
+    }.getOrNull()
+}
+
 /** What others hear of this device: its model. Never the system's device name, which often holds a person's. */
 fun thisDevice(context: Context): JoinDevice {
     val television = (context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION

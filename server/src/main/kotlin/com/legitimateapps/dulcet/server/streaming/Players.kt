@@ -108,9 +108,13 @@ internal class Players(private val assistant: MusicAssistant, private val settin
 
     /** Lets go of the player's song, at Music Assistant too. Afterwards nothing of it can still arrive. */
     suspend fun release(player: Player) = player.lock.withLock {
-        player.asked?.join()
+        val asked = player.asked ?: return@withLock
+        asked.join()
         player.playing = false
-        player.queue?.let { queue -> runCatching { assistant.call("player_queues/clear") { put("queue_id", queue) } } }
+        player.queue?.let { queue ->
+            runCatching { assistant.call("player_queues/clear") { put("queue_id", queue) } }
+                .onSuccess { player.asked = null }
+        }
         Unit
     }
 

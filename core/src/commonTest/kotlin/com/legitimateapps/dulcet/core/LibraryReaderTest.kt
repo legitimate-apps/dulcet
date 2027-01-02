@@ -13,6 +13,45 @@ import kotlin.test.assertTrue
 class LibraryReaderTest {
     private val grid = LibraryQuery.AlbumList(AlbumListType.AlphabeticalByName)
 
+    @Test
+    fun incompleteUserAnswersNeverLiftADownloadDenial() = readerTest { env ->
+        val reader = env.reader(LibraryReaderConfig(monotonic = testScheduler.timeSource))
+        reader.downloadUsername = "listener"
+        for (fields in listOf(""" "user":{"downloadRole":false} """, """ "user":{} """,
+                """ "user":{"downloadRole":"maybe"} """, """ "other":{} """)) {
+            env.server.responseOverride = {
+                if (it.endpoint == "getUser") LibraryEndpointResponse(200,
+                    """{"subsonic-response":{"status":"ok",$fields}}""", "https://music.example") else null
+            }
+            reader.reconnect()
+            runCurrent()
+            assertFalse(reader.canDownload)
+            advanceTimeBy(3_600_000)
+        }
+        assertEquals(4, env.server.count("getUser"))
+    }
+
+    @Test
+    fun returningAndReconnectingShareAnHourlyDownloadCheckEvenWithoutAnAnswer() = readerTest { env ->
+        val reader = env.reader(LibraryReaderConfig(monotonic = testScheduler.timeSource))
+        reader.downloadUsername = "listener"
+        env.server.failing += "getUser"
+        reader.connect()
+        runCurrent()
+        assertEquals(1, env.server.count("getUser"))
+        advanceTimeBy(16 * 60_000L)
+        reader.setForeground(true)
+        reader.reconnect()
+        runCurrent()
+        assertEquals(1, env.server.count("getUser"))
+        reader.setForeground(false)
+        advanceTimeBy(44 * 60_000L)
+        reader.setForeground(true)
+        runCurrent()
+        assertEquals(2, env.server.count("getUser"))
+        reader.setForeground(false)
+    }
+
     // ---- CONF-76: the publication sequence ----------------------------------------------------------
 
     /**
@@ -232,6 +271,47 @@ class LibraryReaderTest {
         advanceTimeBy(10 * reader.config.epochIntervalMillis)
         advanceUntilIdle()
         assertEquals(before, env.server.events.size, "nothing reads the epoch in the background")
+    }
+
+    /** A first import writes its songs in parts for hours, all under one stamp, and somebody is looking at the list. */
+    @Test
+    fun anOpenListFollowsAServerThatIsStillAddingMusic() = readerTest { env ->
+        val music = env.server.albums.toList()
+        env.server.albums.clear()
+        env.server.lastScan = "0001-01-01T00:00:00Z"
+        env.server.scanning = true
+        val reader = env.reader(LibraryReaderConfig(lookAheadMaxPerViewport = 0))
+        reader.connect()
+        val pubs = Publications(env.server)
+        reader.open(grid, pubs)
+        runCurrent()
+        reader.setForeground(true)
+        runCurrent()
+        val every = reader.config.scanWatchMillis
+        fun pass(millis: Long) { env.clock.now += millis; advanceTimeBy(millis); runCurrent() }
+
+        env.server.albums += music.take(3)
+        pass(every)
+        assertEquals(music.take(3).map { it.id }, pubs.ids(), "the first songs come by themselves")
+
+        env.server.albums += music.drop(3).take(3)
+        pass(every)
+        assertEquals(3, pubs.ids().size, "not again within the minute")
+        pass(reader.config.revalidateWithinMillis)
+        assertEquals(6, pubs.ids().size)
+
+        var before = env.server.events.size
+        pass(3 * every)
+        assertEquals(List(3) { "getScanStatus" }, env.server.events.drop(before), "the same number of songs reads nothing")
+
+        env.server.albums += music.drop(6).take(1)
+        env.server.scanning = false
+        env.server.lastScan = "2026-09-22T12:00:00+02:00"
+        pass(every)
+        assertEquals(7, pubs.ids().size, "and once more at the end")
+        before = env.server.events.size
+        pass(3 * every)
+        assertEquals(before, env.server.events.size, "then nobody asks any more")
     }
 
     // ---- CONF-83: gone-ness through the reader ------------------------------------------------------

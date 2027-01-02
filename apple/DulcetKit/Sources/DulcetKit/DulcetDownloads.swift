@@ -86,6 +86,8 @@ public struct DulcetOfflinePlaybackAsset: Sendable {
 @MainActor
 public protocol DulcetDownloadControlling: AnyObject {
     var downloadsEnabled: Bool { get }
+    var canDownload: Bool { get }
+    func rememberDownloadAccess(_ allowed: Bool)
     /// Exact durable download count; nil refuses destructive replacement until readable.
     var downloadCountToRemove: Int? { get }
     func setStatusHandler(
@@ -98,6 +100,8 @@ public protocol DulcetDownloadControlling: AnyObject {
     func configure(account: DulcetPlaybackAccount)
     /// Stops remote transfers and late promotions after a known server replacement, retaining local media.
     func rejectServerIdentity()
+    func serverAnswered()
+    func serverAnswersAgain()
     /// Authenticated saved-credential continuity, committed before saving its canonical name.
     /// False means another provider/endpoint; a failed eligible adoption throws without purging.
     func adoptAuthenticatedAccount(previous: DulcetPlaybackAccount, confirmed: DulcetPlaybackAccount) throws -> Bool
@@ -143,6 +147,7 @@ public protocol DulcetDownloadControlling: AnyObject {
     /// Called whenever `status(for:)` may have changed for items no status report named: once
     /// the downloads are reconciled, and when they are put away.
     func setServerIdentityChangedHandler(_ handler: @escaping @MainActor () -> Void)
+    func setAuthenticationFailureHandler(_ handler: @escaping @MainActor () -> Void)
     func setStateRefreshHandler(_ handler: @escaping @MainActor () -> Void)
     /// Called when stored-file verification or reconciliation finds downloaded tracks whose files
     /// vanished from disk, passing the count of newly discovered missing tracks.
@@ -152,6 +157,8 @@ public protocol DulcetDownloadControlling: AnyObject {
 }
 
 public extension DulcetDownloadControlling {
+    var canDownload: Bool { downloadsEnabled }
+    func rememberDownloadAccess(_ allowed: Bool) {}
     func readStatuses(for ids: [DulcetProviderItemID]) async -> [DulcetProviderItemID: DulcetDownloadState] { statuses(for: ids) }
     func statuses(for ids: [DulcetProviderItemID]) -> [DulcetProviderItemID: DulcetDownloadState] {
         Dictionary(ids.map { ($0, status(for: $0)) }, uniquingKeysWith: { first, _ in first })
@@ -160,7 +167,10 @@ public extension DulcetDownloadControlling {
     func albumHasDownloadsWaitingForWiFi(_ albumID: DulcetProviderItemID) -> Bool { false }
     func refreshWaitingAlbums() {}
 
+    func serverAnswered() {}
+    func serverAnswersAgain() {}
     func rejectServerIdentity() {}
+    func setAuthenticationFailureHandler(_ handler: @escaping @MainActor () -> Void) {}
     var downloadCountToRemove: Int? { 0 }
     func adoptAuthenticatedAccount(previous: DulcetPlaybackAccount, confirmed: DulcetPlaybackAccount) throws -> Bool { false }
     func replaceUnconfirmedAccount(previous: DulcetPlaybackAccount, confirmed: DulcetPlaybackAccount) throws {}
@@ -339,14 +349,18 @@ public enum DulcetMixResponse: Equatable, Sendable {
 }
 
 extension TimeInterval {
-    static func retryDelay(_ header: String?, now: Date, fallback: TimeInterval) -> TimeInterval {
-        guard let value = header?.trimmingCharacters(in: .whitespacesAndNewlines) else { return fallback }
+    public static func parsedRetryAfter(_ header: String?, now: Date) -> TimeInterval? {
+        guard let value = header?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
         if let seconds = UInt64(value) { return max(1, TimeInterval(seconds)) }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss z"
-        guard let date = formatter.date(from: value) else { return fallback }
+        guard let date = formatter.date(from: value) else { return nil }
         return max(1, date.timeIntervalSince(now))
+    }
+
+    static func retryDelay(_ header: String?, now: Date, fallback: TimeInterval) -> TimeInterval {
+        parsedRetryAfter(header, now: now) ?? fallback
     }
 }

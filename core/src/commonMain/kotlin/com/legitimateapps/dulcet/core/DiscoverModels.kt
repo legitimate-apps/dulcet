@@ -168,13 +168,16 @@ interface DiscoverClient {
     fun album(mbid: String, releaseId: String?, completion: (DiscoverResult<DiscoverAlbum>) -> Unit): DiscoverOperation
     fun albumTracks(mbid: String, releaseId: String, cursor: String?, completion: (DiscoverResult<DiscoverPage>) -> Unit): DiscoverOperation
     fun completeAlbum(id: String, completion: (DiscoverResult<DiscoverPage>) -> Unit): DiscoverOperation
+    fun detect() {}
     fun openHome() = refreshHome()
+    fun closeHome() {}
     fun refreshHome()
     fun shelf(id: String, cursor: String?, completion: (DiscoverResult<DiscoverShelfPage>) -> Unit): DiscoverOperation
     fun playlists(query: String, cursor: String?, completion: (DiscoverResult<DiscoverPlaylistList>) -> Unit): DiscoverOperation
     fun playlist(mbid: String, cursor: String?, completion: (DiscoverResult<DiscoverPlaylist>) -> Unit): DiscoverOperation
     fun artwork(artworkId: String, completion: (DiscoverResult<ByteArray>) -> Unit): DiscoverOperation
     fun refreshWishlist(filter: WishFilter)
+    fun closeWishlist() {}
     fun add(item: DiscoverItem, source: WishSource, completion: (DiscoverResult<WishEnqueued>) -> Unit): DiscoverOperation
     fun remove(rowKey: String, completion: (DiscoverResult<WishEnqueued>) -> Unit): DiscoverOperation
     fun reject(item: DiscoverItem, libraryItem: DiscoverLibraryRef, wishId: String?, completion: (DiscoverResult<WishEnqueued>) -> Unit): DiscoverOperation

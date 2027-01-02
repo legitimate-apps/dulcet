@@ -21,6 +21,16 @@ extensions.configure<ApplicationExtension> {
 
     buildFeatures {
         compose = true
+        resValues = true
+    }
+
+    // Which phone app the square of Streaming Services opens. Testers get release builds too: -Pdulcet.channel=dev
+    buildTypes {
+        getByName("debug") { resValue("string", "phone_link_scheme", "dulcet-dev") }
+        getByName("release") {
+            val testers = providers.gradleProperty("dulcet.channel").orNull == "dev"
+            resValue("string", "phone_link_scheme", if (testers) "dulcet-dev" else "dulcet")
+        }
     }
 
     compileOptions {

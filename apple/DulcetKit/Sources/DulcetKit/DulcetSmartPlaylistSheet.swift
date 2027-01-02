@@ -141,6 +141,7 @@ struct DulcetSmartPlaylistSheet: View {
         }
         .padding(.vertical, DulcetSpacing.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(isSaving)
     }
 
     @ViewBuilder private var picture: some View {
@@ -309,7 +310,9 @@ struct DulcetSmartPlaylistSheet: View {
         guard rules == nil else { return }
         guard let playlist else { return rules = DulcetSmartRules() }
         name = playlist.displayTitle
-        switch await smart.keeping.smartRules(of: playlist.id.rawID) {
+        let answer = await smart.keeping.smartRules(of: playlist.id.rawID)
+        guard store.librarySession?.smartPlaylists === smart else { return }
+        switch answer {
         case let .success(text):
             rules = DulcetSmartRules(text: text) ?? DulcetSmartRules()
             opened = rules?.text
@@ -330,7 +333,7 @@ struct DulcetSmartPlaylistSheet: View {
     }
 
     private func save() {
-        guard let text = rules?.text else { return }
+        guard store.librarySession?.smartPlaylists === smart, let text = rules?.text else { return }
         let title = typedName.isEmpty ? suggestedName : typedName
         isSaving = true
         problem = nil
@@ -342,6 +345,7 @@ struct DulcetSmartPlaylistSheet: View {
             } else {
                 await smart.keeping.createSmartPlaylist(key, named: title, rules: text)
             }
+            guard store.librarySession?.smartPlaylists === smart else { return }
             isSaving = false
             switch answer {
             case let .success(id): finish(id, title: title)

@@ -23,10 +23,13 @@ public enum DulcetPlaylistChangeKind: String, Sendable, Hashable, CaseIterable {
 public enum DulcetPlaylistEdit: Sendable, Hashable {
     /// `inServerLibrary`: everyone on the server has it from the start (spec §29.9).
     case create(name: String, songs: [String], inServerLibrary: Bool = false)
+    /// With the album's songs in it, or not at all.
+    case createFromAlbum(name: String, albumID: String, inServerLibrary: Bool = false)
     case rename(playlistID: String, name: String)
     case append(playlistID: String, songs: [String])
     case appendAlbum(playlistID: String, albumID: String)
-    case remove(playlistID: String, indices: [Int], expected: [String])
+    case remove(playlistID: String, indices: [Int], expected: [String], original: [String]? = nil)
+    case restore(playlistID: String, indices: [Int], original: [String], entryKeys: [String]? = nil)
     case move(playlistID: String, from: Int, to: Int, expected: [String])
     case delete(playlistID: String)
     /// Puts it in the Server Library, where everyone on the server has it, or takes it out. It stays the same playlist.
@@ -245,11 +248,13 @@ public enum DulcetPlaylistPresentation {
         switch result.record {
         case .pending, .compactedAway, .unchanged, .none:
             if case let .create(name, _, _) = edit, result.record == .pending { return DulcetStrings.playlistCreated(name) }
+            if case let .createFromAlbum(name, _, _) = edit, result.record == .pending { return DulcetStrings.playlistCreated(name) }
             if case .append = edit, result.record == .pending { return DulcetStrings.playlistAdded }
             if case .appendAlbum = edit, result.record == .pending { return DulcetStrings.playlistAdded }
             return nil
         case .invalid:
             if case .create = edit { return DulcetStrings.playlistNameRequired }
+            if case .createFromAlbum = edit { return DulcetStrings.playlistNameRequired }
             if case .rename = edit { return DulcetStrings.playlistNameRequired }
             return DulcetStrings.playlistEditInvalid
         case .notEditable:
@@ -292,10 +297,10 @@ public enum DulcetPlaylistPresentation {
         guard result.error == nil, result.record == .deleted else { return nil }
         let playlistID: String
         switch edit {
-        case let .rename(id, _), let .append(id, _), let .appendAlbum(id, _), let .remove(id, _, _),
-             let .move(id, _, _, _), let .delete(id), let .publish(id, _):
+        case let .rename(id, _), let .append(id, _), let .appendAlbum(id, _), let .remove(id, _, _, _),
+             let .restore(id, _, _, _), let .move(id, _, _, _), let .delete(id), let .publish(id, _):
             playlistID = id
-        case .create, .withdraw, .chooseCreated:
+        case .create, .createFromAlbum, .withdraw, .chooseCreated:
             return nil
         }
         return (playlistID, DulcetPlaylistProblem(message: DulcetStrings.playlistDeleted, withdrawable: nil))
@@ -458,6 +463,9 @@ public final class DulcetPlaylistEditor {
     /// drops it as settled.
     @ObservationIgnored private var arrivals = 0
     @ObservationIgnored private var arrivedAt: [String: Int] = [:]
+#if os(macOS)
+    @ObservationIgnored private weak var undoManager: UndoManager?
+#endif
     @ObservationIgnored private var closed = false
     /// Playlists on their way into the Server Library (true) or out of it, by raw id: said once the server has done it.
     @ObservationIgnored private var publishing: [String: Bool] = [:]
@@ -504,6 +512,9 @@ public final class DulcetPlaylistEditor {
 
     public func close() {
         closed = true
+#if os(macOS)
+        undoManager?.removeAllActions(withTarget: self)
+#endif
         outcomes?.cancel()
         outcomes = nil
         addition = nil
@@ -586,7 +597,9 @@ public final class DulcetPlaylistEditor {
         showsResult: Bool = false,
         completion: (@MainActor (DulcetPlaylistEditResult) -> Void)? = nil
     ) {
+        guard !closed else { return }
         editing.editPlaylist(edit) { [weak self] result in
+            guard self?.closed == false else { return }
             let isShown = showsResult && result.record == .pending
             if !isShown, let message = DulcetPlaylistPresentation.notice(for: result, edit: edit) {
                 self?.session?.post(message)
@@ -604,19 +617,27 @@ public final class DulcetPlaylistEditor {
         }
     }
 
-    /// Edits that build on each other, each sent once the one before it is recorded. `completion` hears
-    /// whether all of them were.
-    func perform(inOrder edits: [DulcetPlaylistEdit], showsResult: Bool = false, completion: @escaping @MainActor (Bool) -> Void) {
+#if os(macOS)
+    func perform(inOrder edits: [DulcetPlaylistEdit], undoManager: UndoManager?, completion: @escaping @MainActor (Bool) -> Void = { _ in }) {
         guard let edit = edits.first else { return completion(true) }
-        perform(edit, showsResult: showsResult) { [weak self] result in
-            switch result.record {
-            case .pending, .compactedAway, .unchanged:
-                guard let self else { return completion(false) }
-                perform(inOrder: Array(edits.dropFirst()), showsResult: showsResult, completion: completion)
-            default: completion(false)
+        perform(edit) { [weak self, weak undoManager] result in
+            guard let self, !closed, result.error == nil, result.record == .pending || result.record == .compactedAway else {
+                return completion(false)
             }
+            if case let .remove(id, indices, expected, original) = edit, let undoManager {
+                self.undoManager = undoManager
+                undoManager.registerUndo(withTarget: self) { editor in
+                    MainActor.assumeIsolated {
+                        editor.perform(.restore(playlistID: editor.resolvedID(id), indices: indices,
+                                                original: original ?? expected, entryKeys: original == nil ? nil : expected))
+                    }
+                }
+                undoManager.setActionName(DulcetStrings.playlistRemove)
+            }
+            perform(inOrder: Array(edits.dropFirst()), undoManager: undoManager, completion: completion)
         }
     }
+#endif
 
     /// Adds what the chooser is adding to `playlistID`, and closes the chooser. The chooser takes
     /// one choice: a second tap that lands while the sheet is still leaving the screen finds the
@@ -642,10 +663,7 @@ public final class DulcetPlaylistEditor {
         case let .songs(songs, _):
             perform(.create(name: name, songs: songs, inServerLibrary: inServerLibrary))
         case let .album(album, _):
-            perform(.create(name: name, songs: [], inServerLibrary: inServerLibrary)) { [weak self] result in
-                guard result.record == .pending, let localID = result.localID else { return }
-                self?.perform(.appendAlbum(playlistID: localID, albumID: album))
-            }
+            perform(.createFromAlbum(name: name, albumID: album, inServerLibrary: inServerLibrary))
         case nil:
             perform(.create(name: name, songs: [], inServerLibrary: inServerLibrary)) { [weak self] result in
                 if let folder, let localID = result.localID { self?.session?.playlistFolders?.put(newPlaylist: localID, into: folder) }
@@ -702,6 +720,9 @@ public final class DulcetPlaylistEditor {
             enqueue(question)
         }
         problems[outcome.playlistID] = DulcetPlaylistPresentation.problem(for: outcome)
+        if case let .held(error) = outcome.kind, error.isRefusedSignIn {
+            session?.onSignInRefused?()
+        }
         if let message = DulcetPlaylistPresentation.notice(for: outcome) ?? published(by: outcome) {
             session?.post(message)
         }

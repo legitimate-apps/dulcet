@@ -114,8 +114,24 @@ internal object ConnectionRouteRegistry {
         val entry = entries.load()[key(anchorBaseUrl, username)]
         return RouteSelectionSnapshot(entry != null, entry?.lease)
     }
+    fun hasSeveralRoutes(anchorBaseUrl: String, username: String): Boolean =
+        entries.load()[key(anchorBaseUrl, username)]?.configuration?.candidates.orEmpty().count { !it.route.removed } > 1
+
     fun isEnrolled(anchorBaseUrl: String, username: String): Boolean = selectionFor(anchorBaseUrl, username).enrolled
     fun leaseFor(anchorBaseUrl: String, username: String): RouteLease? = selectionFor(anchorBaseUrl, username).lease
+    /** Any non-removed, non-quarantined saved HTTPS route of this account that owns [url]. */
+    fun savedRouteLease(anchorBaseUrl: String, username: String, url: String): RouteLease? {
+        val entry = entries.load()[key(anchorBaseUrl, username)] ?: return null
+        entry.lease?.takeIf {
+            it !in entry.setAside && it.baseUrl.startsWith("https://") &&
+                ConnectionResourcePolicy.resolve(it.baseUrl, url) != null
+        }?.let { return it }
+        return entry.configuration?.candidates.orEmpty().firstOrNull { candidate ->
+            !candidate.route.removed && candidate.lease !in entry.setAside &&
+                candidate.route.baseUrl.startsWith("https://") &&
+                ConnectionResourcePolicy.resolve(candidate.route.baseUrl, url) != null
+        }?.lease
+    }
     /**
      * The route on which to ask who the server is now, when every route left is set aside. Only
      * account negotiation uses it, and only an address that enrollment verified over HTTPS.

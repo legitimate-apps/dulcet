@@ -24,8 +24,7 @@ import kotlin.math.floor
 
 /** [text] as a square code. Dark on white whatever the theme: a camera needs the contrast and the white edge. */
 @Composable
-fun JoinSquare(text: String, side: Dp, modifier: Modifier = Modifier) {
-    val spoken = stringResource(R.string.join_panel_qr)
+fun JoinSquare(text: String, side: Dp, modifier: Modifier = Modifier, spoken: String = stringResource(R.string.join_panel_qr)) {
     val points = remember(text) {
         QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0,
             mapOf(EncodeHintType.MARGIN to 3, EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M))

@@ -59,6 +59,11 @@
     <!-- Row and menu actions -->
     <string name="library_favorite_add">Add to favorites</string>
     <string name="library_favorite_remove">Remove from favorites</string>
+    <string name="song_link_looking">Looking for This Song</string>
+    <string name="song_link_missing">This song isn’t in your music</string>
+    <string name="song_link_looks_again">Dulcet will look for this song when it’s back.</string>
+    <string name="share_song">Share Song</string>
+    <string name="song_share_title">%1$s by %2$s</string>
     <string name="library_go_to_album">Go to album</string>
     <string name="library_go_to_artist">Go to artist</string>
 

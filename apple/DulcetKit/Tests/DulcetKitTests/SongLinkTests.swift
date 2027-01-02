@@ -8,7 +8,12 @@ struct SongLinkTests {
             title: "Rock & Roll + 100% #1?", artists: ["Beyoncé", "Sigur Rós"], album: "愛 = 🎵", seconds: 215,
             songID: "tr-9/ä b", recordingID: "8F3471B5-7E6A-48DA-86A9-C1C07A0F47AE"))
         #expect(DulcetSongLink(url: sent.url) == sent)
-        #expect(sent.url.absoluteString.hasPrefix("https://getdulcet.com/song/#v=1&t=Rock%20%26%20Roll%20%2B%20"))
+        let fragment = "#v=1&t=Rock%20%26%20Roll%20%2B%20100%25%20%231%3F&a=Beyonc%C3%A9&a=Sigur%20R%C3%B3s"
+            + "&l=%E6%84%9B%20%3D%20%F0%9F%8E%B5&d=215&i=tr-9%2F%C3%A4%20b&m=8f3471b5-7e6a-48da-86a9-c1c07a0f47ae"
+        #expect(sent.url(fromDevelopmentApp: false).absoluteString == "https://getdulcet.com/song/" + fragment)
+        let long = try #require(DulcetSongLink(title: String(repeating: "🎵", count: 900), artists: []))
+        #expect(long.title == String(repeating: "🎵", count: 200))
+        #expect(DulcetSongLink(url: long.url) == long)
         #expect(sent.url.query == nil)
         #expect(sent.url(fromDevelopmentApp: true).absoluteString == sent.url.absoluteString + "&x=dev" && DulcetSongLink(url: sent.url(fromDevelopmentApp: true)) == sent)
         for scheme in ["dulcet", "dulcet-dev"] {

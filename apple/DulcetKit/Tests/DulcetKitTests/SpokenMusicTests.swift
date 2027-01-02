@@ -44,6 +44,20 @@ import Testing
         #expect(DulcetSpokenMatching.best(for: requests, among: Self.library)?.match.title == nil)
     }
 
+    @Test @MainActor func anArtistGivenSeparatelyGetsAChanceOnTheServerBeforeTheTitleAloneWins() async throws {
+        let versions = Self.library.filter { $0.title == "Hurt" }
+        let local = Self.match(.song, "Hurt", versions[0].artist, own: true)
+        let looking = DulcetSpokenLooking([.init(name: "Hurt", artist: versions[1].artist, kind: .song), .init(name: "Hurt")],
+                                          session: DulcetLibrarySession(factory: nil), deadline: .now + .seconds(1))
+        looking.know([local])
+        let early = try await looking.answer(atLeast: DulcetSpokenMatching.accepted)
+        #expect(early == nil)
+        #expect(looking.fallback == local)
+        looking.know(Self.library)
+        let found = try await looking.answer(atLeast: DulcetSpokenMatching.certain)
+        #expect(found == versions[1])
+    }
+
     @Test func wishesWithoutAName() {
         #expect(DulcetSpokenWish("some music") == .anything)
         #expect(DulcetSpokenWish("Play something in Dulcet") == .anything)

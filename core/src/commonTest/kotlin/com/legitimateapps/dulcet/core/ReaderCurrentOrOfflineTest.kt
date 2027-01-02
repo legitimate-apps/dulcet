@@ -665,9 +665,9 @@ class ReaderCurrentOrOfflineTest {
         session.reader.connect()
         val pubs = Recorder<LibraryPublication>(env.server)
         val handle = session.reader.open(grid, pubs)
-        session.reader.open(LibraryQuery.Artists()) {}
         advanceUntilIdle()
         session.setOnline(false)
+        session.reader.open(LibraryQuery.Artists()) {}
         advanceUntilIdle()
         env.server.base.holdMatching = { it.endpoint == "getArtists" }
         session.setOnline(true)
@@ -702,9 +702,9 @@ class ReaderCurrentOrOfflineTest {
         session.reader.connect()
         val pubs = Recorder<LibraryPublication>(env.server)
         val handle = session.reader.open(grid, pubs)
-        session.reader.open(LibraryQuery.Artists()) {}
         advanceUntilIdle()
         session.setOnline(false)
+        session.reader.open(LibraryQuery.Artists()) {}
         advanceUntilIdle()
         env.server.base.holdMatching = { it.endpoint == "getArtists" || it.endpoint == "getAlbumList2" }
         session.setOnline(true)

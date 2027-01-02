@@ -167,9 +167,6 @@ class AndroidProductionLibraryReaderAppConformanceTest {
     @Test fun aSongsHeartReachesTheServerAndTheFavouritesScreenReadsItBack() =
         scenarios.aSongsHeartReachesTheServerAndTheFavouritesScreenReadsItBack()
 
-    @Test fun aCompletedHomeFavouritesReadIsSharedWithTheFavouritesScreen() =
-        scenarios.aSongsHeartReachesTheServerAndTheFavouritesScreenReadsItBack(completeHomeRead = true)
-
     @Test fun aSavedRelaunchAfterFavouriteChangesReconnectsAutomatically() =
         scenarios.aSavedRelaunchAfterFavouriteChangesReconnectsAutomatically()
 

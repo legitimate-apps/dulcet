@@ -35,6 +35,33 @@ struct StrictMediaConnectionTests {
         // Half an answer that was given up ends its connection, whichever it came on.
         #expect(server.connections == (fault == .none ? 1 : fault == .cancelled ? 4 : 3))
     }
+
+    @Test
+    func refusedConnectionFailsAtOnceWithoutWaitingForTimeout() async throws {
+        let server = try PieceServer(fault: .none)
+        let closedURL = server.url
+        server.stop()
+        let configuration = URLSessionConfiguration.ephemeral
+        DulcetMediaTransport.requireCompleteHTTPBodies(in: configuration)
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: closedURL)
+        request.timeoutInterval = 30
+        let started = ContinuousClock.now
+        do {
+            _ = try await session.data(for: request)
+            Issue.record("A closed port must fail")
+        } catch let error as URLError {
+            #expect(error.code == .cannotConnectToHost)
+            #expect(started.duration(to: .now) < .seconds(5))
+        }
+        for status: OSStatus in [-9807, -9808, -9812, -9813, -9814, -9815, -9843] {
+            #expect(DulcetStrictMediaURLProtocol.mediaError(for: .tls(status)).code == .secureConnectionFailed)
+        }
+        #expect(DulcetStrictMediaURLProtocol.mediaError(for: .tls(-9806)).code == .networkConnectionLost)
+        #expect(DulcetStrictMediaURLProtocol.mediaError(for: .tls(-9805)).code == .networkConnectionLost)
+        #expect(DulcetStrictMediaURLProtocol.mediaError(for: .posix(.ECONNREFUSED)).code == .cannotConnectToHost)
+    }
 }
 
 /// Answers the first question of every connection properly. The [fault] shows in or after that answer, or in the second one.
@@ -80,7 +107,8 @@ private final class PieceServer: @unchecked Sendable {
             case .saysClose: reply = piece(first, extra: "Connection: close\r\n")
             case .strayBytes: reply += piece(0)
             case .otherPiece: if !isFirst { reply = piece(0) }
-            case .refusal: if !isFirst { reply = Data("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n".utf8) }
+            // Not 429: a busy server's word counts on any connection.
+            case .refusal: if !isFirst { reply = Data("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".utf8) }
             case .wholeFile: if !isFirst { reply = Data("HTTP/1.1 200 OK\r\nContent-Length: 3000\r\n\r\n".utf8) + Self.song }
             case .silence: if !isFirst { return }
             }

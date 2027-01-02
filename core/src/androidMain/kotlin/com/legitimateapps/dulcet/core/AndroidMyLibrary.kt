@@ -81,9 +81,9 @@ public class AndroidMyLibrary(private val reader: AndroidLibraryReader) {
 
     private fun publish(session: LibraryReaderSession, registration: AndroidMyLibraryRegistration) {
         val publication = try {
+            val downloaded = session.reader.downloads.localTrackRawIds(session.reader.cache.serverId)
             session.myLibrary.snapshot(registration.sort.toCore()).toAndroid { rawId ->
-                session.reader.trackPlayability(rawId,
-                    session.reader.downloads.localTrackRawIds(session.reader.cache.serverId)).toAndroid()
+                session.reader.trackPlayability(rawId, downloaded).toAndroid()
             }
         } catch (_: Throwable) {
             return
@@ -124,7 +124,7 @@ public class AndroidMyLibraryRegistration internal constructor(
     }
 }
 
-public enum class AndroidMyLibrarySort { RecentlyAdded, Alphabetical }
+public enum class AndroidMyLibrarySort { RecentlyAdded, Alphabetical, UnfilteredByName }
 
 /** Whether the account's server offers My Library: [Unknown] until detected on this device. */
 public enum class AndroidMyLibraryAvailability { Available, Unavailable, Unknown }
@@ -213,6 +213,7 @@ public class AndroidMyLibraryPublication internal constructor(
 private fun AndroidMyLibrarySort.toCore(): MyLibrarySort = when (this) {
     AndroidMyLibrarySort.RecentlyAdded -> MyLibrarySort.RecentlyAdded
     AndroidMyLibrarySort.Alphabetical -> MyLibrarySort.Alphabetical
+    AndroidMyLibrarySort.UnfilteredByName -> MyLibrarySort.UnfilteredByName
 }
 
 internal fun MyLibraryAvailability.toAndroid(): AndroidMyLibraryAvailability = when (this) {

@@ -1,5 +1,9 @@
 import Foundation
 
+extension DulcetReaderUnavailableReason {
+    public var listMessage: String { DulcetReaderCopy.unavailableLine(self, subject: .list) }
+}
+
 /// The words for what the reader published (spec §16.14, §16.15). One place, used by every Apple
 /// destination, so no two screens can say different things about the same state. Nothing here
 /// decides anything: every input is a value the core computed.

@@ -50,6 +50,17 @@ public class AppleLibraryPlaylistClient(private val reader: AppleLibraryReaderCl
         AppleLibraryPlaylistEditResult(created.record.appleKind(), created.localId, null)
     }
 
+    /** Creates a playlist holding an album's tracks in its order; `notCached`, and no playlist, when they can't be had. */
+    public fun createFromAlbum(
+        name: String,
+        albumRawId: String,
+        inServerLibrary: Boolean,
+        completion: (AppleLibraryPlaylistEditResult) -> Unit,
+    ): AppleLibraryReaderOperation = edit(completion) { session ->
+        val created = session.playlists.createFromAlbum(name, albumRawId, isPublic = true.takeIf { inServerLibrary })
+        AppleLibraryPlaylistEditResult(created.record.appleKind(), created.localId, null)
+    }
+
     /** Renames a playlist. A blank name is `invalid` and nothing is recorded. */
     public fun rename(
         playlistId: String,
@@ -90,6 +101,14 @@ public class AppleLibraryPlaylistClient(private val reader: AppleLibraryReaderCl
         expectedEntries: List<String>,
         completion: (AppleLibraryPlaylistEditResult) -> Unit,
     ): AppleLibraryReaderOperation = record(completion) { it.remove(playlistId, indices.toSet(), expectedEntries) }
+
+    public fun restore(
+        playlistId: String,
+        indices: List<Int>,
+        original: List<String>,
+        entryKeys: List<String>? = null,
+        completion: (AppleLibraryPlaylistEditResult) -> Unit,
+    ): AppleLibraryReaderOperation = record(completion) { it.restore(playlistId, indices.toSet(), original, entryKeys) }
 
     /** Moves the entry at [from] to [to], both positions in [expectedEntries]. */
     public fun move(

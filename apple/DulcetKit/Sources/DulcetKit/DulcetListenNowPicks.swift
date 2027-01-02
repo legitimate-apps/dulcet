@@ -89,7 +89,7 @@ struct DulcetListenNowPick: Identifiable, Hashable, Sendable {
     /// The page the card opens.
     var route: DulcetReaderRoute? {
         switch content {
-        case let .mix(shelf, _): .listenNowShelf(shelf)
+        case let .mix(shelf, _): .mix(shelf)
         case let .collection(item): item.route
         }
     }
@@ -265,7 +265,8 @@ enum DulcetListenNowPicks {
         }
     }
 
-    private static func mixTitle(_ shelf: DulcetListenNowShelf, tracks: [DulcetReaderItem]) -> String {
+    /// What a shelf's songs are called as a mix: on its card, on the page the card opens, and in the player while they play.
+    static func mixTitle(_ shelf: DulcetListenNowShelf, tracks: [DulcetReaderItem]) -> String {
         switch shelf {
         case .artistStation: stationArtist(tracks).map(DulcetStrings.homeArtistMix) ?? shelf.title
         case .genreStation: stationGenre(tracks).map(DulcetStrings.homeGenreMix) ?? shelf.title

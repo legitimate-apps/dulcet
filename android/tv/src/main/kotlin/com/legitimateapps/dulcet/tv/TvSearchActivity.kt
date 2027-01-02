@@ -3,7 +3,9 @@ package com.legitimateapps.dulcet.tv
 import androidx.compose.runtime.CompositionLocalProvider
 import com.legitimateapps.dulcet.library.trackDisplayTitle
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -29,16 +31,19 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.legitimateapps.dulcet.library.hostInForeground
 import com.legitimateapps.dulcet.AndroidAccountCredentialStore
 import com.legitimateapps.dulcet.core.AccountConnector
 import com.legitimateapps.dulcet.core.AndroidPlaybackController
+import com.legitimateapps.dulcet.core.AndroidQueueSource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -73,7 +78,9 @@ import com.legitimateapps.dulcet.library.searchFailedBody
 import com.legitimateapps.dulcet.library.searchScopeLabel
 import com.legitimateapps.dulcet.shared.R as SharedR
 import com.legitimateapps.dulcet.search.SearchAccount
+import com.legitimateapps.dulcet.playback.PlaybackIntents
 import com.legitimateapps.dulcet.playback.rememberPlaybackBinding
+import com.legitimateapps.dulcet.playback.rememberPlaybackController
 import com.legitimateapps.dulcet.search.SearchActivation
 import com.legitimateapps.dulcet.core.AndroidLibraryEntity
 import com.legitimateapps.dulcet.core.AndroidLibraryEntityKind
@@ -93,7 +100,35 @@ import com.legitimateapps.dulcet.ui.DulcetIcons
 import com.legitimateapps.dulcet.ui.rememberTypedText
 import com.legitimateapps.dulcet.ui.ArtworkEntity
 
+internal const val PLAYER_ALBUM = "player.album"
+internal const val PLAYER_ARTIST = "player.artist"
+
 class TvSearchActivity : ComponentActivity() {
+    private var requested by mutableStateOf<Intent?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        requested = intent
+    }
+
+    private fun fromPlayer(account: SearchAccount): ((TvNavigator) -> Unit)? {
+        val request = requested ?: return null
+        return { navigator ->
+            requested = null
+            if (request.getStringExtra(PlaybackIntents.PROVIDER) == account.providerInstanceId) {
+                val album = request.getStringExtra(PLAYER_ALBUM)
+                val artist = request.getStringExtra(PLAYER_ARTIST)
+                if (!album.isNullOrBlank()) navigator.openAlbum(album)
+                else if (!artist.isNullOrBlank()) navigator.openArtist(artist)
+            }
+        }
+    }
+
+    private var controller: AndroidPlaybackController? = null
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        controller?.mediaKey(event) == true || super.onKeyDown(keyCode, event)
+
     private val searchDependencies: SearchHostDependencies by lazy {
         (application as? SearchHostDependencyOwner)?.searchHostDependencies
             ?: ProductionSearchHostDependencies
@@ -101,6 +136,7 @@ class TvSearchActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) requested = intent?.takeIf { it.hasExtra(PlaybackIntents.PROVIDER) }
         // Before the account is read below: a sign-out the previous process began deletes its
         // credential when this model is created (spec §14.7).
         val accountModel = ViewModelProvider(this)[TvAccountModel::class.java]
@@ -108,6 +144,8 @@ class TvSearchActivity : ComponentActivity() {
             // A 10-foot app is dark: the room's display is the couch's, day or night.
             TvTheme {
                 var account by remember { mutableStateOf(loadAccount()) }
+                val player = account?.let { key(it.providerInstanceId) { rememberPlaybackController() } }
+                controller = player
                 val signedOut by accountModel.signedOut.collectAsStateWithLifecycle()
                 LaunchedEffect(signedOut) { if (signedOut > 0) account = loadAccount() }
                 var adding by remember { mutableStateOf(false) }
@@ -136,7 +174,8 @@ class TvSearchActivity : ComponentActivity() {
                     } else {
                         libraryState.SaveableStateProvider(current.providerInstanceId) {
                             val presenter = rememberSearchPresenter(current, searchDependencies)
-                            TvLibraryEntry(current, restoredAccount = true, onSignInAgain = { signingInAgain = true }) { navigator, playback ->
+                            TvLibraryEntry(current, player, restoredAccount = true, fromPlayer = fromPlayer(current),
+                                onSignInAgain = { signingInAgain = true }) { navigator, playback ->
                                 TvSearchScreen(presenter, account = current, onActivate = rememberSearchActivation(navigator, playback),
                                     playback = playback)
                             }
@@ -189,13 +228,10 @@ internal fun TvSearchScreen(
     onActivate: (SearchResultItem) -> Unit,
 ) {
     val state by presenter.state.collectAsStateWithLifecycle()
-    val resultsList = rememberLazyListState()
-    // A new query starts at its first group. Keeping the old scroll anchor could leave that
-    // group's focus requester uncomposed when the remote moves DOWN from the query field.
-    LaunchedEffect(state.query) { resultsList.scrollToItem(0) }
+    val resultsList = key(state.query) { rememberLazyListState() }
     val recents by presenter.recents.collectAsStateWithLifecycle()
     val recentError by presenter.recentSearchError.collectAsStateWithLifecycle()
-    var expanded by remember(state.query) { mutableStateOf(setOf<SearchResultType>()) }
+    var expanded by rememberSaveable(state.query) { mutableStateOf(listOf<SearchResultType>()) }
     val resources = libraryResources()
     val queryFocus = remember { FocusRequester() }
     // The two libraries, between the field and the results where the server keeps one for each person.
@@ -539,7 +575,12 @@ internal fun TvSearchResult(
                     else -> false
                 }
             }
-            .tvFocus("search.result.$index"),
+            .tvFocus("search.result.$index")
+            .tvPlayItem(when (result.type) {
+                SearchResultType.Album -> AndroidQueueSource.Album
+                SearchResultType.Artist -> AndroidQueueSource.Artist
+                SearchResultType.Track -> null
+            }, result.id.rawId, result.title, onActivate),
         leading = {
             TvArtwork(
                 account, result.artworkKey, TV_ROW_ART_REQUEST,

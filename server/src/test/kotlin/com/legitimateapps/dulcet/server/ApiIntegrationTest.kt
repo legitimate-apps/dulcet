@@ -232,7 +232,7 @@ class ApiIntegrationTest {
     }
     @Test fun `search types walk their own keyset and ignore future query fields`() = testApplication {
         val ctx=fixture();val u=ctx.users.create("search","password",false)
-        val token=ctx.apiAuth.bootstrapPersonal(u,setOf("catalog:read","user:write"))
+        val token=ctx.apiAuth.bootstrapPersonal(u,setOf("catalog:read","user:read","user:write"))
         val other=ctx.users.create("other","password",false)
         val now=System.currentTimeMillis()
         ctx.db.write {

@@ -1,0 +1,174 @@
+package com.legitimateapps.dulcet.server
+
+import com.legitimateapps.dulcet.server.db.Db
+import com.legitimateapps.dulcet.server.streaming.ServiceSong
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.routing.routing
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.io.path.createTempDirectory
+import kotlin.test.*
+
+class ServiceSongsTest {
+    private class Station(val ctx: ServerContext, val assistant: FakeMusicAssistant, val client: HttpClient, val user: String) {
+        fun song(track: String, instance: String = "tidal-a") = ctx.serviceSongs.keep(ServiceSong(
+            "", user, "tidal", "$instance://track/$track", track, "artist", "", 100.0, null, null, null, false, null,
+        ))
+        suspend fun play(id: String, ahead: Boolean = false) = client.get("/rest/stream?u=listener&p=password&v=1.16.1&c=test&f=json&id=$id") { if (ahead) header("Purpose", "prefetch") }
+        suspend fun errorCode(id: String) = client.rest("stream", "listener", "password", "id" to id)["error"]!!.jsonObject["code"]!!.jsonPrimitive.int
+    }
+
+    private fun station(block: suspend Station.() -> Unit) {
+        val root = createTempDirectory("service-songs")
+        try {
+            FakeMusicAssistant().use { assistant ->
+                val config = Config(root, root, 0, "127.0.0.1", Fixtures.ffmpeg, Fixtures.ffprobe, null, musicAssistant = assistant.settings)
+                Db.temporary().use { db -> ServerContext(config, db).use { ctx ->
+                    val user = ctx.users.create("listener", "password", false)
+                    testApplication {
+                        application { routing { ctx.restApi().install(this) } }
+                        assistant.connect(ctx)
+                        Station(ctx, assistant, client, user.id).block()
+                    }
+                } }
+            }
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun `opening ahead neither starts a restricted song nor takes the current song's place`() = station {
+        val first = song("first")
+        val next = song("next")
+        assertEquals("x".repeat(256), play(first).bodyAsText())
+        play(next, ahead = true).bodyAsText()
+        assertEquals(1, assistant.plays.size)
+        ctx.db.write { execute("UPDATE service_song SET service='soundcloud' WHERE id=?", next) }
+        assistant.status = { 409 }
+        play(next, ahead = true).bodyAsText()
+        assertEquals("x".repeat(256), play(first).bodyAsText())
+        assertEquals(listOf("first", "next"), assistant.plays.map { it.substringAfterLast('/') })
+    }
+
+    @Test fun `a seek shares the fetch and the last reader releases both fetch and player`() = station {
+        val id = song("long")
+        assistant.longSong = true
+        ctx.db.write { execute("UPDATE service_song SET size=33554432 WHERE id=?", id) }
+        suspend fun range(start: Int) = client.get("/rest/stream?u=listener&p=password&v=1.16.1&c=test&id=$id") {
+            header("Range", "bytes=$start-${start + 15}")
+        }.bodyAsText()
+        assertEquals("x".repeat(16), range(0))
+        ctx.serviceSongs.expire(System.nanoTime() + 60_000_000_000L)
+        assertEquals("x".repeat(16), range(32768))
+        assertEquals(1, assistant.reads)
+        ctx.serviceSongs.expire(System.nanoTime() + 80_000_000_000L)
+        withTimeout(5_000) { while (!assistant.disconnected || assistant.clears.isEmpty()) delay(10) }
+    }
+
+    @Test fun `a busy connection makes room without disturbing another on the same service`() = station {
+        val first = song("first")
+        val other = song("other", "tidal-b")
+        assistant.status = { if (it.endsWith("/busy")) 409 else 200 }
+        assertEquals("x".repeat(256), play(first).bodyAsText())
+        assertEquals("x".repeat(256), play(other).bodyAsText())
+        val busy = play(song("busy"))
+        assertEquals(HttpStatusCode.TooManyRequests, busy.status)
+        assertEquals("service-busy", busy.headers["Dulcet-Reason"])
+        assertEquals("x".repeat(256), play(other).bodyAsText())
+        assertEquals("x".repeat(256), play(first).bodyAsText())
+        assertEquals(listOf("first", "other", "busy", "first"), assistant.plays.map { it.substringAfterLast('/') })
+    }
+
+    @Test fun `another device is named only when the service confirms it`() = station {
+        assistant.status = { 409 }
+        assistant.refusal = """{"translation_key":"provider_stream_held"}"""
+        val error = client.rest("stream", "listener", "password", "id" to song("busy"))["error"]!!.jsonObject
+        assertEquals("service-playing-elsewhere", error["reason"]!!.jsonPrimitive.content)
+        assertTrue(error["message"]!!.jsonPrimitive.content.contains("TIDAL"))
+    }
+
+    @Test fun `only a missing recording is a missing song`() = station {
+        assistant.status = { 404 }
+        assertEquals(70, errorCode(song("gone")))
+        assertEquals(1, assistant.plays.size)
+        assistant.status = { if (assistant.plays.size == 2) 503 else 200 }
+        assertEquals("x".repeat(256), play(song("back")).bodyAsText())
+        assertEquals(3, assistant.plays.size)
+    }
+
+    @Test fun `a service in trouble has each song tried again before the next one and new songs keep coming`() = station {
+        val next = song("next")
+        ctx.db.write { execute("INSERT INTO service_pick(user_id,song_id,weight,seen) VALUES(?,?,1,?)", user, next, System.currentTimeMillis()) }
+        for (code in listOf(429, 502)) {
+            assistant.status = { code }
+            val song = song("$code")
+            assertEquals(HttpStatusCode.TooManyRequests, play(song).status)
+            assertEquals(91, errorCode(song))
+        }
+        assertEquals(8, assistant.plays.size)
+        assertEquals(listOf(next), ctx.serviceSongs.station(user, "discovery", "now", 1, 0, 1, { emptyList() }, { emptyList() }))
+        assertTrue(assistant.reloads.isEmpty())
+    }
+
+    @Test fun `connections fail independently and each song has its own retry`() = station {
+        val first = song("first")
+        val other = song("other", "tidal-b")
+        assistant.status = { 409 }
+        val busy = listOf(first, song("third"), other)
+        for (id in busy) assertEquals(HttpStatusCode.TooManyRequests, play(id).status)
+        for (id in busy) assertEquals(92, errorCode(id))
+        assistant.status = { 401 }
+        for (id in listOf(first, other)) assertEquals(95, errorCode(id))
+        assertFalse(ctx.serviceSongs.quiet(user, "tidal-b"))
+        assertEquals(95, errorCode(song("second")))
+        assertTrue(ctx.serviceSongs.quiet(user, "tidal-a"))
+        ctx.db.write {
+            for (id in listOf(first, other)) execute("INSERT INTO service_pick(user_id,song_id,weight,seen) VALUES(?,?,1,?)", user, id, System.currentTimeMillis())
+        }
+        assertEquals(listOf(other), ctx.serviceSongs.station(user, "discovery", "now", 1, 0, 2, { emptyList() }, { emptyList() }))
+    }
+
+    @Test fun `two different songs refused at sign-in have their connection checked`() = station {
+        assistant.status = { 401 }
+        val first = song("first")
+        repeat(2) { assertEquals(95, errorCode(first)) }
+        assertTrue(assistant.reloads.isEmpty())
+        assertEquals(95, errorCode(song("second")))
+        withTimeout(5_000) { while (assistant.reloads.isEmpty()) delay(10) }
+        assertEquals(listOf("tidal-a"), assistant.reloads.toList())
+    }
+
+    @Test fun `a connection given to someone else never gets a play request`() = station {
+        assistant.owner = "another"
+        assertEquals(95, errorCode(song("first")))
+        assertTrue(assistant.plays.isEmpty())
+    }
+
+    @Test fun `a substitute account is refused before the first request and again when sound arrives`() = station {
+        assistant.provider = { "another" }
+        assertEquals(95, errorCode(song("first")))
+        assertEquals(1, assistant.clears.size)
+        assertEquals(0, assistant.reads)
+        assistant.provider = { if (assistant.reads == 0) it else "another" }
+        val next = song("next")
+        ctx.db.write { execute("UPDATE service_song SET size=256 WHERE id=?", next) }
+        assertEquals(95, errorCode(next))
+        assertEquals(2, assistant.clears.size)
+        assertEquals(2, assistant.plays.size)
+        assertEquals(1, assistant.reads)
+    }
+
+    @Test fun `a song moved to a different connection leaves the old stream behind`() = station {
+        val id = song("moved")
+        assertEquals("x".repeat(256), play(id).bodyAsText())
+        ctx.db.write { execute("UPDATE service_song SET uri='tidal-b://track/moved' WHERE id=?", id) }
+        assertEquals("x".repeat(256), play(id).bodyAsText())
+        assertEquals(listOf("tidal-a://track/moved", "tidal-b://track/moved"), assistant.plays.toList())
+    }
+}

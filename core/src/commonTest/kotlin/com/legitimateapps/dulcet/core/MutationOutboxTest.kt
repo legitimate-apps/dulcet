@@ -32,6 +32,34 @@ class MutationOutboxTest {
 
     private fun sends(env: SessionEnv) = env.server.log.filter { it.endpoint in setOf("star", "unstar", "setRating") }
 
+    @Test
+    fun favouritesFollowOfflineHeartsAndReadAgainAfterDelivery() = sessionTest { env ->
+        val songs = env.server.base.albums[3].songs
+        env.server.starredIds += songs.first()
+        env.server.answerInstead = { endpoint ->
+            if (endpoint != "getStarred2") null else {
+                val rows = env.server.starredIds.joinToString(",") { """{"id":"$it","title":"$it"}""" }
+                LibraryEndpointResponse(200, """{"subsonic-response":{"status":"ok","version":"1.16.1","starred2":{"song":[$rows]}}}""", "http://fixture.invalid/rest")
+            }
+        }
+        val session = env.session()
+        session.reader.connect()
+        session.reader.open(LibraryQuery.Album(albumId(3)), Recorder<LibraryPublication>(env.server))
+        val pubs = Recorder<LibraryPublication>(env.server)
+        session.reader.open(LibraryQuery.Starred, pubs)
+        advanceUntilIdle()
+        assertEquals(listOf(songs.first()), pubs.last.items.map { it.rawId })
+        session.setOnline(false)
+        session.favourites.setFavourite(LibraryEntityRef(LibraryEntityKind.Track, songs.first()), false)
+        assertTrue(pubs.last.items.isEmpty())
+        session.favourites.setFavourite(LibraryEntityRef(LibraryEntityKind.Track, songs.last()), true)
+        assertEquals(listOf(songs.last()), pubs.last.items.map { it.rawId })
+        session.setOnline(true)
+        advanceUntilIdle()
+        assertEquals(2, env.server.count("getStarred2"))
+        assertEquals(listOf(songs.last()), pubs.last.items.map { it.rawId })
+    }
+
     // ---- CONF-84 ------------------------------------------------------------------------------------
 
     @Test
@@ -214,7 +242,7 @@ class MutationOutboxTest {
         val mark = sends(env).size
         readBeforeFlush(opened)
         assertEquals(emptyList(), sends(env).drop(mark))
-        assertEquals(emptyList(), outcomes, "the change took effect: the person is not told it did not save")
+        assertEquals(listOf<MutationOutcome>(MutationOutcome.Saved(album4, MutationField.Rating, 5, sent = false)), outcomes, "the change took effect: shells clear pending state")
         assertEquals(5, opened.pubs.last.album(albumId(4)).userRating)
         assertEquals(0L, opened.session.favourites.pendingCount())
     }
@@ -504,5 +532,21 @@ class MutationOutboxTest {
         opened.session.favourites.setFavourite(album4, true)
         assertEquals(count + 1, pubs.all.size)
         assertEquals(true, pubs.last.rows.single().favourite)
+    }
+
+    @Test
+    fun compactedAndUnchangedChangesEmitSaved() = sessionTest { env ->
+        val opened = openGrid(env)
+        val favourites = opened.session.favourites
+        val outcomes = mutableListOf<MutationOutcome>()
+        favourites.addOutcomeListener { outcomes += it }
+        opened.session.setOnline(false)
+
+        assertEquals(MutationRecord.Unchanged, favourites.setFavourite(album4, false))
+        assertEquals(MutationOutcome.Saved(album4, MutationField.Starred, 0, sent = false), outcomes.removeLast())
+
+        assertEquals(MutationRecord.Pending, favourites.setFavourite(album4, true))
+        assertEquals(MutationRecord.CompactedAway, favourites.setFavourite(album4, false))
+        assertEquals(MutationOutcome.Saved(album4, MutationField.Starred, 0, sent = false), outcomes.removeLast())
     }
 }

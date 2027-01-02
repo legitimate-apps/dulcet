@@ -46,9 +46,26 @@ internal object DulcetSpacing {
 
 /** Element sizes. Media rows follow the restyle spec: 56 dp art, 48 dp targets. */
 internal object DulcetSizes {
+    /** The dotted outline of what isn't there yet: a dot, and from one to the next. */
+    val outlineDot = 3.dp
+    val outlineDotSpacing = 8.dp
     /** Signing in with another device: the page's column, and the most a camera's picture is tall. */
     val joinPage = 560.dp
     val joinCamera = 420.dp
+    /** The hint that a station would play new songs: its covers on the player and above the small player, how far each lies over the next, and the ring that parts them. */
+    val hintCover = 48.dp
+    val hintSmallCover = 42.dp
+    val hintCoverOverlap = 15.dp
+    val hintCoverRing = 2.dp
+    /** The hint's words beside the covers get at least this, or a cover goes. */
+    val hintWords = 106.dp
+    val hintMaxWidth = 420.dp
+    val hintClose = 48.dp
+    val hintCloseDisc = 28.dp
+    val hintCloseSymbol = 16.dp
+    /** On a cover narrower than the first, the hint stands past its edges, as wide as the second. */
+    val hintSmallestCover = 240.dp
+    val hintWidthPastCover = 300.dp
     /** The minimum size of anything a finger presses. */
     val touchTarget = 48.dp
     /** Every Material glyph, including a row's status glyph and its reserved box. */

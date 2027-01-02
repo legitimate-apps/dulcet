@@ -379,7 +379,7 @@ class DulcetApi(private val ctx: ServerContext) {
             route("/{path...}") { handle { throw ApiProblem(501,"unavailable","This operation is not implemented") } }
         }
     }
-    private fun serverInfo() = j("name" to "Dulcet Server","version" to com.legitimateapps.dulcet.server.SERVER_VERSION,"instanceId" to ctx.journal.instanceId)
+    private fun serverInfo() = j("name" to "Dulcet Server","version" to com.legitimateapps.dulcet.server.SERVER_VERSION,"instanceId" to ctx.journal.serverId)
 }
 fun ApplicationCall.origin(): String {
     configuredRoute()?.let { return it.base }

@@ -61,6 +61,7 @@ public class AppleLibraryTrackDto internal constructor(
     public val trackPeak: Double? = null,
     public val service: String? = null,
     public val isrc: String? = null,
+    public val mayPreload: Boolean = false,
 )
 
 /**
@@ -287,7 +288,7 @@ internal fun LibraryTrack.toAppleDto(): AppleLibraryTrackDto = AppleLibraryTrack
     mediaSourceId = mediaSourceId,
     artworkKey = artworkKey,
     albumRawId = albumRawId,
-    service = service, isrc = isrc,
+    service = service, isrc = isrc, mayPreload = mayPreload,
 )
 
 private fun Credit.toAppleDto(): AppleLibraryCreditDto = AppleLibraryCreditDto(

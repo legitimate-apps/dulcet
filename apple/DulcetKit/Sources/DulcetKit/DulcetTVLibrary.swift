@@ -6,6 +6,7 @@ import SwiftUI
 struct DulcetTVLibraryView: View {
     @Environment(DulcetPresentationStore.self) private var store
     @Environment(DulcetArrivalFocus.self) private var arrivalFocus: DulcetArrivalFocus?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The page that shows: the first one of Library's path.
     let row: DulcetReaderRoute
     @FocusState private var focused: DulcetReaderRoute?
@@ -99,7 +100,7 @@ struct DulcetTVLibraryView: View {
         return Button { store.enterLibraryRow(route) } label: {
             HStack(spacing: DulcetSpacing.sm) {
                 Image(systemName: name.symbol).frame(width: DulcetMetrics.tvLibrarySymbolWidth)
-                Text(name.title).lineLimit(1)
+                Text(name.title).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 Spacer(minLength: 0)
             }
             .font(.callout)

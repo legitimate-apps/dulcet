@@ -555,23 +555,15 @@ func aRenameRefusedBecauseThePlaylistIsGoneIsSaidOnItsPage() {
 }
 
 @Test @MainActor
-func aNewPlaylistFromAnAlbumAddsTheAlbumUnderTheLocalIDOnlyOnceCreated() {
+func aNewPlaylistFromAnAlbumIsMadeWithItsSongsInOneStep() {
     let fake = RecordingPlaylists()
     let editor = DulcetPlaylistEditor(editing: fake, session: nil)
     editor.addition = .album("album-7", title: "Album")
 
     editor.createPlaylist(named: "Mix", with: editor.addition)
     #expect(editor.addition == nil)
-    #expect(fake.edits == [.create(name: "Mix", songs: [])])
-
-    fake.complete(0, record: "pending", localID: "local-1")
-    #expect(fake.edits.last == .appendAlbum(playlistID: "local-1", albumID: "album-7"))
-
-    // A refused create adds nothing.
-    editor.addition = .album("album-8", title: "Other")
-    editor.createPlaylist(named: "", with: editor.addition)
-    fake.complete(2, record: "invalid")
-    #expect(fake.edits.count == 3)
+    fake.complete(0, record: "notCached")
+    #expect(fake.edits == [.createFromAlbum(name: "Mix", albumID: "album-7")], "no empty playlist beside it")
 }
 
 @Test @MainActor
@@ -627,19 +619,30 @@ func positionalEditsCarryTheViewThePersonActedOn() throws {
 
 /// Each edit names the list the ones before it leave, or the core refuses it as made on an old view.
 @Test
-func editsOfSeveralRowsBuildOnEachOtherAndARemovalCanBeUndone() throws {
+func editsOfSeveralRowsBuildOnEachOther() throws {
     let window = playlistWindow(header: playlistItem(), tracks: ["a", "b", "b", "c", "d"])
     let context = try #require(DulcetPlaylistEditContext(window: window, id: playlistID))
     #expect(try applying(context.moves([0, 3], toOffset: 5), to: context.expected) == ["b", "b", "d", "a", "c"])
     #expect(context.moves([1, 2], toOffset: 2).isEmpty)
-    for chosen in 1..<32 {
-        let rows = IndexSet((0..<5).filter { chosen & (1 << $0) != 0 })
-        let removed = try applying([context.remove(rows)], to: context.expected)
-        #expect(try applying(context.undoing(removalOf: rows), to: removed) == context.expected, "rows \(Array(rows))")
-    }
 }
 
 #if os(macOS)
+@Test @MainActor
+func onlyARecordedRemovalOffersOneUndo() throws {
+    let fake = RecordingPlaylists()
+    let editor = DulcetPlaylistEditor(editing: fake, session: nil)
+    let manager = UndoManager()
+    let songs = ["a", "b", "a"]
+    let edit = DulcetPlaylistEdit.remove(playlistID: "p", indices: [0, 2], expected: songs)
+    editor.perform(inOrder: [edit], undoManager: manager)
+    fake.complete(0, record: "staleView")
+    editor.perform(inOrder: [edit], undoManager: manager)
+    #expect(!manager.canUndo)
+    fake.complete(1, record: "pending")
+    manager.undo()
+    #expect(fake.edits == [edit, edit, .restore(playlistID: "p", indices: [0, 2], original: songs)])
+}
+
 /// Songs is the table from the first frame, also while its rows are still being read; only a list that turned
 /// out empty or cannot be read is the general page's to explain.
 @Test
@@ -650,6 +653,22 @@ func songsOnTheMacWaitsForItsRowsAsTheTable() {
     #expect(DulcetMacSongsPage.shows(playlistWindow(header: nil, tracks: ["a"])))
     #expect(!DulcetMacSongsPage.shows(empty))
     #expect(!DulcetMacSongsPage.shows(playlistWindow(header: nil, tracks: [], freshness: .unavailable(.notCachedOffline))))
+}
+
+@Test @MainActor
+func goToCurrentSongRevealsThePlayingCopyEvenAfterAnotherSongWasInserted() throws {
+    typealias Row = DulcetMacPlaylistRow
+    let songs = ["a", "b", "c", "b", "d"].map { track($0) }
+    let queue = songs.compactMap(\.playableTrack)
+    let playing = DulcetNowPlaying(
+        current: queue[3], queue: queue, currentIndex: 3, source: .init(kind: .playlist, id: playlistID),
+        elapsed: .zero, isPlaying: true, outputName: "", volume: 1, audioFormat: .init(codec: "", sampleRateKilohertz: 0)
+    )
+    let selection = DulcetMacSongSelection()
+    selection.reveal(playing)
+    let id = try #require(selection.rowToReveal)
+    #expect(Row.matching(id, in: Row.rows(of: [track("x")] + songs))?.index == 4)
+    #expect(Row.matching(id, in: Row.rows(of: Array(songs.prefix(3))))?.index == 1)
 }
 
 /// Delete takes what is chosen, so a second one must find nothing chosen that the listener did not choose.
@@ -673,10 +692,6 @@ private func applying(_ edits: [DulcetPlaylistEdit], to songs: [String]) throws 
     var list = songs
     for edit in edits {
         switch edit {
-        case let .append(_, songs): list += songs
-        case let .remove(_, indices, expected):
-            try #require(expected == list)
-            list = list.enumerated().filter { !indices.contains($0.offset) }.map(\.element)
         case let .move(_, from, to, expected):
             try #require(expected == list)
             list.insert(list.remove(at: from), at: to)

@@ -26,6 +26,20 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
 
     var body: some View {
         Group {
+#if os(tvOS)
+            // The plate under the remote holds the whole row, as in every other list, and a long press has the menu.
+            Button(action: onActivate) {
+                HStack(alignment: accessibilityLayout ? .top : .center, spacing: DulcetSpacing.sm) {
+                    // Read from across a room, beside a row this tall.
+                    DulcetPlayerQueueArtwork(artwork: track.artwork, size: 88)
+                    words
+                    Text(track.duration.dulcetDuration).font(.caption.monospacedDigit()).dulcetForeground(.primaryTextOnWindow)
+                }
+                .padding(.vertical, DulcetSpacing.xxs)
+            }
+            .buttonStyle(DulcetTVFocusedRowButtonStyle())
+            .accessibilityIdentifier(activationIdentifier)
+#else
             if accessibilityLayout {
                 if isEditing {
                     VStack(alignment: .leading, spacing: DulcetSpacing.sm) {
@@ -49,20 +63,6 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
                     }
                 }
             } else {
-#if os(tvOS)
-                // The plate under the remote holds the whole row, as in every other list, and a long press has the menu.
-                Button(action: onActivate) {
-                    HStack(spacing: DulcetSpacing.sm) {
-                        // Read from across a room, beside a row this tall.
-                        DulcetPlayerQueueArtwork(artwork: track.artwork, size: 88)
-                        words
-                        Text(track.duration.dulcetDuration).font(.caption.monospacedDigit()).dulcetForeground(.primaryTextOnWindow)
-                    }
-                    .padding(.vertical, DulcetSpacing.xxs)
-                }
-                .buttonStyle(DulcetTVFocusedRowButtonStyle())
-                .accessibilityIdentifier(activationIdentifier)
-#else
                 HStack(spacing: DulcetSpacing.sm) {
                     DulcetPlayerQueueArtwork(artwork: track.artwork, size: Self.compactArtworkSize)
                     activation
@@ -82,8 +82,8 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
 #endif
                     }
                 }
-#endif
             }
+#endif
         }
         .padding(.vertical, accessibilityLayout ? DulcetSpacing.xs : Self.compactVerticalPadding)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)

@@ -138,7 +138,7 @@ class Connections(private val ctx: ServerContext) {
     }
     fun legacyDiscoveryDocument(call: ApplicationCall): JsonObject? = if (call.attributes.getOrNull(legacyDiscovery) == true)
         com.legitimateapps.dulcet.server.v1.j("standard" to "dulcet", "apis" to emptyList<String>(),
-            "server" to com.legitimateapps.dulcet.server.v1.j("name" to "Dulcet Server", "version" to SERVER_VERSION, "instanceId" to ctx.journal.instanceId)) else null
+            "server" to com.legitimateapps.dulcet.server.v1.j("name" to "Dulcet Server", "version" to SERVER_VERSION, "instanceId" to ctx.journal.serverId)) else null
 
     /** A role change can alter one principal's publication without changing server configuration.
      * Persist the effective payload fingerprint and revision together before replying. */
@@ -160,7 +160,7 @@ class Connections(private val ctx: ServerContext) {
         return payload
     }
     private fun directoryPayload(user: User, effectiveRevision: Long): Node = Node("dulcetConnections").apply {
-        this["version"] = 1; this["revision"] = effectiveRevision; this["instanceId"] = ctx.journal.instanceId
+        this["version"] = 1; this["revision"] = effectiveRevision; this["instanceId"] = ctx.journal.serverId
         child("principal") { this["id"] = user.id; this["username"] = user.name }
         emptyList("routes"); emptyList("authAliases")
         routes.filter { it.visible(user) }.forEach { route ->

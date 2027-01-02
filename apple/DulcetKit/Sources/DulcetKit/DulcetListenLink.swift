@@ -146,9 +146,12 @@ public struct DulcetListenRows: Equatable, Sendable {
             onOwnChange?(.changedQueue)
             return
         }
+        // A removal can also refill the shared window. Send the resulting list once.
+        let revision = queue.state.revision
         shareEdits(rows, before: before)
         shareTurn(rows, before: before)
         refill(rows)
+        if queue.state.revision != revision { onSend?(queue.state) }
     }
 
     private func shareAll(_ rows: DulcetListenRows?) {
@@ -161,6 +164,7 @@ public struct DulcetListenRows: Equatable, Sendable {
         last = rows
         let window = rows.rows[max(0, now - DulcetListenState.maximumPlayed)...min(rows.rows.count - 1, now + DulcetListenState.maximumUpcoming)]
         perform(.replace(window.map(entry), current: current))
+        onSend?(queue.state)
     }
 
     private func shareEdits(_ rows: DulcetListenRows, before: DulcetListenRows) {
@@ -237,7 +241,6 @@ public struct DulcetListenRows: Equatable, Sendable {
         everShared.formUnion(state.entries.map(\.id))
         shownList = state.list
         shownTurn = state.turn
-        onSend?(state)
     }
 
     // MARK: From the others to here

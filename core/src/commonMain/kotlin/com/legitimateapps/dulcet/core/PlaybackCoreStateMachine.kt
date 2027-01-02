@@ -355,7 +355,9 @@ internal class PlaybackCoreStateMachine {
         updateCurrentAttempt(session, event)
         terminalOutcome(event)?.let(session.terminalOutcomes::add)
         if (event is PlaybackEngineEvent.EngineTornDown) {
+            val wasCurrent = session.start.playbackSessionId == currentSessionId
             val effects = finalizeSession(session)
+            if (wasCurrent) discardAllPreloads()
             return PlaybackEventRecordResult(
                 PlaybackEventDisposition.AcceptedCurrentAttempt,
                 effects,
@@ -703,15 +705,42 @@ internal class PlaybackCoreStateMachine {
         is PlaybackEngineEvent.FailedAfterPartial ->
             session.persistOrClearTerminalPosition(event.position)
         is PlaybackEngineEvent.PositionChanged -> session.resumeCadenceEffect(event)
+        is PlaybackEngineEvent.SeekCompleted -> {
+            session.resetResumeCadence()
+            if (session.resumePositionClearedAtEnd) {
+                emptyList()
+            } else {
+                listOf(PlaybackCoreEffect.PersistResumePosition(session.start.itemId, event.to))
+            }
+        }
+        is PlaybackEngineEvent.RouteChanged -> {
+            if (!event.didPause) {
+                emptyList()
+            } else {
+                session.resetResumeCadence()
+                if (session.resumePositionClearedAtEnd) {
+                    emptyList()
+                } else {
+                    session.currentAttempt.position?.let {
+                        listOf(PlaybackCoreEffect.PersistResumePosition(session.start.itemId, it))
+                    }.orEmpty()
+                }
+            }
+        }
+        is PlaybackEngineEvent.InterruptionBegan -> {
+            session.resetResumeCadence()
+            if (session.resumePositionClearedAtEnd) {
+                emptyList()
+            } else {
+                session.currentAttempt.position?.let {
+                    listOf(PlaybackCoreEffect.PersistResumePosition(session.start.itemId, it))
+                }.orEmpty()
+            }
+        }
         is PlaybackEngineEvent.PlaybackProgressBegan,
         is PlaybackEngineEvent.BufferingEnded,
         is PlaybackEngineEvent.Resumed,
-        -> {
-            session.resumeCadenceAnchor = null
-            emptyList()
-        }
         is PlaybackEngineEvent.Buffering,
-        is PlaybackEngineEvent.InterruptionBegan,
         -> {
             session.resumeCadenceAnchor = null
             emptyList()
@@ -880,7 +909,8 @@ internal class PlaybackCoreStateMachine {
 
     private companion object {
         const val MAX_RETIRED_ATTEMPT_TOMBSTONES = 256
-        val RESUME_PERSIST_CADENCE: Duration = 30.seconds
+        /** All that is lost of the place when the app is ended without a word while it plays. */
+        val RESUME_PERSIST_CADENCE: Duration = 10.seconds
         val RESUME_CADENCE_MAX_SAMPLE_GAP: Duration = 4.seconds
     }
 }

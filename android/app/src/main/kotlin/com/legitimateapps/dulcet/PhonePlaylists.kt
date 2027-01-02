@@ -43,6 +43,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import com.legitimateapps.dulcet.downloads.LocalCanDownload
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -371,9 +372,17 @@ internal fun PlaylistScreen(
     }
     var renaming by rememberSaveable(rawId) { mutableStateOf(false) }
     var deleting by rememberSaveable(rawId) { mutableStateOf(false) }
+    var withdrawn by rememberSaveable(rawId) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var note by remember(rawId) { mutableStateOf<String?>(null) }
     val current = publication
+    LaunchedEffect(withdrawn, current?.freshness, outcomes[rawId]) {
+        if (withdrawn && current?.freshness is AndroidLibraryFreshness.Unavailable && outcomes[rawId] == null) {
+            withdrawn = false
+            android.widget.Toast.makeText(context, SharedR.string.playlist_unpublished, android.widget.Toast.LENGTH_SHORT).show()
+            actions.back()
+        }
+    }
     val playlist = current?.header as? AndroidLibraryItem.Playlist
     val editable = playlist?.editable == true
     // The view the person acts on: every entry present, in order. Null while it is not the whole playlist.
@@ -433,12 +442,12 @@ internal fun PlaylistScreen(
                             val wanted = playlistDownload?.wanted == true
                             val waitingSpace = playlistDownload != null && wanted && lacksSpace && playlistDownload.pendingCount > 0 &&
                                 !(playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount)
-                            if (!wanted || waitingSpace) PhoneMenuItem(
+                            if (LocalCanDownload.current && (!wanted || waitingSpace || playlistDownload?.hasGivenUp == true)) PhoneMenuItem(
                                 text = { Text(stringResource(SharedR.string.download_album)) },
                                 leadingIcon = { Icon(DulcetIcons.Download, null) },
                                 onClick = { menu = false; requests.setPlaylistDownload(rawId, true) },
                                 modifier = Modifier.testTag("playlist.download"))
-                            if (wanted && (playlistDownload?.waitingForWiFiCount ?: 0) > 0) PhoneMenuItem(
+                            if (LocalCanDownload.current && wanted && (playlistDownload?.waitingForWiFiCount ?: 0) > 0) PhoneMenuItem(
                                 text = { Text(stringResource(SharedR.string.download_now)) },
                                 leadingIcon = { Icon(DulcetIcons.Download, null) },
                                 onClick = { menu = false; requests.downloadPlaylistNow(rawId) },
@@ -457,7 +466,16 @@ internal fun PlaylistScreen(
                             if (playlist.mayPublish) PhoneMenuItem(
                                 text = { Text(stringResource(if (playlist.inServerLibrary) SharedR.string.playlist_unpublish else SharedR.string.playlist_publish)) },
                                 leadingIcon = { Icon(if (playlist.inServerLibrary) DulcetIcons.Close else DulcetIcons.Add, null) },
-                                onClick = { menu = false; session.playlists.setInServerLibrary(rawId, !playlist.inServerLibrary, ::answered) },
+                                onClick = {
+                                    val removingOthers = playlist.inServerLibrary && !playlist.own
+                                    menu = false
+                                    session.playlists.setInServerLibrary(rawId, !playlist.inServerLibrary) { result ->
+                                        if (removingOthers && (result.record == AndroidPlaylistEditRecord.Pending || result.record == AndroidPlaylistEditRecord.CompactedAway)) {
+                                            withdrawn = true
+                                        }
+                                        answered(result)
+                                    }
+                                },
                                 modifier = Modifier.testTag("playlist.publish"))
                             if (wanted || playlist.mayDelete) HorizontalDivider()
                             if (wanted) PhoneMenuItem(
@@ -524,8 +542,8 @@ internal fun PlaylistScreen(
                     Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         val ownerLine = resources.playlistOwnerLine(playlist)
                         val pendingLine = resources.playlistPendingLine(playlist)
-                        val downloadStatus = resources.playlistDownloadLine(playlistDownload, lacksSpace)
-                        val playlistWaitingWiFi = playlistDownload != null && playlistDownload.wanted &&
+                        val downloadStatus = resources.playlistDownloadLine(playlistDownload, lacksSpace, LocalCanDownload.current)
+                        val playlistWaitingWiFi = LocalCanDownload.current && playlistDownload != null && playlistDownload.wanted &&
                             playlistDownload.waitingForWiFiCount > 0 && playlistDownload.waitingForWiFiCount == playlistDownload.pendingCount
                         LibraryDetailHeader(
                             title = playlist.name,

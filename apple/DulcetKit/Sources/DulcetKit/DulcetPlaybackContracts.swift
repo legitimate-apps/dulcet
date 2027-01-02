@@ -47,6 +47,18 @@ public enum DulcetAudioContainer: Sendable, Hashable, Codable {
     case adtsAAC
     /// A format with a name none of the players knows, such as WavPack: a song in it always comes converted.
     case other
+
+    public var displayName: String {
+        switch self {
+        case .mp3: "MP3"
+        case .mp4: "M4A"
+        case .wav: "WAV"
+        case .flac: "FLAC"
+        case .ogg: "Ogg"
+        case .adtsAAC: "AAC"
+        case .other: DulcetPlaybackStrings.unknownAudioFormat
+        }
+    }
 }
 
 /// Opaque platform bridge carried by a plan. Its representation must never expose a signed URL.
@@ -72,6 +84,8 @@ public struct DulcetPlaybackPlan: Sendable, CustomStringConvertible, CustomDebug
     public let expectedContainer: DulcetAudioContainer
     public let resource: any DulcetPlaybackResource
     public let metadata: DulcetNowPlayingMetadata
+    /// A server can send just the remainder. The decoder starts at zero within it.
+    public var mediaTimeOffset: TimeInterval = 0
     /// By the catalogue, before the song is open.
     public var duration: TimeInterval?
     /// The cover the owner already holds for this track, so the system's first Now Playing entry

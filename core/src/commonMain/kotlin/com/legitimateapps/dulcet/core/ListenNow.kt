@@ -78,6 +78,16 @@ internal class ListenNowTransport(private val reader: LibraryReader) {
         answer
     }
 
+    private fun empty(): SentResponse {
+        if (!reader.online || reader.identityIsRejected) throw ReaderSendRefused()
+        val before = reader.sessionEpoch?.let { ScanStatusReading(it.lastScan, it.scanning) }
+        return SentResponse(
+            reader.cache.issue(),
+            before,
+            LibraryEndpointResponse(200, """{"subsonic-response":{"status":"ok","dulcetHome":{}}}""", "local://listenNow"),
+        )
+    }
+
     suspend fun read(parameters: Map<String, String>): SentResponse {
         val shelf = ListenNowShelf.entries.first { it.wireName == parameters["shelf"] }
         val size = parameters["size"] ?: "20"
@@ -86,7 +96,7 @@ internal class ListenNowTransport(private val reader: LibraryReader) {
             seed != null -> similar(size, seed)
             shelf.minimumVersion in offeredVersions() -> return home(shelf, size)
             // No public REST answer stands in for a shelf this server never offered.
-            shelf.minimumVersion > 1 -> reader.sendChecked("ping")
+            shelf.minimumVersion > 1 -> return empty()
             shelf == ListenNowShelf.Recent || shelf == ListenNowShelf.Frequent ||
                 shelf == ListenNowShelf.Newest || shelf == ListenNowShelf.Random ->
                 reader.sendChecked("getAlbumList2", mapOf("type" to shelf.wireName, "size" to size))
@@ -94,7 +104,7 @@ internal class ListenNowTransport(private val reader: LibraryReader) {
             shelf == ListenNowShelf.ArtistStation -> similarFromRecent(size)
             // Plain REST has no timestamped loved-but-unheard query, affinity mix or genre profile.
             // An empty, hidden shelf is honest; random songs are never called personal picks.
-            else -> reader.sendChecked("ping")
+            else -> return empty()
         }
         val payload = sent.response.okPayload()
         val raw = (payload["albumList2"] ?: payload["starred2"] ?: payload["similarSongs2"]) as? JsonObject
@@ -112,20 +122,17 @@ internal class ListenNowTransport(private val reader: LibraryReader) {
         reader.sendChecked("getDulcetHome", mapOf("shelf" to shelf.wireName, "size" to size))
     } catch (failure: LibraryRequestFailure) {
         if ((failure.error as? DomainError.Server.Known)?.code != 70 || failure is ReaderSendRefused) throw failure
-        val sent = reader.sendChecked("ping")
-        SentResponse(sent.issueSeq, sent.before, sent.response.copy(body = buildJsonObject {
-            put("subsonic-response", buildJsonObject { put("status", "ok"); put("dulcetHome", buildJsonObject {}) })
-        }.toString()))
+        empty()
     }
 
     /** Similar songs use a representative song from a recently played album; no song-level recency is inferred. */
     private suspend fun similarFromRecent(size: String): SentResponse {
         val recent = reader.sendChecked("getAlbumList2", mapOf("type" to "recent", "size" to "1"))
         val album = parseReaderAlbumList(recent.response.body).firstOrNull()
-            ?: return reader.sendChecked("ping")
+            ?: return empty()
         val detail = reader.sendChecked("getAlbum", mapOf("id" to album.rawId))
         val song = parseReaderAlbum(detail.response.body, album.rawId).second.firstOrNull()
-            ?: return reader.sendChecked("ping")
+            ?: return empty()
         return similar(size, song.rawId)
     }
 
@@ -138,7 +145,7 @@ internal class ListenNowTransport(private val reader: LibraryReader) {
             else -> false
         }
         if(!absent || failure is ReaderSendRefused) throw failure
-        reader.sendChecked("ping")
+        empty()
     }
 
 }

@@ -149,6 +149,9 @@ internal val TV_CONTROL_ICON = 20.dp
 /** The request of a streaming service's song in the player: as high as the controls beside it, and wider than they are. */
 internal val TV_REQUEST_WIDTH = 60.dp
 
+/** Diameter of the dots around Discovery before a service is connected. */
+internal val TV_DISCOVERY_DOT = 2.dp
+
 /** The circle on a station's tile that says it plays, is paused or starts. */
 internal val TV_STATION_BADGE = 32.dp
 
@@ -230,6 +233,13 @@ internal val TV_PANE_GAP = TvSpacing.xl
 
 /** The square code on a new television's first page, read from the couch by a phone's camera. */
 internal val TV_JOIN_SQUARE = 168.dp
+
+/** A phone scans this from across the room on the full Streaming Services page. */
+internal val TV_SERVICES_SQUARE = 272.dp
+
+/** Overlapping covers on the Streaming Services page and on the player. */
+internal const val TV_SERVICES_COVER = 80
+internal const val TV_HINT_COVER = 44
 
 /** The words and digits of Add a device: a line's length, not the page's. */
 internal val TV_JOIN_TEXT = 640.dp

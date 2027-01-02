@@ -151,8 +151,8 @@ internal class NewDeviceAccess(
 /** A device that asks to be let in, as the server knows it. */
 internal data class AskingDevice(val name: String, val kind: String)
 
-/** One of the person's devices. [letInBy] is what let it in was called; times are the server's, in ISO 8601. */
-internal data class OwnDevice(val id: String, val name: String, val kind: String, val letInBy: String?, val addedAt: String?, val lastUsedAt: String?, val isThisOne: Boolean)
+/** One of the person's devices. [letInBy] is what let it in was called, [letInById] who that was; times are the server's, in ISO 8601. */
+internal data class OwnDevice(val id: String, val name: String, val kind: String, val letInBy: String?, val addedAt: String?, val lastUsedAt: String?, val isThisOne: Boolean, val letInById: String?)
 
 /**
  * What a signed-in device can do about the others: let one in, list them, take one out. With a key of its own it does that with the
@@ -170,8 +170,8 @@ internal class DeviceAccess(
     /** The id of the server, for the new device to recognise it by; null where it gives out no keys. */
     suspend fun offeredBy(): String? = if (exchange.keysOffered()) DeviceKey.of(password)?.instanceId ?: exchange.instanceId() else null
 
-    /** Whether the server still takes this device itself: one that was removed, or whose password changed, can let nobody in. */
-    suspend fun check() { ownId() }
+    /** Whether the server still takes this device itself: one that was removed, or whose password changed, can let nobody in. The id it lets others in as. */
+    suspend fun check(): String = ownId().orEmpty()
 
     suspend fun asking(code: String): AskingDevice {
         val body = call(HttpMethod.Get, "/me/device-requests/${code.pathSegment()}")
@@ -188,7 +188,7 @@ internal class DeviceAccess(
         val rows = (call(HttpMethod.Get, "/me/tokens", query = mapOf("limit" to "500"))?.get("items") as? JsonArray).orEmpty()
         return rows.mapNotNull { it as? JsonObject }.filter { it.text("kind") == "device" }.mapNotNull { row ->
             val id = row.text("id") ?: return@mapNotNull null
-            OwnDevice(id, row.text("name").orEmpty(), row.text("deviceKind") ?: "other", row.text("letInByName"), row.text("createdAt"), row.text("lastUsedAt"), id == own)
+            OwnDevice(id, row.text("name").orEmpty(), row.text("deviceKind") ?: "other", row.text("letInByName"), row.text("createdAt"), row.text("lastUsedAt"), id == own, row.text("letInBy"))
         }.sortedByDescending { it.addedAt }
     }
 

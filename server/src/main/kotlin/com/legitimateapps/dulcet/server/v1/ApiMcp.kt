@@ -201,7 +201,8 @@ class ApiMcp(private val ctx: ServerContext, private val clock: () -> Long = Sys
 
     private fun search(p: Principal, args: JsonObject): JsonObject {
         val params = mapOf("q" to args["query"]!!.jsonPrimitive.content, "limit" to "100", "scope" to (args["scope"]?.jsonPrimitive?.content ?: "all"))
-        val types = args["types"]?.jsonArray?.map { it.jsonPrimitive.content } ?: listOf("artist", "album", "track", "playlist")
+        val types = args["types"]?.jsonArray?.map { it.jsonPrimitive.content } ?: if ("user:read" in p.scopes) listOf("artist", "album", "track", "playlist") else listOf("artist", "album", "track")
+        if ("playlist" in types) requireScopes(p, "user:read")
         // Page through the same catalog filtering and visibility logic before combining result kinds.
         val rows = types.distinct().flatMap { type ->
             val values = mutableListOf<JsonObject>()

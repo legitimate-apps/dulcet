@@ -310,6 +310,7 @@ internal data class CacheTrackRecord(
     val userState: CacheUserState = CacheUserState(),
     /** Source bytes observed live; used to reconcile retained media, never a stream length. */
     val sourceSizeBytes: Long? = null,
+    val sourceBitRateKbps: Int? = null,
     val atmos: Boolean = false,
     val trackGainDb: Double? = null,
     val trackPeak: Double? = null,
@@ -318,6 +319,7 @@ internal data class CacheTrackRecord(
     val service: String? = null,
     val isrc: String? = null,
     val added: String? = null,
+    val mayPreload: Boolean = false,
 )
 
 internal data class CachePlaylistRecord(
@@ -351,8 +353,8 @@ internal data class CachePlaylistRecord(
     val peopleNames: List<PlaylistPerson> = emptyList(),
     /** Someone shared it with this account, which hasn't opened it yet. */
     val isNew: Boolean = false,
-    /** Who put each song in, by the song's id. Null in a response without the songs, which leaves what is known. */
-    val addedBy: Map<String, PlaylistAdder>? = null,
+    /** Entry identities and contributors in playlist order. Null in a response without the songs, which leaves what is known. */
+    val places: PlaylistPlaces? = null,
     val created: String? = null,
     val changed: String? = null,
     val played: String? = null,
@@ -554,6 +556,9 @@ internal class BoundSeenCache internal constructor(
     val discardedPendingChanges: Long = 0,
     private val rowCounts: () -> CacheRowCounts,
 ) {
+    fun fitsAlbumCopy(total: Int): Boolean = total > 0 && total <= ceilings.albums && ceilings.lists > 1
+    var openLists: () -> Set<String> = { emptySet() }
+    var openAlbums: () -> Set<String> = { emptySet() }
     private val queries get() = database.seenCacheQueries
     internal val depthQueries get() = database.libraryDepthQueries
     private val releaseMetadata by lazy {
@@ -621,6 +626,9 @@ internal class BoundSeenCache internal constructor(
 
     internal fun depthValue(category: String, rawId: String): String? =
         depthQueries.selectEntry(serverId, category, rawId).executeAsOneOrNull()
+    internal fun putDepthValue(category: String, rawId: String, value: String) {
+        depthQueries.putEntry(serverId, category, rawId, value, 0)
+    }
     /** Two reads for all of them: with one for each song, a list without its server asked 90,000 times for 45,000 songs. */
     internal fun localTracks(): List<CachedTrack> {
         val credits = queries.selectTrackCredits(serverId).executeAsList().groupBy(
@@ -628,7 +636,7 @@ internal class BoundSeenCache internal constructor(
             valueTransform = { CacheCredit(creditRoleFromCacheWireName(it.role), it.name, it.artist_raw_id) },
         )
         return queries.selectSeenTracks(serverId).executeAsList().map { it.toCached(credits[it.raw_id].orEmpty()) }
-            .sortedWith(compareBy<CachedTrack> { catalogSortKey(it.record?.title.orEmpty(), stripArticles = false) }.thenBy { it.rawId })
+            .sortedByCatalogKey(stripArticles = false, { it.record?.title.orEmpty() }, { it.rawId })
     }
 
     /**
@@ -698,6 +706,7 @@ internal class BoundSeenCache internal constructor(
      * Returns the raw ids written.
      */
     fun rememberUnseenTracks(tracks: List<CacheTrackRecord>): Set<String> = database.transactionWithResult {
+        rememberSourceBitRates(tracks)
         val stamp = CacheWriteStamp(LOWEST_ISSUE_SEQ, now(), null)
         val written = mutableSetOf<String>()
         for (track in tracks.distinctBy { it.rawId }) {
@@ -716,6 +725,7 @@ internal class BoundSeenCache internal constructor(
         val written = mutableSetOf<String>()
         entities.artists.forEach { if (upsertArtist(stamp, it)) written += it.rawId }
         entities.albums.forEach { if (upsertAlbumSummary(stamp, source, it)) written += it.rawId }
+        rememberSourceBitRates(entities.tracks)
         entities.tracks.forEach { if (upsertTrack(stamp, source, it, albumOrdinal = null)) written += it.rawId }
         if (entities.playlists.isNotEmpty()) {
             // A server with playlists in two libraries leaves `dulcetInLibrary` out where it is false (spec §29.9). Null stays for one that never says.
@@ -724,6 +734,10 @@ internal class BoundSeenCache internal constructor(
         }
         entities.playlistFolders?.let { keepPlaylistFolders(it, stamp.issueSeq) }
         return written
+    }
+
+    private fun rememberSourceBitRates(tracks: List<CacheTrackRecord>) {
+        KnownSourceBitRates.shared.rememberAll(serverId, tracks.mapNotNull { t -> t.sourceBitRateKbps?.let { t.rawId to it } })
     }
 
     private fun keepsTwoPlaylistLists(): Boolean =
@@ -890,7 +904,7 @@ internal class BoundSeenCache internal constructor(
                 playlist.comment, playlist.isPublic?.toLong(), playlist.readonly?.toLong(),
                 playlist.ownerName, playlist.inLibrary?.toLong(), playlist.shared?.toLong(),
                 playlist.mayRename?.toLong(), playlist.mayPublish?.toLong(), playlist.mayDelete?.toLong(),
-                playlist.people?.toLong(), playlist.addedBy?.toCacheText(), playlist.peopleNames.toCacheText(), playlist.isNew.toLong(),
+                playlist.people?.toLong(), playlist.places?.toCacheText(), playlist.peopleNames.toCacheText(), playlist.isNew.toLong(),
                 playlist.created, playlist.changed, playlist.played, playlist.playCount,
             )
             return true
@@ -913,7 +927,7 @@ internal class BoundSeenCache internal constructor(
             may_publish = playlist.mayPublish?.toLong(),
             may_delete = playlist.mayDelete?.toLong(),
             people = playlist.people?.toLong(),
-            added_by = playlist.addedBy?.toCacheText(),
+            added_by = playlist.places?.toCacheText(),
             people_names = playlist.peopleNames.toCacheText(),
             // Opened here is opened, whatever a server says that hasn't heard of it.
             is_new = if (playlist.isNew && existing.is_new == PLAYLIST_OPENED) PLAYLIST_OPENED else playlist.isNew.toLong(),
@@ -957,6 +971,7 @@ internal class BoundSeenCache internal constructor(
         tracks: List<CacheTrackRecord>,
         detailEpoch: String? = stamp.fetchedEpoch,
     ): AlbumDetailWrite = database.transactionWithResult {
+        rememberSourceBitRates(tracks)
         upsertAlbumSummary(stamp, CacheEntitySource.Detail, album)
         val sequences = queries.selectAlbumSequences(serverId, album.rawId).executeAsOne()
         if (sequences.detail_issue_seq >= stamp.issueSeq) {
@@ -1190,6 +1205,18 @@ internal class BoundSeenCache internal constructor(
         }
     }
 
+    /** The unpaged artist index can be larger than the device can hold as a second list. */
+    fun writeArtistList(stamp: CacheWriteStamp, state: CachedListState, body: String) = database.transaction {
+        saveListInTransaction(state)
+        queries.deleteListMembers(serverId, state.listKey)
+        var size = 0
+        readArtists(body) { artist ->
+            upsertArtist(stamp, artist)
+            queries.insertListMember(serverId, state.listKey, (size++).toLong(), CacheItemKind.Artist.wireName, artist.rawId)
+        }
+        saveListInTransaction(state.copy(endLoadedOffset = size))
+    }
+
     /** Replaces a whole single-response list (one server read, §16.12) and its entities. */
     fun writeWholeList(
         stamp: CacheWriteStamp,
@@ -1320,9 +1347,29 @@ internal class BoundSeenCache internal constructor(
     fun track(rawId: String): CachedTrack? =
         queries.selectTrack(serverId, rawId).executeAsOneOrNull()?.toCached(credits("track", rawId))
 
-    /** Who put each song in the playlist, by the song's id, as its songs were last read. */
-    fun playlistAdders(rawId: String): Map<String, PlaylistAdder> =
-        playlistAdders(queries.selectPlaylistAddedBy(serverId, rawId).executeAsOneOrNull()?.added_by)
+    /** Named songs in queue order, omitting gone and identity-only rows. */
+    fun queueTracks(rawIds: List<String>): List<CachedTrack> = rawIds.chunked(256).flatMap { ids ->
+        val tracks = queries.selectTracksForSearch(serverId, ids).executeAsList().associateBy { it.raw_id }
+        val credits = searchCredits("track", ids)
+        // A name-only credit links only when exactly one artist has that spelling.
+        val names = credits.values.mapNotNull { it.firstOrNull() }
+            .filter { it.artistRawId == null && it.name.isNotBlank() }
+            .associate { it.name to normalizeSearchText(it.name) }
+        val artists = if (names.isEmpty()) emptyMap() else {
+            queries.selectArtistsNamed(serverId, names.values.distinct()).executeAsList()
+                .filter { it.normalized_name == names[it.name] }.groupBy { it.name }
+        }
+        ids.mapNotNull { id ->
+            val track = tracks[id] ?: return@mapNotNull null
+            val songCredits = credits[id].orEmpty()
+            val artist = songCredits.firstOrNull()?.takeIf { it.name.isNotBlank() }
+            val link = artist?.let { it.artistRawId ?: artists[it.name]?.singleOrNull()?.raw_id }
+            track.toCached(songCredits, link)
+        }
+    }
+
+    fun cachedPlaces(rawId: String): PlaylistPlaces? =
+        queries.selectPlaylistAddedBy(serverId, rawId).executeAsOneOrNull()?.added_by?.let { playlistPlaces(it) }
 
     fun playlist(rawId: String): CachedPlaylist? =
         queries.selectPlaylist(serverId, rawId).executeAsOneOrNull()?.toCached()
@@ -1373,6 +1420,15 @@ internal class BoundSeenCache internal constructor(
         }
     }
 
+    /** The albums that are in My Library themselves, by id: one read of them and one of their credits. */
+    fun libraryAlbums(): Map<String, CachedAlbum> {
+        val credits = HashMap<String, MutableList<CacheCredit>>()
+        queries.selectLibraryAlbumCredits(serverId).executeAsList().forEach {
+            credits.getOrPut(it.owner_raw_id) { ArrayList() } += CacheCredit(creditRoleFromCacheWireName(it.role), it.name, it.artist_raw_id)
+        }
+        return queries.selectLibraryAlbums(serverId).executeAsList().associate { it.raw_id to it.toCached(credits[it.raw_id].orEmpty()) }
+    }
+
     class LibraryTrack(val rawId: String, val albumRawId: String?, val gone: Boolean, val record: CacheTrackRecord?)
 
     /**
@@ -1398,12 +1454,12 @@ internal class BoundSeenCache internal constructor(
     fun localAlbums(): List<CachedAlbum> =
         queries.selectLocalAlbums(serverId, -1).executeAsList()
             .map { it.toCached(credits("album", it.raw_id)) }
-            .sortedWith(compareBy<CachedAlbum> { catalogSortKey(it.record.title, stripArticles = true) }.thenBy { it.record.rawId })
+            .sortedByCatalogKey(stripArticles = true, { it.record.title }, { it.record.rawId })
 
     /** A bounded first paint of the catalog uses the primary credit, just as a grid page does. */
     fun previewAlbums(limit: Int): List<CachedAlbum> =
         queries.selectLocalAlbums(serverId, -1).executeAsList()
-            .sortedWith(compareBy<com.legitimateapps.dulcet.database.Cache_album> { catalogSortKey(it.title, stripArticles = true) }.thenBy { it.raw_id })
+            .sortedByCatalogKey(stripArticles = true, { it.title }, { it.raw_id })
             .take(limit.coerceAtLeast(0))
             .map {
                 it.toCached(primaryCredit(CreditRole.AlbumArtist, it.artist_name, it.artist_raw_id))
@@ -1412,21 +1468,49 @@ internal class BoundSeenCache internal constructor(
     fun localPlaylists(): List<CachedPlaylist> = queries.selectLocalPlaylists(serverId).executeAsList().map { it.toCached() }
 
     fun localArtists(): List<CachedArtist> =
-        queries.selectLocalArtists(serverId).executeAsList()
-            .map { it.toCached() }
-            .sortedWith(compareBy<CachedArtist> { catalogSortKey(it.record.name, stripArticles = true) }.thenBy { it.record.rawId })
+        (queries.selectLocalArtists(serverId).executeAsList().map { it.toCached() } +
+            queries.selectAlbumArtists(serverId).executeAsList().map { nameOnlyArtist(it.artist_raw_id!!, it.artist_name!!) })
+            .sortedByCatalogKey(stripArticles = true, { it.record.name }, { it.record.rawId })
+
+    /** The albums any list has brought of an artist, whose own page may never have been read. */
+    fun albumsBy(artistRawId: String): List<CachedAlbum> =
+        queries.selectAlbumsByArtist(serverId, artistRawId).executeAsList()
+            .map { it.toCached(primaryCredit(CreditRole.AlbumArtist, it.artist_name, it.artist_raw_id)) }
+
+    /** The songs any page has brought of a genre, album by album. */
+    fun tracksByGenre(genre: String): List<CachedTrack> =
+        queries.selectTracksByGenre(serverId, genre, 500).executeAsList().mapNotNull(::track)
+
+    /** An artist without an entry of its own here, by the name on an album or a song. */
+    fun creditedArtist(artistRawId: String): CachedArtist? =
+        queries.selectCreditedName(serverId, artistRawId).executeAsOneOrNull()?.let { nameOnlyArtist(artistRawId, it) }
+
+    private fun nameOnlyArtist(rawId: String, name: String) =
+        CachedArtist(CacheArtistRecord(rawId, name, nameOnly = true), CacheRowState(null, null, 0, 0, false))
 
     /**
      * A whole window's members with their entities, in server order, in one statement per item
      * kind — a publication's cost must not grow by statements per item (review finding S7). Gone
      * entities are excluded. Credits are the row's primary artist, which is all a list row shows.
      */
-    fun listRows(listKey: String): List<CachedListRow> {
+    fun membersOutsidePage(key: String, members: List<CacheListMember>, start: Int, end: Int): Set<CacheListMember> = buildSet {
+        members.groupBy { it.kind }.forEach { (kind, rows) ->
+            rows.chunked(LISTS_AT_ONCE).forEach { chunk ->
+                queries.membersOutsidePage(serverId, kind.wireName, chunk.map { it.rawId }, key, start.toLong(), end.toLong())
+                    .executeAsList().forEach { add(CacheListMember(kind, it)) }
+            }
+        }
+    }
+
+    fun countMembersInPage(key: String, start: Int, end: Int): Int =
+        queries.countMembersInPage(serverId, key, start.toLong(), end.toLong()).executeAsOne().toInt()
+
+    fun listRows(listKey: String, start: Long = 0, end: Long = Long.MAX_VALUE): List<CachedListRow> {
         val rows = mutableListOf<CachedListRow>()
-        val fallbackArtwork = queries.selectListAlbumArtworkFallbacks(serverId, listKey).executeAsList()
+        val fallbackArtwork = queries.selectListAlbumArtworkFallbacks(serverId, listKey, start, end).executeAsList()
             .mapNotNull { row -> row.artwork_key?.let { row.album_raw_id to it } }
             .toMap()
-        queries.selectListAlbumRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListAlbumRows(serverId, listKey, start, end).executeAsList().forEach {
             val table = it.asTable()
             var album = table.toCached(primaryCredit(CreditRole.AlbumArtist, table.artist_name, table.artist_raw_id))
             if (album.record.artworkKey == null) {
@@ -1436,21 +1520,46 @@ internal class BoundSeenCache internal constructor(
             }
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Album, album = album)
         }
-        queries.selectListArtistRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListArtistRows(serverId, listKey, start, end).executeAsList().forEach {
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Artist, artist = it.asTable().toCached())
         }
-        queries.selectListTrackRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListTrackRows(serverId, listKey, start, end).executeAsList().forEach {
             val table = it.asTable()
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Track, track = table.toCached(primaryCredit(CreditRole.Artist, table.artist_name, table.artist_raw_id)))
         }
-        queries.selectListPlaylistRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListPlaylistRows(serverId, listKey, start, end).executeAsList().forEach {
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Playlist, playlist = it.asTable().toCached())
         }
-        queries.selectListGenreRows(serverId, listKey).executeAsList().forEach {
+        queries.selectListGenreRows(serverId, listKey, start, end).executeAsList().forEach {
             rows += CachedListRow(it.position.toInt(), CacheItemKind.Genre, genre = it.raw_id)
         }
         rows.sortBy { it.position }
         return rows
+    }
+
+    /** Acknowledged hearts can be newer than the last complete getStarred2, even after relaunch. */
+    fun favouriteRows(listKey: String, pending: Set<CacheListMember>): List<CachedListRow> {
+        val since = listState(listKey)?.issueSeq ?: -1L
+        val rows = listRows(listKey).associateByTo(linkedMapOf()) { CacheListMember(it.kind, it.rawId) }
+        fun add(row: CachedListRow) { rows[CacheListMember(row.kind, row.rawId)] = row }
+        queries.selectNewFavouriteArtists(serverId, since).executeAsList().forEach {
+            add(CachedListRow(0, CacheItemKind.Artist, artist = it.toCached()))
+        }
+        queries.selectNewFavouriteAlbums(serverId, since).executeAsList().forEach {
+            add(CachedListRow(0, CacheItemKind.Album, album = it.toCached(primaryCredit(CreditRole.AlbumArtist, it.artist_name, it.artist_raw_id))))
+        }
+        queries.selectNewFavouriteTracks(serverId, since).executeAsList().forEach {
+            add(CachedListRow(0, CacheItemKind.Track, track = it.toCached(primaryCredit(CreditRole.Artist, it.artist_name, it.artist_raw_id))))
+        }
+        for ((kind, id) in pending - rows.keys) {
+            when (kind) {
+                CacheItemKind.Artist -> artist(id)?.takeUnless { it.row.gone }?.let { add(CachedListRow(0, kind, artist = it)) }
+                CacheItemKind.Album -> album(id)?.takeUnless { it.row.gone }?.let { add(CachedListRow(0, kind, album = it)) }
+                CacheItemKind.Track -> track(id)?.takeUnless { it.row.gone }?.let { add(CachedListRow(0, kind, track = it)) }
+                else -> Unit
+            }
+        }
+        return rows.values.sortedBy { it.kind.ordinal }
     }
 
     private fun primaryCredit(role: CreditRole, name: String?, artistRawId: String?): List<CacheCredit> =
@@ -1617,15 +1726,25 @@ internal class BoundSeenCache internal constructor(
 
         fun target(ceiling: Long): Long = ceiling - maxOf(1L, ceiling / 100)
 
-        fun releaseOneList(): Boolean {
-            val key = queries.selectLeastRecentlyAccessedList(serverId).executeAsOneOrNull() ?: return false
+        // A visible window and its members can exceed the soft limits until it closes.
+        val releasable by lazy {
+            val open = openLists()
+            queries.listsByLastAccess(serverId).executeAsList().filterNot { it in open }.toMutableSet()
+        }
+        fun releaseOneList(kind: CacheItemKind? = null): Boolean {
+            if (releasable.isEmpty()) return false
+            val holding = kind?.let { queries.listsHoldingKind(serverId, it.wireName).executeAsList().toSet() }
+            val key = releasable.firstOrNull { holding == null || it in holding } ?: return false
+            releasable.remove(key)
             deleteListInTransaction(key)
             lists += key
             return true
         }
 
+        val shownAlbums by lazy { openAlbums() }
         fun releaseOneDetail(): Boolean {
-            val album = queries.selectReleasableDetails(serverId, 1).executeAsOneOrNull() ?: return false
+            val album = queries.selectReleasableDetails(serverId, 1L + shownAlbums.size).executeAsList()
+                .firstOrNull { it !in shownAlbums } ?: return false
             queries.releaseDetail(serverId, album)
             return true
         }
@@ -1651,7 +1770,10 @@ internal class BoundSeenCache internal constructor(
         reduce(
             count = { known.albums },
             ceiling = ceilings.albums,
-            candidates = { queries.selectEvictableAlbums(serverId, it).executeAsList() },
+            candidates = { limit ->
+                queries.selectEvictableAlbums(serverId, limit + shownAlbums.size).executeAsList()
+                    .asSequence().filterNot(shownAlbums::contains).take(limit.toInt()).toList()
+            },
             delete = { rawId ->
                 queries.deleteCredits(serverId, "album", rawId)
                 queries.deleteAlbum(serverId, rawId)
@@ -1660,7 +1782,7 @@ internal class BoundSeenCache internal constructor(
                 known.albums -= 1
                 albums += rawId
             },
-            release = ::releaseOneList,
+            release = { releaseOneList(CacheItemKind.Album) },
         )
         reduce(
             count = { known.tracks },
@@ -1679,7 +1801,7 @@ internal class BoundSeenCache internal constructor(
                 known.tracks -= 1
                 tracks += rawId
             },
-            release = { releaseOneDetail() || releaseOneList() },
+            release = { releaseOneDetail() || releaseOneList(CacheItemKind.Track) },
         )
         reduce(
             count = { known.artists },
@@ -1693,7 +1815,7 @@ internal class BoundSeenCache internal constructor(
                 known.artists -= 1
                 artists += rawId
             },
-            release = ::releaseOneList,
+            release = { releaseOneList(CacheItemKind.Artist) },
         )
         return EvictionReport(lists, albums, tracks, artists)
     }
@@ -1901,11 +2023,14 @@ internal class BoundSeenCache internal constructor(
         )
     }
 
-    private fun Cache_track.toCached(credits: List<CacheCredit>) = CachedTrack(
+    private fun Cache_track.toCached(
+        credits: List<CacheCredit>,
+        artistLink: String? = artistLinkFor(credits.firstOrNull()),
+    ) = CachedTrack(
         record = toRecord(credits),
         rawId = raw_id,
         row = CacheRowState(fetched_at_wall, fetched_epoch, issue_seq, last_access_wall, gone == 1L),
-        artistLinkRawId = artistLinkFor(credits.firstOrNull()),
+        artistLinkRawId = artistLink,
         metadataMissing = metadata_missing == 1L,
         userState = CacheUserState(starred.asBoolean(), starred_at, user_rating?.toInt(), play_count, played),
     )

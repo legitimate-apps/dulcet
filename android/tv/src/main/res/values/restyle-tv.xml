@@ -79,6 +79,7 @@
     <string name="tv_recently_added">Recently added</string>
     <string name="tv_recently_played">Recently played</string>
     <string name="tv_album_add_to_playlist">Add to playlist</string>
+    <string name="tv_go_to_album">Go to album</string>
     <string name="tv_go_to_artist">Go to artist</string>
     <string name="tv_duration_hours_minutes">%1$d hr %2$d min</string>
     <plurals name="tv_play_count">

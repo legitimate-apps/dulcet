@@ -66,6 +66,7 @@ struct DulcetPlaybackFailedView: View {
     /// offer. Skipping is mentioned only when Skip is shown, and a track that played and then
     /// stopped is not said to have failed to start.
     static func message(for failure: DulcetFailedPlayback) -> String {
+        if let message = failure.serviceMessage { return message }
         if failure.retryLimitReached { return DulcetStrings.playbackRetryStoppedBody }
         return switch (failure.stoppedPartway, failure.canRetry, failure.canSkip) {
         case (_, false, false): DulcetStrings.nowPlayingFailedBody

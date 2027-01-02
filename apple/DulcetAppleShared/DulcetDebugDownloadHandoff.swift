@@ -329,6 +329,19 @@ final class DulcetDebugHandoffCredentialStore: DulcetSavedServerCredentialStorin
         try save(request, providerInstanceID: providerInstanceID, serverIdentity: (try? serverIdentity(providerInstanceID: providerInstanceID)) ?? "")
     }
     func save(_ request: DulcetAccountConnectRequest, providerInstanceID: String, serverIdentity: String) throws {
+        try writeSaved(request, providerInstanceID: providerInstanceID, serverIdentity: serverIdentity)
+        try activate(providerInstanceID: providerInstanceID)
+    }
+
+    func stageReplacement(_ request: DulcetAccountConnectRequest, id: String, serverIdentity: String,
+                          replacing old: String) throws -> @MainActor (Bool) -> Void {
+        try writeSaved(request, providerInstanceID: id, serverIdentity: serverIdentity)
+        return { [self] committed in
+            if committed { try? activate(providerInstanceID: id) } else { try? delete(providerInstanceID: id) }
+        }
+    }
+
+    private func writeSaved(_ request: DulcetAccountConnectRequest, providerInstanceID: String, serverIdentity: String) throws {
         let previous = try? read(providerInstanceID)
         let unchanged = previous.map {
             $0.serverURL == request.serverURL && $0.username == request.username
@@ -347,11 +360,8 @@ final class DulcetDebugHandoffCredentialStore: DulcetSavedServerCredentialStorin
             at: fileURL.deletingLastPathComponent(),
             withIntermediateDirectories: true
         )
-        try JSONEncoder().encode(record).write(to: fileURL, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
         try JSONEncoder().encode(record).write(to: savedURL(providerInstanceID), options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: savedURL(providerInstanceID).path)
-        credentialGeneration = generation
     }
 
     func delete() throws {

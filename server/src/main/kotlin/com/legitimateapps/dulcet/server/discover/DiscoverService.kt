@@ -16,6 +16,8 @@ class DiscoverService(private val ctx:ServerContext) {
     companion object { const val ARTIST_TILE_EDGE=500;private const val OPEN_PATIENCE=4_000L;private const val HEAD_START=1_000L
         /** A page's own cover fills it, a list's is a thumbnail. Both sources have these two sizes. */
         private const val LARGE="-large";private const val PAGE=500
+        /** An album page comes with all its songs, so that Play is for the whole album. */
+        private const val ALBUM_SONGS=100
         const val TOP_SONGS="topSongs";const val TOP_ALBUMS="topAlbums";private const val TOP_PLAYLISTS="topPlaylists"
         /** Whether a shelf's entries are playlists and not items. */
         fun holdsPlaylists(shelf:String)=shelf==TOP_PLAYLISTS
@@ -118,9 +120,11 @@ class DiscoverService(private val ctx:ServerContext) {
     /** Songs found by name, each with the album it was found on. */
     private fun openSongs(userId:String,hits:List<OpenHit>):List<DiscoverItem> {
         val albums=ids.registerOpen(hits.map { it.on });val here=ctx.discoverMatcher.openSongs(userId,hits)
-        return hits.indices.map { index -> val song=hits[index].song;val held=here[index]
+        return hits.indices.map { index -> val song=hits[index].song;val on=hits[index].on.item;val held=here[index]
             DiscoverItem(id=unknown("deezer-song:${song.id}"),kind=DiscoverKind.Song,title=song.title,artist=song.artist,
-                externalIds=listOfNotNull(isrcOrNull(song.isrc)?.let { SONG_ISRC to it },hits[index].on.item.externalIds[DEEZER_ALBUM]?.let { DEEZER_ALBUM to it }).toMap(),
+                externalIds=listOfNotNull(isrcOrNull(song.isrc)?.let { SONG_ISRC to it },on.externalIds[DEEZER_ALBUM]?.let { DEEZER_ALBUM to it },
+                    // A collection's artist isn't the song's.
+                    on.externalIds[DEEZER_ARTIST]?.takeIf { SongTitles.sameArtist(song.artist,on.artist.orEmpty()) }?.let { DEEZER_ARTIST to it }).toMap(),
                 artworkId=albums[index].artworkId,wishable=isrcOrNull(song.isrc)!=null,availability=if(held==null)Availability() else Availability("held",listOf(held),"name")) }
     }
     /** An album this person asked for goes by the ids of that wish, so the app knows it again whichever catalogue it came from then. */
@@ -251,7 +255,7 @@ class DiscoverService(private val ctx:ServerContext) {
         val editions=metadata.value.sortedWith(compareBy<Edition> { it.releaseDate ?: "9999" }.thenBy { it.releaseMbid })
         val selected=if(releaseId==null)editions.firstOrNull() else editions.firstOrNull { it.releaseMbid==canonicalMbid(releaseId) } ?: throw ApiProblem(404,"not-found")
         val matching=ctx.discoverMatcher.session(userId)
-        val tracks=if(selected==null)DiscoverPage(emptyList(),null,metadata.age) else albumTracks(userId,group,selected.releaseMbid,PageRequest(),matching)
+        val tracks=if(selected==null)DiscoverPage(emptyList(),null,metadata.age) else albumTracks(userId,group,selected.releaseMbid,PageRequest(ALBUM_SONGS),matching)
         return DiscoverAlbumPage(withArtist(userId,project(userId,item.value,editions,matching)).forPage(),editions,selected?.releaseMbid,tracks)
     }
     private suspend fun albumOf(group:String)=coroutineScope { val album=async { ctx.musicBrainz.album(group) };val editions=ctx.musicBrainz.editions(group);album.await() to editions }

@@ -31,7 +31,8 @@ internal object DulcetRequestColors {
 
 /** The streaming services' own colors, behind their marks. */
 internal object DulcetServiceColors {
-    fun of(service: String): Color = when (service) {
+    /** [said]: the server's own word for it, `#RRGGBB`. */
+    fun of(service: String, said: String? = null): Color = said?.takeIf { it.length == 7 && it[0] == '#' }?.drop(1)?.toIntOrNull(16)?.let { Color(0xFF000000.toInt() or it) } ?: when (service) {
         "apple_music" -> Color(0xFFFA2E4A)
         "spotify" -> Color(0xFF1FD661)
         "ytmusic" -> Color(0xFFFF0000)

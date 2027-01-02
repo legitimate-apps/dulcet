@@ -312,7 +312,9 @@ extension DulcetCoreArtworkFetcher: DulcetArtworkKeeping {
         let serverID = reference.serverID
         let accountAccess = DulcetArtworkAccountAccess(databaseName: databaseName, serverID: serverID)
         let key = DulcetArtworkCacheKey(serverID: serverID, artworkKey: artworkKey, sizeBucket: .pixels1024, isMade: true)
+        let generation = authorityGenerations[serverID, default: 0]
         Task {
+            guard authorityGenerations[serverID, default: 0] == generation else { return }
             await cache.insert(data, for: key, authorize: { accountAccess.authorized })
             scheduleBudgetReconcile(serverID: serverID)
         }
@@ -320,14 +322,19 @@ extension DulcetCoreArtworkFetcher: DulcetArtworkKeeping {
 }
 
 extension DulcetCoreArtworkFetcher: DulcetArtworkCacheRemoving {
-    func removeCachedArtwork(serverID: String) async {
+    func removeRetiredArtwork(serverID: String) async -> Bool {
+        await cache.remove(serverID: serverID)
+    }
+
+    func removeCachedArtwork(serverID: String) {
+        authorityGenerations[serverID, default: 0] &+= 1
         for operation in operations where operation.serverID == serverID { operation.retire() }
         operations.removeAll { $0.serverID == serverID || !$0.isActive }
         protectedFetchCancellers.removeValue(forKey: serverID)?.values.forEach { $0() }
         pipeline.drop(serverID: serverID)
         failedProtectedArtworkByServer.removeValue(forKey: serverID)
         attemptedLyricsByServer.removeValue(forKey: serverID)
-        await cache.remove(serverID: serverID)
+        cache.scheduleRemoval(serverID: serverID)
     }
 }
 

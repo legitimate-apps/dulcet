@@ -80,7 +80,7 @@ struct DulcetPlayerFavouriteButton: View {
 
     var body: some View {
         if let session = store.librarySession {
-            let on = session.isFavourite(target.id, published: published)
+            let on = session.isFavourite(target, published: published)
             let state = session.favouriteState(target)
             Button {
                 let accepted = session.toggleFavourite(target, published: published)
@@ -232,6 +232,85 @@ private struct DulcetPlayerToolbarItems: ToolbarContent {
         .environment(\.colorScheme, .dark)
         .frame(minWidth: 32, minHeight: 32)
         .accessibilityIdentifier("dulcet.now-playing.toolbar.more")
+    }
+}
+#endif
+
+#if os(iOS)
+/// The player's title on one line. One longer than the line rests on its beginning, glides past and starts
+/// again, as the system player's does. With Reduce Motion, and at accessibility sizes, it breaks into a few lines.
+struct DulcetGlidingTitle: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let title: String
+    @State private var length: CGFloat = 0
+    @State private var room: CGFloat = 0
+    @State private var travelled: CGFloat = 0
+
+    private static let gap = DulcetSpacing.xxl
+    private static let fade = DulcetSpacing.md
+    private static let rest: Duration = .seconds(3)
+    private static let pointsPerSecond: CGFloat = 30 // design-token: allow a speed, not a size
+
+    private struct Run: Equatable { let title: String; let length: CGFloat; let glides: Bool }
+
+    private var glides: Bool { room > 0 && length > room }
+
+    var body: some View {
+        if reduceMotion || dynamicTypeSize.isAccessibilitySize {
+            // The rest of it would come out of the cover.
+            words.lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2).fixedSize(horizontal: false, vertical: true)
+        } else {
+            words
+                .lineLimit(1)
+                .opacity(glides ? 0 : 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
+                .background(alignment: .leading) {
+                    words.fixedSize().hidden()
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { length = $0 }
+                }
+                .overlay(alignment: .leading) {
+                    if glides {
+                        HStack(spacing: Self.gap) { words; words }
+                            .fixedSize()
+                            .offset(x: -travelled)
+                    }
+                }
+                .mask { edges }
+                .task(id: Run(title: title, length: length, glides: glides)) { await glide() }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(.isStaticText)
+        }
+    }
+
+    private var words: some View { Text(title).font(.title2.weight(.bold)) }
+
+    /// The title leaves through the margin at its left, so its first letters are whole while it rests.
+    private var edges: some View {
+        HStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: Self.fade)
+            Color.black
+            LinearGradient(colors: [.black, glides ? .clear : .black], startPoint: .leading, endPoint: .trailing)
+                .frame(width: Self.fade)
+        }
+        .padding(.leading, -Self.fade)
+    }
+
+    private func glide() async {
+        travelled = 0
+        guard glides else { return }
+        let way = length + Self.gap
+        let seconds = way / Self.pointsPerSecond
+        while !Task.isCancelled {
+            guard (try? await Task.sleep(for: Self.rest)) != nil else { return }
+            withAnimation(.linear(duration: seconds)) { travelled = way }
+            guard (try? await Task.sleep(for: .seconds(seconds))) != nil else { return }
+            var still = Transaction()
+            still.disablesAnimations = true
+            withTransaction(still) { travelled = 0 }
+        }
     }
 }
 #endif

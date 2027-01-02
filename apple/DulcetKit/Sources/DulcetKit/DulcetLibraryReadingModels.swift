@@ -294,6 +294,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
     public let streamed: DulcetStreamedSong?
     /// Only for a song of a playlist several people share: who put it in, where the server knows.
     public let addedBy: DulcetPerson?
+    public let playlistEntryKey: String?
     /// Folders only: how many playlists are in it and in its own folders.
     public let playlistCount: Int?
 
@@ -341,6 +342,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
         standing: DulcetPlaylistStanding? = nil,
         covers: [DulcetArtwork] = [],
         addedBy: DulcetPerson? = nil,
+        playlistEntryKey: String? = nil,
         playlistCount: Int? = nil
     ) {
         guard let itemKind = DulcetReaderItemKind(rawValue: kind) else { return nil }
@@ -384,6 +386,7 @@ public struct DulcetReaderItem: Identifiable, Sendable, Hashable, Codable {
         self.standing = standing ?? .init(isOwn: self.editable, mayRename: self.editable, mayDelete: self.editable)
         self.covers = covers
         self.addedBy = addedBy
+        self.playlistEntryKey = playlistEntryKey
         self.playlistCount = playlistCount
     }
 
@@ -652,13 +655,34 @@ public struct DulcetLibraryWindow: Sendable, Hashable {
     }
 }
 
+extension [DulcetReaderItem] {
+    /// The playable tracks of these rows, and the tapped row's place among them.
+    func playableStarting(at index: Int) -> (tracks: [DulcetTrack], startIndex: Int?) {
+        var tracks: [DulcetTrack] = []
+        var start: Int?
+        for (offset, item) in enumerated() {
+            guard let track = item.playableTrack, track.availability == .playable else { continue }
+            if offset == index { start = tracks.count }
+            tracks.append(track)
+        }
+        return (tracks, start)
+    }
+}
+
 extension [DulcetTrack] {
     /// What a tap in Songs queues: the tapped song with those around it in list order, up to 100
     /// before it and 499 after (spec §14.1). Songs may hold 10,000, and every change to a queue
     /// that long is written whole.
     func songsRun(around track: DulcetTrack) -> [DulcetTrack] {
         guard let index = firstIndex(where: { $0.id == track.id }) else { return self }
-        return Array(self[Swift.max(0, index - 100) ..< Swift.min(count, index + 500)])
+        return songsRun(aroundIndex: index).tracks
+    }
+
+    func songsRun(aroundIndex index: Int) -> (tracks: [DulcetTrack], startIndex: Int) {
+        guard indices.contains(index) else { return (self, 0) }
+        let lower = Swift.max(0, index - 100)
+        let upper = Swift.min(count, index + 500)
+        return (Array(self[lower ..< upper]), index - lower)
     }
 }
 
@@ -1043,7 +1067,10 @@ public struct DulcetReaderConnection: Sendable, Hashable {
     public let discardedPendingChanges: Int64
     public let error: DulcetReaderErrorKind?
 
-    public init(epochKnown: Bool, serverReportsNoEpoch: Bool, discardedPendingChanges: Int64, errorKind: String?) {
+    public let revalidatesMyLibrary: Bool
+
+    public init(epochKnown: Bool, serverReportsNoEpoch: Bool, discardedPendingChanges: Int64, errorKind: String?, revalidatesMyLibrary: Bool = false) {
+        self.revalidatesMyLibrary = revalidatesMyLibrary
         self.epochKnown = epochKnown
         self.serverReportsNoEpoch = serverReportsNoEpoch
         self.discardedPendingChanges = discardedPendingChanges

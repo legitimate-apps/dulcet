@@ -49,6 +49,10 @@ public enum DulcetArtworkCacheIntent: Sendable, Equatable {
 @MainActor
 public protocol DulcetOfflineLibraryControlling: AnyObject {
     var offlineLibraryStorage: DulcetOfflineLibraryStorage { get }
+    var hasStoppedDownloads: Bool { get }
+    func retryStoppedDownloads()
+    var downloadsLackSpace: Bool { get }
+    var downloadsLibraryAdditions: Bool { get }
     func setAutomaticDownloadsEnabled(_ enabled: Bool)
     func setDownloadAtmos(_ enabled: Bool)
     func setAutomaticDownloadsOnCellular(_ enabled: Bool)
@@ -57,6 +61,10 @@ public protocol DulcetOfflineLibraryControlling: AnyObject {
 }
 
 public extension DulcetOfflineLibraryControlling {
+    var hasStoppedDownloads: Bool { false }
+    func retryStoppedDownloads() {}
+    var downloadsLackSpace: Bool { offlineLibraryStorage.lacksSpace }
+    var downloadsLibraryAdditions: Bool { offlineLibraryStorage.bringsMore }
     func setDownloadAtmos(_ enabled: Bool) {}
     func setAutomaticDownloadsOnCellular(_ enabled: Bool) {}
 }
@@ -74,11 +82,13 @@ public struct DulcetPlaylistDownload: Sendable, Equatable {
     public var songsKnown: Bool
     /// Pending songs currently held on cellular until Wi-Fi is available.
     public var waitingForWiFiCount: Int
+    /// Songs that aren't here and have used up their tries.
+    public var failedCount: Int
     /// This device is full.
     public var lacksSpace = false
 
     public init(wanted: Bool, automatic: Bool = false, songCount: Int = 0, downloadedCount: Int = 0,
-                pendingCount: Int = 0, songsKnown: Bool = true, waitingForWiFiCount: Int = 0) {
+                pendingCount: Int = 0, songsKnown: Bool = true, waitingForWiFiCount: Int = 0, failedCount: Int = 0) {
         self.wanted = wanted
         self.automatic = automatic
         self.songCount = songCount
@@ -86,10 +96,13 @@ public struct DulcetPlaylistDownload: Sendable, Equatable {
         self.pendingCount = pendingCount
         self.songsKnown = songsKnown
         self.waitingForWiFiCount = waitingForWiFiCount
+        self.failedCount = failedCount
     }
 
     /// Every song the device knows is here.
     public var isComplete: Bool { wanted && songsKnown && songCount > 0 && downloadedCount >= songCount }
+    /// Nothing is on its way any more and songs have failed: only another Download brings them.
+    public var hasGivenUp: Bool { wanted && !isComplete && pendingCount == 0 && failedCount > 0 }
     /// Songs wait for room on this device.
     public var isWaitingForSpace: Bool { wanted && !isComplete && lacksSpace && pendingCount > waitingForWiFiCount }
     /// Songs are held on cellular waiting for Wi-Fi.
@@ -111,23 +124,44 @@ public extension DulcetPlaylistDownloading {
     func downloadPlaylistNow(_ playlistRawID: String) {}
 }
 
+/// Shared with queued writes so a discarded copy cannot be opened again.
+public final class DulcetPlaybackCacheWrite: @unchecked Sendable {
+    private let lock = NSLock()
+    private var abort: (@Sendable () -> Void)?
+
+    public init(abort: @escaping @Sendable () -> Void = {}) { self.abort = abort }
+    public var active: Bool { lock.withLock { abort != nil } }
+
+    public func abandon() {
+        let action = lock.withLock {
+            defer { abort = nil }
+            return abort
+        }
+        action?()
+    }
+}
+
 /// Observes the already validated engine response. It neither creates a request nor changes the
 /// result, range, completion timing, or cancellation delivered to the player.
 public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResourceLoading, @unchecked Sendable {
     private let source: any DulcetPlaybackResourceLoading
+    let cacheWrite: DulcetPlaybackCacheWrite?
+    public var cachesRemoteResponses: Bool { cacheWrite?.active == true }
     private let observe: @Sendable (DulcetPlaybackResourceLoadRequest, Data, DulcetPlaybackContentInformation) -> Void
     private let release: @Sendable () -> Void
 
     public init(source: any DulcetPlaybackResourceLoading,
+                cacheWrite: DulcetPlaybackCacheWrite? = DulcetPlaybackCacheWrite(),
                 observe: @escaping @Sendable (DulcetPlaybackResourceLoadRequest, Data, DulcetPlaybackContentInformation) -> Void,
                 release: @escaping @Sendable () -> Void = {}) {
         self.source = source
+        self.cacheWrite = cacheWrite
         self.observe = observe
         self.release = release
-        if let progressive = source as? any DulcetProgressivePlaybackResourceLoading,
+        if let cacheWrite, let progressive = source as? any DulcetProgressivePlaybackResourceLoading,
            progressive.loadsWholeRepresentationProgressively {
             progressive.setWholeRepresentationObserver { data, information in
-                guard !data.isEmpty, Int64(data.count) == information.contentLength else { return }
+                guard cacheWrite.active, !data.isEmpty, Int64(data.count) == information.contentLength else { return }
                 let wholeRequest = DulcetPlaybackResourceLoadRequest(
                     range: DulcetPlaybackByteRange(start: 0, endInclusive: information.contentLength - 1),
                     requiresAudioSignature: true
@@ -154,12 +188,15 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
                 completion(outcome)
             }
         }
+        guard let cacheWrite, cacheWrite.active else {
+            return progressive.loadProgressively(request, receive: receive, completion: completion)
+        }
         let received = ProgressiveCacheWindow()
         return progressive.loadProgressively(request, receive: { data, information in
-            received.append(data)
+            if cacheWrite.active { received.append(data) }
             receive(data, information)
         }, completion: { [observe] outcome in
-            if case let .loaded(_, information) = outcome, !received.data.isEmpty {
+            if cacheWrite.active, case let .loaded(_, information) = outcome, !received.data.isEmpty {
                 observe(request, received.data, information)
             }
             completion(outcome)
@@ -170,19 +207,31 @@ public final class DulcetCachingPlaybackResource: DulcetProgressivePlaybackResou
     public var description: String { "DulcetCachingPlaybackResource(<redacted>)" }
     public func load(_ request: DulcetPlaybackResourceLoadRequest,
                      completion: @escaping @Sendable (DulcetPlaybackResourceLoadOutcome) -> Void) -> any DulcetPlaybackResourceLoadOperation {
-        source.load(request) { [observe] outcome in
-            if case let .loaded(data, information) = outcome { observe(request, data, information) }
+        guard let cacheWrite, cacheWrite.active else { return source.load(request, completion: completion) }
+        return source.load(request) { [observe] outcome in
+            if cacheWrite.active, case let .loaded(data, information) = outcome { observe(request, data, information) }
             completion(outcome)
         }
     }
     public var receivedPlaybackBytes: UInt64 { source.receivedPlaybackBytes }
+    public var waitingForServerCapacity: Bool { source.waitingForServerCapacity }
     public func beginPlaybackSeek() { source.beginPlaybackSeek() }
     public func observeTransfers(_ observer: @escaping @Sendable (DulcetPlaybackTransferTiming) -> Void) -> Bool {
         source.observeTransfers(observer)
     }
-    public func holdTransfers(_ held: Bool) { source.holdTransfers(held) }
+    public func holdTransfers(_ held: Bool, interrupting: Bool) {
+        source.holdTransfers(held, interrupting: interrupting)
+    }
     public func wakeTransportRetries(topologyChanged: Bool) {
         source.wakeTransportRetries(topologyChanged: topologyChanged)
+    }
+}
+
+struct DulcetDownloadButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(DulcetStrings.download, systemImage: "arrow.down.circle", action: action)
     }
 }
 
@@ -196,50 +245,36 @@ struct DulcetNotEnoughSpaceLine: View {
 
 struct DulcetOfflineLibrarySection: View {
     @Bindable var store: DulcetPresentationStore
-    var inForm = false
     @State private var confirmsClearCache = false
     @State private var confirmsAutomaticOff = false
     private var storage: DulcetOfflineLibraryStorage { store.offlineLibraryStorage ?? .init() }
     var body: some View {
-        if store.offlineLibraryStorage != nil {
-            if inForm {
-                // Three groups, as the system's storage pages have: what is kept offline, what it
-                // occupies, and the streaming cache with its own action. A Form gives each control
-                // its own row; one shared row would let a picker's hit area take a neighbour's tap.
-                Section {
+        if store.offersOfflineStorage {
+            // Three groups, as the system's storage pages have: what is kept offline, what it
+            // occupies, and the streaming cache with its own action. A Form gives each control
+            // its own row; one shared row would let a picker's hit area take a neighbour's tap.
+            Section {
+                if store.canDownload {
                     automaticDownloadsToggle
+#if !os(macOS)
                     automaticDownloadsOnCellularToggle
+#endif
                     downloadAtmosToggle
-                } header: {
-                    Text(DulcetStrings.offlineMusic)
-                } footer: {
-                    offlineMusicFooter
+                } else {
+                    Text(DulcetStrings.downloadsOff)
                 }
-                .accessibilityElement(children: .contain)
-                Section(DulcetStrings.offlineStorage) {
-                    storageSizes
-                }
-                Section {
-                    cacheSizePicker
-                    clearCacheAction
-                } header: {
-                    Text(DulcetStrings.offlineCacheSection)
-                } footer: {
-                    DulcetSettingNote(DulcetStrings.offlineCacheHint)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: DulcetSpacing.md) {
-                    Text(DulcetStrings.offlineMusic).font(.headline)
-                    automaticDownloadsToggle
-                    automaticDownloadsOnCellularToggle
-                    downloadAtmosToggle
-                    offlineMusicFooter.font(.footnote).dulcetForeground(.secondaryTextOnWindow)
-                    storageSizes
-                    cacheSizePicker
-                    Text(DulcetStrings.offlineCacheHint).font(.footnote).dulcetForeground(.secondaryTextOnWindow)
-                    clearCacheAction
-                }
-                .accessibilityElement(children: .contain)
+            } header: {
+                Text(DulcetStrings.offlineMusic)
+            } footer: {
+                if store.canDownload { automaticProgress }
+            }
+            .accessibilityElement(children: .contain)
+            Section(DulcetStrings.offlineStorage) {
+                storageSizes
+            }
+            Section(DulcetStrings.offlineCacheSection) {
+                cacheSizePicker
+                clearCacheAction
             }
         }
     }
@@ -249,9 +284,6 @@ struct DulcetOfflineLibrarySection: View {
         Toggle(DulcetStrings.downloadAtmos, isOn: Binding(
             get: { storage.downloadAtmos }, set: { store.setDownloadAtmos($0) }
         ))
-        #if os(macOS)
-        .toggleStyle(.checkbox)
-        #endif
         .accessibilityIdentifier("dulcet.offline.downloadAtmos")
         #endif
     }
@@ -273,29 +305,28 @@ struct DulcetOfflineLibrarySection: View {
         }
     }
 
+#if !os(macOS)
     private var automaticDownloadsOnCellularToggle: some View {
         Toggle(DulcetStrings.offlineAutomaticDownloadsOnCellular, isOn: Binding(
             get: { storage.automaticDownloadsOnCellular },
             set: { store.setAutomaticDownloadsOnCellular($0) }
         )).accessibilityIdentifier("dulcet.offline.automaticDownloadsOnCellular")
     }
+#endif
 
     @ViewBuilder
-    private var offlineMusicFooter: some View {
-        VStack(alignment: .leading, spacing: DulcetSpacing.xxs) {
-            DulcetSettingNote(DulcetStrings.offlineAutomaticHint)
-            if storage.automaticDownloadsEnabled {
-                Text(storage.waitingForWiFiAutomaticCount > 0
-                     ? DulcetStrings.offlineDownloadWaitingForWiFi(
-                        completed: storage.completedAutomaticCount,
-                        waiting: storage.waitingForWiFiAutomaticCount
-                     )
-                     : DulcetStrings.offlineDownloadProgress(
-                        completed: storage.completedAutomaticCount,
-                        remaining: storage.reachedLimit ? 0 : storage.queuedAutomaticCount
-                     ))
-                    .accessibilityIdentifier("dulcet.offline.progress")
-            }
+    private var automaticProgress: some View {
+        if storage.automaticDownloadsEnabled {
+            Text(storage.waitingForWiFiAutomaticCount > 0
+                 ? DulcetStrings.offlineDownloadWaitingForWiFi(
+                    completed: storage.completedAutomaticCount,
+                    waiting: storage.waitingForWiFiAutomaticCount
+                 )
+                 : DulcetStrings.offlineDownloadProgress(
+                    completed: storage.completedAutomaticCount,
+                    remaining: storage.reachedLimit ? 0 : storage.queuedAutomaticCount
+                 ))
+                .accessibilityIdentifier("dulcet.offline.progress")
         }
     }
 

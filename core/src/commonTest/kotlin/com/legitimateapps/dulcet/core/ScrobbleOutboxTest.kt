@@ -5,6 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -443,6 +444,42 @@ class ScrobbleOutboxTest {
     }
 
     @Test
+    fun twoWorkersOverTheSameOutboxSendEachPlayOnce() = runTest {
+        val fixture = fixture()
+        fixture.outbox.persistForAtLeastOnceDelivery(play("track-1", startOffset = 0L))
+        fixture.outbox.persistForAtLeastOnceDelivery(play("track-2", startOffset = 1_000L))
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val sentIds = mutableListOf<String>()
+        val transport = object : ScrobbleEndpointTransport {
+            override suspend fun request(parameters: Map<String, String>): AuthenticatedEndpointResponse {
+                val id = parameters.getValue("id")
+                sentIds += id
+                if (sentIds.size == 1) {
+                    entered.complete(Unit)
+                    release.await()
+                }
+                return okResponse()
+            }
+        }
+        val firstWorker = worker(fixture.outbox, transport)
+        val secondWorker = worker(fixture.outbox, transport)
+
+        val firstResult = async { firstWorker.onForeground() }
+        entered.await()
+        val secondResult = async { secondWorker.onForeground() }
+        runCurrent()
+        assertEquals(listOf("track-1"), sentIds, "the second worker waits while the first is mid-send")
+        release.complete(Unit)
+
+        assertEquals(2, firstResult.await().deliveredCount)
+        assertEquals(0, secondResult.await().attemptedCount)
+        assertEquals(listOf("track-1", "track-2"), sentIds)
+        assertTrue(fixture.outbox.pending(SERVER_ID).isEmpty())
+        fixture.close()
+    }
+
+    @Test
     fun aClosedLoopIsNotRevivedByADrainThatWasInFlightWhenItClosed() = runTest {
         val fixture = fixture(wallClock = MutableWallClock(CREATED_AT))
         val clock = OutboxMonotonicClock { testScheduler.currentTime.milliseconds }
@@ -841,6 +878,37 @@ class ScrobbleOutboxTest {
         assertEquals(1, result.retentionDropCount, "Past thirty days the retention rule drops it, and says so")
         assertEquals(0, fixture.outbox.count())
         assertEquals(1, fixture.diagnostics.events.count { it is ScrobbleOutboxDiagnosticEvent.ProductRetentionDropped })
+        fixture.close()
+    }
+
+    @Test
+    fun threeLongRefusedPlaysDoNotHoldBackLaterPlaysEvenAfterRestart() = runTest {
+        val fixture = fixture()
+        val clock = OutboxMonotonicClock { testScheduler.currentTime.milliseconds }
+        val transport = recordingTransport(clock) { _, parameters ->
+            if (parameters["id"].orEmpty().startsWith("gone-")) notFound() else okResponse()
+        }
+        listOf("gone-1", "gone-2", "gone-3").forEachIndexed { i, id ->
+            fixture.outbox.persistForAtLeastOnceDelivery(play(id, i + 1L))
+        }
+        val firstLoop = retryLoop(fixture, transport, clock)
+        firstLoop.drainNow()
+        advanceTimeBy(1.hours.inWholeMilliseconds)
+        runCurrent()
+        firstLoop.cancel()
+        assertEquals(3, fixture.outbox.count())
+        assertTrue(fixture.outbox.pending(SERVER_ID).all { it.attemptCount >= 10 })
+
+        fixture.outbox.persistForAtLeastOnceDelivery(play("later", 99))
+        val restarted = retryLoop(fixture, transport, clock)
+        restarted.drainNow()
+        advanceTimeBy(15.minutes.inWholeMilliseconds)
+        runCurrent()
+        restarted.cancel()
+
+        assertEquals(1, transport.ids.count { it == "later" })
+        assertEquals(0, fixture.outbox.count())
+        assertEquals(3, fixture.diagnostics.events.count { it is ScrobbleOutboxDiagnosticEvent.RefusedDropped })
         fixture.close()
     }
 

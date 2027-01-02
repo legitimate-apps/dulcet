@@ -235,9 +235,19 @@ struct FLACOpeningTests {
         }
     }
 
-    static func file(_ blocks: [(type: UInt8, length: Int)], frames: Int = 30) -> Data {
+    @Test
+    func aShortFinalBlockKeepsAllItsSamplesEvenWhenTheyLookLikeATag() async throws {
+        let file = Self.file([], frames: 6, shortLast: true)
+        let index = try #require(FLACIndex(Array(file.prefix(42)), length: file.count))
+        let padded = try await Self.everything(PaddedFLAC(Source(file, .exact)))
+        let last = 42 + 5 * index.pitch
+        #expect(padded.count == last + index.pitch)
+        #expect(padded.dropFirst(last).prefix(4105) == file.suffix(4105))
+    }
+
+    static func file(_ blocks: [(type: UInt8, length: Int)], frames: Int = 30, shortLast: Bool = false) -> Data {
         var file = Data([102, 76, 97, 67, blocks.isEmpty ? 128 : 0, 0, 0, 34, 16, 0, 16, 0]) + Data(count: 6)
-        let format = (UInt64(44100) << 44) | (UInt64(15) << 36) | UInt64(4096 * frames)
+        let format = (UInt64(44100) << 44) | (UInt64(15) << 36) | UInt64(4096 * frames - (shortLast ? 2048 : 0))
         file += withUnsafeBytes(of: format.bigEndian) { Data($0) }
         file += Data(count: 16)
         for (number, block) in blocks.enumerated() {
@@ -246,10 +256,15 @@ struct FLACOpeningTests {
             file += Data(count: block.length)
         }
         for number in 0..<frames {
-            var frame: [UInt8] = [255, 248, 201, 8]
+            let short = shortLast && number == frames - 1
+            var frame: [UInt8] = [255, 248, short ? 0xb9 : 0xc9, 8]
             frame += number < 128 ? [UInt8(number)] : [UInt8(192 | number >> 6), UInt8(128 | number & 63)]
             frame.append(UInt8(FLACIndex.crc(frame, width: 8, polynomial: 7)))
-            frame += [2] + Array(repeating: UInt8(truncatingIfNeeded: number), count: 8192)
+            frame += [2] + Array(repeating: UInt8(truncatingIfNeeded: number), count: short ? 4096 : 8192)
+            if short {
+                let at = frame.count + 2 - 128
+                frame.replaceSubrange(at..<(at+3), with: "TAG".utf8)
+            }
             let crc = FLACIndex.crc(frame, width: 16, polynomial: 0x8005)
             file += Data(frame + [UInt8(crc >> 8), UInt8(truncatingIfNeeded: crc)])
         }

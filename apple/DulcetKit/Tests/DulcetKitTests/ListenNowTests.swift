@@ -76,7 +76,7 @@ struct ListenNowTopPicksTests {
         ])
         #expect(picks.count == DulcetListenNowPicks.maximum)
         #expect(picks[0].title == "Daily Mix")
-        #expect(picks[0].route == .listenNowShelf(.dailyMix))
+        #expect(picks[0].route == .mix(.dailyMix))
         #expect(picks[1].title == "Brighten the Corners")
         #expect(picks[1].route == .album(DulcetProviderItemID(providerInstanceID: "server", rawID: "a1")))
         #expect(picks[2].title == "Pavement Mix")

@@ -21,6 +21,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import com.legitimateapps.dulcet.downloads.LocalCanDownload
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -111,44 +112,48 @@ private fun DownloadsStorageContent(storage: OfflineStoragePresentation, modifie
             Modifier.padding(16.dp).testTag("offline.usage"), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         StorageSectionTitle(stringResource(R.string.restyle_downloads_section))
-        val queued = if (storage.reachedAccountLimit) 0 else storage.stats.queuedAutomaticCount
-        val automaticTotal = storage.stats.completedAutomaticCount + queued
-        val waitingWiFi = storage.stats.waitingForWiFiAutomaticCount
-        SettingRow(
-            title = stringResource(R.string.settings_automatic_downloads),
-            supporting = if (storage.settings.automaticDownloadsEnabled) {
-                when {
-                    waitingWiFi > 0 && storage.stats.completedAutomaticCount > 0 ->
-                        stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_waiting_for_wifi, storage.stats.completedAutomaticCount, waitingWiFi)
-                    waitingWiFi > 0 ->
-                        stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_waiting_for_wifi_only, waitingWiFi)
-                    storage.lacksSpace && queued > 0 ->
-                        stringResource(com.legitimateapps.dulcet.shared.R.string.download_not_enough_space)
-                    else ->
-                        stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_progress, storage.stats.completedAutomaticCount, automaticTotal)
-                }
-            } else null,
-            supportingTag = if (storage.settings.automaticDownloadsEnabled) "offline.automatic.progress" else null,
-            trailing = {
-                Switch(
-                    storage.settings.automaticDownloadsEnabled,
-                    ::toggleAutomatic,
-                    Modifier.testTag("offline.automatic"),
-                )
-            },
-            onClick = { toggleAutomatic(!storage.settings.automaticDownloadsEnabled) },
-        )
-        SettingRow(
-            title = stringResource(com.legitimateapps.dulcet.shared.R.string.offline_download_over_mobile_data),
-            trailing = {
-                Switch(
-                    storage.allowMobileData,
-                    storage.actions::allowMobileData,
-                    Modifier.testTag("offline.cellular"),
-                )
-            },
-            onClick = { storage.actions.allowMobileData(!storage.allowMobileData) },
-        )
+        if (LocalCanDownload.current) {
+            val queued = if (storage.reachedAccountLimit) 0 else storage.stats.queuedAutomaticCount
+            val automaticTotal = storage.stats.completedAutomaticCount + queued
+            val waitingWiFi = storage.stats.waitingForWiFiAutomaticCount
+            SettingRow(
+                title = stringResource(R.string.settings_automatic_downloads),
+                supporting = if (storage.settings.automaticDownloadsEnabled) {
+                    when {
+                        waitingWiFi > 0 && storage.stats.completedAutomaticCount > 0 ->
+                            stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_waiting_for_wifi, storage.stats.completedAutomaticCount, waitingWiFi)
+                        waitingWiFi > 0 ->
+                            stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_waiting_for_wifi_only, waitingWiFi)
+                        storage.lacksSpace && queued > 0 ->
+                            stringResource(com.legitimateapps.dulcet.shared.R.string.download_not_enough_space)
+                        else ->
+                            stringResource(com.legitimateapps.dulcet.shared.R.string.offline_automatic_progress, storage.stats.completedAutomaticCount, automaticTotal)
+                    }
+                } else null,
+                supportingTag = if (storage.settings.automaticDownloadsEnabled) "offline.automatic.progress" else null,
+                trailing = {
+                    Switch(
+                        storage.settings.automaticDownloadsEnabled,
+                        ::toggleAutomatic,
+                        Modifier.testTag("offline.automatic"),
+                    )
+                },
+                onClick = { toggleAutomatic(!storage.settings.automaticDownloadsEnabled) },
+            )
+            SettingRow(
+                title = stringResource(com.legitimateapps.dulcet.shared.R.string.offline_download_over_mobile_data),
+                trailing = {
+                    Switch(
+                        storage.allowMobileData,
+                        storage.actions::allowMobileData,
+                        Modifier.testTag("offline.cellular"),
+                    )
+                },
+                onClick = { storage.actions.allowMobileData(!storage.allowMobileData) },
+            )
+        } else {
+            SettingRow(title = stringResource(com.legitimateapps.dulcet.shared.R.string.offline_downloads_off))
+        }
         StorageSectionTitle(stringResource(R.string.settings_storage_section))
         SettingRow(
             title = stringResource(com.legitimateapps.dulcet.shared.R.string.offline_downloads),
@@ -178,7 +183,7 @@ private fun DownloadsStorageContent(storage: OfflineStoragePresentation, modifie
     }
     SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp).testTag("offline.cache.cleared"))
     }
-    if (confirmAutomaticOff) {
+    if (LocalCanDownload.current && confirmAutomaticOff) {
         val count = storage.stats.automaticOnlyCount
         val songs = context.resources.getQuantityString(
             com.legitimateapps.dulcet.shared.R.plurals.library_count_tracks, count, count.toString())

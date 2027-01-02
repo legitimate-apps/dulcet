@@ -24,6 +24,14 @@ private func accessState(owner: String = "fixture", address: String = "https://h
             checkResult: check, checkedAt: time)], enrolled: true, canUpgrade: true)
 }
 
+/// Somebody signing in for the first time types no scheme, and iOS asks about the local network just then.
+@Test func thePermissionCheckFindsAnAddressWithoutAScheme() {
+    for (typed, host, port) in [("192.0.2.7:4533", "192.0.2.7", 4533), (" nas ", "nas", 443), ("http://nas", "nas", 80), ("https://nas:70000", "", 0), ("", "", 0)] {
+        let found = DulcetNetworkLocalNetworkAccessProbe.endpoint(of: typed)
+        #expect((found?.host ?? "") == host && (found.map { Int($0.port.rawValue) } ?? 0) == port, "\(typed)")
+    }
+}
+
 @MainActor @Suite struct ConnectionAccessPresentationTests {
 @Test func privacyDenialRequiresAnActualAdapterAnswerAndGrantClearsOnlyTheDecoration() {
     let probe = ConnectionAccessProbe(); let presentation = DulcetConnectionAccessPresentation(probe: probe)

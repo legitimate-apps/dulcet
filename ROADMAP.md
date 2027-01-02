@@ -53,7 +53,7 @@ alignment and consistency. We are fixing them in small packages, one pull reques
   design tours, and a release build that has passed the full conformance and live-server runs.
 - Ship iPhone and iPad first, then Mac and Apple TV, one app at a time.
 - The public build ships with no preconfigured server. The person using it always chooses their
-  own.
+  own, or taps "Try with Demo Music".
 
 ## 4. Android release track
 

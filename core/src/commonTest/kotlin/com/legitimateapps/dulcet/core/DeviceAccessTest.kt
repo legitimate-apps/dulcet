@@ -38,6 +38,8 @@ class DeviceAccessTest {
                 "/dulcet/v1/device-requests/claim" -> if (lose-- > 0) throw ServerAdminFailure(ServerAdminFailureKind.Unreachable)
                     else answer(200, """{"key":"$key","id":"g1","user":{"id":"u","username":"$owner"}}""")
                 "/dulcet/v1/me" -> answer(200, """{"token":{"id":"g1"}}""")
+                "/dulcet/v1/me/tokens" -> answer(200, """{"items":[{"id":"g1","kind":"device","name":"Phone"},
+                    {"id":"g2","kind":"device","name":"iPhone","letInBy":"g1","letInByName":"Phone"}]}""")
                 else -> ServerAdminAnswer(204, null)
             }
         }
@@ -65,6 +67,13 @@ class DeviceAccessTest {
         val own = Server()
         device(own).leave()
         assertEquals(listOf("GET /dulcet/v1/me", "DELETE /dulcet/v1/me/tokens/g1"), own.withKey)
+    }
+
+    @Test fun theListSaysWhichDeviceLetTheOthersIn() = runTest {
+        val access = DeviceAccess(Server(), "sam", "$key@home", "Phone")
+        val (own, other) = access.devices()
+        assertEquals(listOf(access.check(), "Phone"), listOf(other.letInById, other.letInBy))
+        assertEquals(listOf(own.id, null), listOf(access.check(), own.letInById))
     }
 
     @Test fun anAnswerThatGetsLostIsAskedForAgain() = runTest {

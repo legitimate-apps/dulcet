@@ -274,6 +274,28 @@ class ApplePlaybackQueueFacadeTest {
     }
 
     @Test
+    fun pathLossParksRetriesAndOnlyPlaysReturn() {
+        val scheduler = TestCoroutineScheduler()
+        val transport = QueuedScrobbleTransport(ArrayDeque(listOf(okEnvelope(), failedEnvelope(), okEnvelope(), okEnvelope())))
+        val delivery = deliveryFixture(transport, StandardTestDispatcher(scheduler), OutboxMonotonicClock { scheduler.currentTime.milliseconds })
+        try {
+            val client = delivery.client
+            scheduler.runCurrent()
+            submitThirtySecondPlay(client, "before", 1_788_000_000_000)
+            scheduler.runCurrent()
+            client.setNetworkAvailable(false)
+            submitThirtySecondPlay(client, "offline", 1_788_000_030_000)
+            scheduler.advanceTimeBy(60_000)
+            assertEquals(2, transport.parameters.size)
+            assertEquals(2, client.pendingSubmittedPlayCount())
+            client.setNetworkAvailable(true)
+            scheduler.runCurrent()
+            assertEquals(listOf("true", "true"), transport.parameters.drop(2).map { it["submission"] })
+            assertEquals(0, client.pendingSubmittedPlayCount())
+        } finally { delivery.close() }
+    }
+
+    @Test
     fun offlineConfigurationCancelsAnExistingSubmittedPlayRetry() {
         val scheduler = TestCoroutineScheduler()
         val transport = QueuedScrobbleTransport(ArrayDeque(listOf(okEnvelope(), failedEnvelope(), okEnvelope())))
