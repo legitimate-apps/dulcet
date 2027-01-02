@@ -38,9 +38,9 @@ struct DulcetDJDial: View {
     let set: (DulcetDJ) -> Void
 
     var body: some View {
-        Slider(value: Binding(
+        Slider(value: Binding<Double>(
             get: { Double(shown ?? dj.amount) },
-            set: { value in
+            set: { (value: Double) in
                 let amount = Int(value.rounded())
                 if DulcetDJStrings.step(amount) != DulcetDJStrings.step(shown ?? dj.amount) { DulcetHaptic.dial.play() }
                 shown = amount

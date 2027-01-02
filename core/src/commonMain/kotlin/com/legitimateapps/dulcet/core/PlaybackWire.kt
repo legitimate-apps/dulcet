@@ -799,13 +799,13 @@ public class PlaybackWireClient private constructor(
      * What the mixer has for [songs], the one playing first. Null where the server has no such thing, or doesn't answer now.
      * [from] is the first place in the first song at which a change may begin, [gain] how loud that song is played.
      */
-    internal suspend fun djRow(songs: List<String>, keep: Int, show: Int, from: Duration, gain: Double): DjRow? = try {
+    internal suspend fun djRow(songs: List<String>, keep: Int, show: Int, from: Duration, gain: Double, mix: String?): DjRow? = try {
         if (DjRow.VERSION !in extensions.discover()?.get(DjRow.EXTENSION).orEmpty()) null
         else {
             val response = transport.getRepeated(DjRow.ENDPOINT, songs.map { "song" to it } + listOf(
                 "keep" to keep.coerceIn(0, 100).toString(), "show" to show.coerceIn(0, 100).toString(),
                 "from" to from.inWholeMilliseconds.coerceAtLeast(0).toString(), "gain" to gain.coerceIn(-60.0, 20.0).toString(),
-            ))
+            ) + listOfNotNull(mix?.let { "mix" to it }))
             val envelope = parseLibraryEnvelope(response.body.decodeToString())
             (envelope?.takeIf { response.statusCode in 200..299 && it.status == "ok" }?.payload?.get(DjRow.EXTENSION) as? JsonObject)
                 ?.let(DjRow::parse)

@@ -3060,6 +3060,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             var session: String
             var songs: [String]
             var keep, show: Int
+            /// The file the first song plays from, if it came in through a change.
+            var mix: String?
         }
         var question: Question?
         /// The first place in the playing song at which a change may begin, in milliseconds.
@@ -3111,7 +3113,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             }
             if songs.first != session.rawId || songs.count < 2 { songs = [] }
         }
-        let question = DJRow.Question(session: session.playbackSessionId, songs: songs, keep: setting.keep, show: setting.show)
+        let came = currentMix?.sessionID == session.playbackSessionId ? currentMix?.change : nil
+        let question = DJRow.Question(session: session.playbackSessionId, songs: songs, keep: setting.keep, show: setting.show, mix: came?.id)
         if question != djRow.question {
             let isSameSong = djRow.question?.session == question.session && djRow.question?.songs.prefix(2) == songs.prefix(2)
             djRow.question = question
@@ -3120,7 +3123,6 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             djRow.waitsUntil = routeRecoveryNow().advanced(by: .seconds(12))
             if !isSameSong {
                 // The change into this song needs its time, and so does making the next one.
-                let came = currentMix?.sessionID == session.playbackSessionId ? currentMix?.change : nil
                 djRow.from = max((came.map { $0.showsAt + $0.offset } ?? 0) + 12_000, session.positionMilliseconds + 20_000)
                 djRow.gain = came?.gain ?? currentSoundCheck?.level.stereoGain.map { 20 * log10(Double(max($0, 0.001))) } ?? 0
             }
@@ -3130,7 +3132,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
         djRow.nextAsk = nil
         let asked = djRow.asked
         djRow.operation = wireClient.startDjRow(rawIds: songs, keep: Int32(question.keep), show: Int32(question.show),
-            fromMilliseconds: djRow.from, gain: djRow.gain) { [weak self] row in
+            fromMilliseconds: djRow.from, gain: djRow.gain, mix: question.mix) { [weak self] row in
             Task { @MainActor [weak self] in self?.receiveDJ(row, asked: asked) }
         }
     }
@@ -4947,6 +4949,7 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             )
         case let .rateChanged(attemptID, rate):
             queueClient.recordRateChanged(attemptId: attemptID.rawValue, rate: rate)
+        case .entranceBegan: queueClient.snapshot()
         case let .engineTornDown(attemptID, reason):
             queueClient.recordEngineTornDown(
                 attemptId: attemptID.rawValue,
