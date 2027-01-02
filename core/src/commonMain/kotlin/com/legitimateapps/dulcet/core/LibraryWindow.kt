@@ -1972,8 +1972,11 @@ internal class ListWindow(
             AlbumListType.AlphabeticalByArtist -> LetterJumpMode.AlbumArtist
             else -> null
         }
-        is LibraryQuery.Songs ->
-            if (publishedSongsOrder?.shown?.lowercase() == "title") LetterJumpMode.TrackTitle else null
+        is LibraryQuery.Songs -> when (publishedSongsOrder?.shown?.lowercase()) {
+            "title" -> LetterJumpMode.TrackTitle
+            "artist" -> LetterJumpMode.TrackArtist
+            else -> null
+        }
         else -> null
     }
 
@@ -2036,10 +2039,11 @@ internal class ListWindow(
         } catch (_: LibraryRequestFailure) {
             return null
         }
-        val text = parsed.entities.tracks.firstOrNull()?.title
-            ?: parsed.entities.albums.firstOrNull()?.let {
-                if (mode == LetterJumpMode.AlbumArtist || mode == LetterJumpMode.AlbumArtistDescending) it.credits.firstOrNull()?.name.orEmpty() else it.title
-            }
+        val text = parsed.entities.tracks.firstOrNull()?.let {
+            if (mode == LetterJumpMode.TrackArtist) it.credits.firstOrNull()?.name.orEmpty() else it.title
+        } ?: parsed.entities.albums.firstOrNull()?.let {
+            if (mode == LetterJumpMode.AlbumArtist || mode == LetterJumpMode.AlbumArtistDescending) it.credits.firstOrNull()?.name.orEmpty() else it.title
+        }
         return (text != null) to text
     }
 
@@ -2616,6 +2620,7 @@ private enum class LetterJumpMode(val stripsArticles: Boolean, val descending: B
     AlbumSortTitle(true),
     AlbumArtist(false),
     TrackTitle(false),
+    TrackArtist(true),
 }
 
 private enum class CatalogLetterPlacement {
@@ -2674,6 +2679,7 @@ private fun itemSortText(item: LibraryItem, mode: LetterJumpMode): String = when
     LetterJumpMode.AlbumSortTitle, LetterJumpMode.AlbumTitleDescending -> (item as? LibraryItem.Album)?.title.orEmpty()
     LetterJumpMode.AlbumArtist, LetterJumpMode.AlbumArtistDescending -> (item as? LibraryItem.Album)?.artistName.orEmpty()
     LetterJumpMode.TrackTitle -> (item as? LibraryItem.Track)?.title.orEmpty()
+    LetterJumpMode.TrackArtist -> (item as? LibraryItem.Track)?.artistName.orEmpty()
 }
 
 private fun itemLetterRank(item: LibraryItem, mode: LetterJumpMode, placement: CatalogLetterPlacement, stripMarks: Boolean): Int =
