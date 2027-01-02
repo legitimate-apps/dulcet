@@ -8989,6 +8989,10 @@ argue against the recorded rationale — not as filling in a blank.
 
 ## 28. Revision record
 
+**2027-01-01 — DJ changes between neighbouring songs.** The `dulcetDj` v1 extension takes the playing order
+and lets `stream` serve a mix for the incoming song. A worker with `dj:make` claims rows and supplies changes
+and FLAC files over Dulcet API v1. Only the files and their song ids survive a restart.
+
 **2026-12-25 — Opened from the car with the phone locked, the app signs in; a song waits for the network as long as
 recovery tries (§12.9, §12.10, §16.14).** Only the phone's own window said that the app is in front. Started from the car
 behind a locked phone, the saved sign-in was therefore not used until a tap needed the server, and pages never read before

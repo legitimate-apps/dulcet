@@ -101,6 +101,7 @@ data class Config(
     val wishRootFolder: String? = null,
     val wishQualityProfile: Int? = null,
     val wishMetadataProfile: Int? = null,
+    val djCacheGb: Double = 8.0,
 ) {
     internal val clientAddresses = com.legitimateapps.dulcet.server.auth.ClientAddresses(trustedProxies)
 
@@ -118,6 +119,7 @@ data class Config(
                 coversAhead = value("covers-ahead", "on")!!.also { require(it in setOf("on", "off")) } == "on",
                 flacsAhead = value("flacs-ahead", "on")!!.also { require(it in setOf("on", "off")) } == "on",
                 lightAhead = value("light-ahead", "on")!!.also { require(it in setOf("on", "off")) } == "on",
+                djCacheGb = value("dj-cache-gb", "8")!!.toDouble().also { require(it.isFinite() && it >= 0) },
                 playlistsPerDay = value("playlists-per-day", "30")!!.toInt().also { require(it >= 0) },
                 loudnessWorkers = value("loudness-workers", "1")!!.toInt().also { require(it in 0..4) },
                 ffmpeg = value("ffmpeg", "ffmpeg")!!,
@@ -221,6 +223,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
     val apiWishlist = com.legitimateapps.dulcet.server.v1.ApiWishlist(this)
     val apiWishJobs = com.legitimateapps.dulcet.server.v1.ApiWishJobs(this)
     val apiDiscover = com.legitimateapps.dulcet.server.v1.ApiDiscover(this)
+    internal val dj = com.legitimateapps.dulcet.server.dj.Dj(this)
     val playlistMaker = com.legitimateapps.dulcet.server.playlists.PlaylistMaker(this)
     val playlistFolders = com.legitimateapps.dulcet.server.playlists.PlaylistFolders(this)
     val smartPlaylists = com.legitimateapps.dulcet.server.playlists.SmartPlaylists(this)
@@ -289,6 +292,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
         "dulcetLyricsSearch" to listOf(1),
         "dulcetSongSort" to listOf(1),
         "dulcetRadio" to listOf(1),
+        "dulcetDj" to listOf(1),
         "dulcetPlaylistMaker" to listOf(1),
         "dulcetPlaylistFolders" to listOf(1),
         "dulcetSmartPlaylists" to listOf(1),
@@ -299,7 +303,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
 
     fun requestScan() = launchBackground { scanner.scan() }
 
-    fun handlers(): Map<String, Handler> = (connections.handlers() + browseHandlers(this) + userDataHandlers(this) + com.legitimateapps.dulcet.server.api.playlistPeopleHandlers(this) + com.legitimateapps.dulcet.server.api.playlistFolderHandlers(this) + com.legitimateapps.dulcet.server.api.smartPlaylistHandlers(this) + mediaHandlers(this) + com.legitimateapps.dulcet.server.api.discoverHandlers(this) + com.legitimateapps.dulcet.server.api.wishlistHandlers(this) + com.legitimateapps.dulcet.server.api.streamingHandlers(this) + com.legitimateapps.dulcet.server.api.playlistMakerHandlers(this)).mapValues { (_, handler) ->
+    fun handlers(): Map<String, Handler> = (connections.handlers() + browseHandlers(this) + userDataHandlers(this) + com.legitimateapps.dulcet.server.api.playlistPeopleHandlers(this) + com.legitimateapps.dulcet.server.api.playlistFolderHandlers(this) + com.legitimateapps.dulcet.server.api.smartPlaylistHandlers(this) + mediaHandlers(this) + com.legitimateapps.dulcet.server.api.discoverHandlers(this) + com.legitimateapps.dulcet.server.api.wishlistHandlers(this) + com.legitimateapps.dulcet.server.api.streamingHandlers(this) + com.legitimateapps.dulcet.server.api.playlistMakerHandlers(this) + com.legitimateapps.dulcet.server.api.djHandlers(this)).mapValues { (_, handler) ->
         { call -> com.legitimateapps.dulcet.server.api.authorizeRest(this, call); handler(call) }
     }
 
@@ -308,6 +312,7 @@ class ServerContext(val config: Config, val db: Db, lyricsProvider: com.legitima
 
 fun Application.dulcetModule(ctx: ServerContext) {
     ctx.testing.markServed()
+    ctx.dj.files.start()
     ctx.wishFulfilment.start(this)
     ctx.wishJobs.start(this)
     ctx.lidarrWishes.start(this)
