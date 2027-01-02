@@ -5057,7 +5057,8 @@ A window opened mid-scan follows the same rule from its first page; it is never 
 **Termination.** A window advances by rows **returned**, asks for at most 500 (the reader asks for
 100), and is `complete` only when it starts at offset 0 and an **empty** page arrives, or its row
 count equals the window's `X-Total-Count`. A short page is a candidate end, confirmed by one more
-request when there is no total (§16.2 rule 1). A page that contributes no new id does not end the
+request when there is no total (§16.2 rule 1). The empty page that ends a window gives it its total:
+the rows before it. A page that contributes no new id does not end the
 window (§16.2 rule 2). The window never loads more than one page beyond the viewport.
 
 **Coverage values**, which the shells present (§16.14): `complete`; `open` (not every page loaded —

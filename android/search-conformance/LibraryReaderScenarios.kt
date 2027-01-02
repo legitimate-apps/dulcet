@@ -1861,8 +1861,8 @@ class LibraryReaderScenarios<A : ComponentActivity>(
     /**
      * A window whose answers carry no `X-Total-Count` has an unknown total (§16.12). The control first:
      * with the header, the grid scrolled to its end knows the total and completes on it. Then, on a
-     * fresh install, with the forwarder withholding the header the server sends: every publication's
-     * total is unknown, and the window is complete only once an empty page past the end confirms it.
+     * fresh install, with the forwarder withholding the header the server sends: the total is unknown
+     * and the window incomplete until an empty page past the end confirms both.
      */
     fun conf82AWindowWithoutXTotalCountHasAnUnknownTotalAndConfirmsItsEnd() = withWindowPages {
         fun scrollToTheEnd(grid: String, rows: Int) {
@@ -1897,14 +1897,15 @@ class LibraryReaderScenarios<A : ComponentActivity>(
             assertTrue(reads.all { it.headerWithheld && it.serverTotalCount == ids.size.toString() },
                 "setup: the server sent X-Total-Count and the forwarder withheld it: ${reads.map { it.serverTotalCount to it.headerWithheld }}")
             val unknown = frames(grid).filter { it.itemCount > 0 }
-            assertTrue(unknown.all { it.total == null }, "no header, no total: ${unknown.map { it.total }}")
+            assertTrue(unknown.any { it.total == null } && unknown.all { it.total == null || it.total == ids.size && it.coverage == AndroidLibraryCoverage.Complete },
+                "no header, no total before the end is confirmed: ${unknown.map { it.total to it.coverage }}")
             assertEquals(ids, last(grid).itemRawIds)
             val confirming = reads.filter { it.offset() == ids.size }
             assertEquals(1, confirming.size, "the end is confirmed by one read past it: ${reads.map { it.offset() }}")
             assertTrue(confirming.single().answered && confirming.single().status == 200)
             assertNoCredentialLeak()
             println("CONF-82 OBSERVED $platform no-total page=$WINDOW_PAGE control-reads=$controlReads control-total=${ids.size} " +
-                "no-header-reads=${reads.map { it.offset() }} no-header-total=null confirming-read-offset=${ids.size}")
+                "no-header-reads=${reads.map { it.offset() }} no-header-total=null-until-confirmed confirming-read-offset=${ids.size}")
         } finally {
             proxy.withoutHeader(null)
         }
