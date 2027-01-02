@@ -21,7 +21,7 @@ public struct DulcetStreamingConnection: Identifiable, Hashable, Sendable {
     var detail: String? {
         let by = sharedBy?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let credit = by.isEmpty ? nil : DulcetStrings.streamingSharedBy(by)
-        let help = !isWorking && !isOwn && credit == nil ? DulcetStrings.streamingAskSharer : nil
+        let help = isOwn || credit != nil ? nil : isWorking ? DulcetStrings.streamingShared : DulcetStrings.streamingAskSharer
         let words = [label, account == label ? nil : account, credit, help].compactMap { $0 }.filter { !$0.isEmpty }
         return words.isEmpty ? nil : words.joined(separator: "\u{00A0}· ")
     }

@@ -145,6 +145,8 @@ struct DulcetStreamingServicesPage: View {
 
     /// What the service asks of a person, and whether anybody has heard it play here.
     private func needs(_ service: String) -> String? {
+        // It stands above already, shared by somebody else.
+        if services.connections.contains(where: { $0.service == service }) { return DulcetStrings.streamingOwnAccount }
         guard let kind = services.kinds[service] else { return nil }
         let words = [kind.needs, kind.isTried ? nil : DulcetStrings.streamingUntested].compactMap { $0 }
         return words.isEmpty ? nil : words.joined(separator: "\u{00A0}· ")
