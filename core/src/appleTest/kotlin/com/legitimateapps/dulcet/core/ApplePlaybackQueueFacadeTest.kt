@@ -240,6 +240,8 @@ class ApplePlaybackQueueFacadeTest {
                 outbox = PersistentScrobbleOutbox(database, wallClock),
                 wallClock = wallClock,
             )
+            // As the app does after every reconnect.
+            client.setNetworkAvailable(true)
             scheduler.runCurrent()
             assertEquals(listOf("true", "true"), transport.parameters.map { it["submission"] })
             assertEquals(listOf("waiting-track", "offline-track"), transport.parameters.map { it["id"] })
@@ -260,6 +262,7 @@ class ApplePlaybackQueueFacadeTest {
                 outbox = PersistentScrobbleOutbox(database, wallClock),
                 wallClock = wallClock,
             )
+            client.setNetworkAvailable(true)
             scheduler.runCurrent()
             assertEquals(listOf("true"), reconnected.parameters.map { it["submission"] })
             assertEquals(listOf("superseded-track"), reconnected.parameters.map { it["id"] })
@@ -501,7 +504,7 @@ class ApplePlaybackQueueFacadeTest {
         val scheduler = TestCoroutineScheduler()
         val transport = QueuedScrobbleTransport(
             ArrayDeque(
-                listOf(okEnvelope(), notFoundEnvelope(), notFoundEnvelope(), okEnvelope(), notFoundEnvelope()),
+                listOf(okEnvelope(), notFoundEnvelope(), okEnvelope(), notFoundEnvelope(), notFoundEnvelope()),
             ),
         )
         val delivery = deliveryFixture(
@@ -539,7 +542,7 @@ class ApplePlaybackQueueFacadeTest {
             assertEquals(2, transport.parameters.size, "The first retry waits the whole minute")
             scheduler.advanceTimeBy(1)
             scheduler.runCurrent()
-            assertEquals(4, transport.parameters.size, "The refused play and the new one, in that order")
+            assertEquals(4, transport.parameters.size, "The new play and then the refused one")
             assertEquals(1, client.deliveryReport().submittedPlaysDelivered)
             scheduler.advanceTimeBy(5 * 60_000 - 1)
             scheduler.runCurrent()
