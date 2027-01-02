@@ -14,6 +14,8 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
     let onActivate: () -> Void
     /// iPhone and iPad: a touch only marks the row, and its play button plays it.
     var entryID: DulcetQueueEntryID? = nil
+    /// DJ mode: the song above runs into this one, for so many seconds.
+    var together: TimeInterval? = nil
     @ViewBuilder let menuActions: () -> MenuActions
     @ViewBuilder let editingActions: () -> EditingActions
     /// Up Next's grabber, at the trailing edge where the system player's queue has it.
@@ -74,6 +76,14 @@ struct DulcetPlayerQueueRow<MenuActions: View, EditingActions: View>: View {
             } else {
                 HStack(spacing: DulcetSpacing.sm) {
                     DulcetPlayerQueueArtwork(artwork: track.artwork, size: Self.compactArtworkSize)
+                        .overlay(alignment: .top) {
+                            if let together {
+                                DulcetDJJoint(together: together)
+                                    .offset(y: DulcetDJJoint.above(rowInset: DulcetUpNextList.rowVerticalInset))
+                                    .transition(.scale(scale: 0.4).combined(with: .opacity))
+                            }
+                        }
+                        .animation(.snappy, value: together)
                     activation
                     if !isEditing {
 #if os(iOS)
