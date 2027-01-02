@@ -76,9 +76,6 @@ public object StationLook {
     /** Whether [station] shows one of its artists, or a cover, in its own color. Older servers name none. */
     public fun hasPicture(station: AndroidRadioStation): Boolean = station.kind != "artist" && !station.artworkKey.isNullOrBlank()
 
-    /** A mark beside the name: whose station or what kind it is, or where there is no picture. */
-    public fun showsGlyph(station: AndroidRadioStation): Boolean = station.kind in marked || station.artworkKey.isNullOrBlank()
-
     /** Behind the name on such a picture. */
     public fun pictureShade(station: AndroidRadioStation): Brush =
         Brush.verticalGradient(.5f to Color.Transparent, 1f to Color.hsv((hue(station.kind, station.title) + .04f) % 1f * 360, .88f, .24f).copy(alpha = .8f))
@@ -105,7 +102,6 @@ public object StationLook {
         return Bitmap.createBitmap(pixels, source.width, source.height, Bitmap.Config.ARGB_8888).asImageBitmap()
     }
 
-    private val marked = setOf("you", "discovery", "unheard", "rest")
     private const val MIDDLE = 135f
 
     /** From 0 to 1, from teal over blue, violet and red to orange: yellow and green make a face look ill. A name keeps its color on every device, so this draws the same number as the Apple apps. */

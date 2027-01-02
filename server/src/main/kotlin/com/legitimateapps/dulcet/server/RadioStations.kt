@@ -730,8 +730,9 @@ class RadioStations(private val ctx: ServerContext, private val zone: ZoneId = Z
         listener.ranked.firstOrNull()?.let(library.artists::get)?.let { top ->
             val beside = similar(library, top, answer(library, top.id)).keys.sumOf { library.artists.getValue(it).songs.size }
             if (listener.ranked.sumOf { library.artists.getValue(it).songs.size } + beside >= MIN_SONGS) {
-                // Not the face of `top`: that one stands right below, on the artist's own station.
-                val best = listener.liked.entries.sortedWith(compareByDescending<Map.Entry<Song, Double>> { it.value }.thenBy { it.key.pick.id }).firstOrNull()?.key
+                // Not the face of `top`: that one stands right below, on the artist's own station. Nor the album of Keep Going beside it.
+                val begun = listener.startedAlbums.maxByOrNull { it.value }?.key
+                val best = listener.liked.entries.filter { it.key.pick.albumId != begun }.sortedWith(compareByDescending<Map.Entry<Song, Double>> { it.value }.thenBy { it.key.pick.id }).firstOrNull()?.key
                 add(Tile("you", "Your Station", "you", best?.let { "al-${it.pick.albumId}" } ?: cover(top)))
             }
         }

@@ -2621,15 +2621,20 @@ struct DulcetLargePageTitle: ViewModifier {
 
 #if os(iOS)
     /// An iPad's bar shows an opened page's name small and centred whatever is asked of it, so the
-    /// page draws the name itself (``DulcetLibraryLineRow``).
-    static var standsInPage: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    /// page draws the name itself (``DulcetLibraryLineRow``). So does an iPhone's page whose name is too long for
+    /// the bar, which would cut it off: "Because You Play Cha…".
+    @MainActor static func standsInPage(_ title: String) -> Bool {
+        guard UIDevice.current.userInterfaceIdiom != .pad else { return true }
+        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .largeTitle).pointSize, weight: .bold)
+        return (title as NSString).size(withAttributes: [.font: font]).width > UIScreen.main.bounds.width - 2 * DulcetSpacing.md
+    }
 #endif
 
     @ViewBuilder func body(content: Content) -> some View {
 #if os(iOS)
         if page == nil {
             content.dulcetNavigationTitle(title)
-        } else if !Self.standsInPage {
+        } else if !Self.standsInPage(title) {
             content.dulcetNavigationTitle(title).toolbarTitleDisplayMode(.large)
         } else if isNamedInside {
             content
