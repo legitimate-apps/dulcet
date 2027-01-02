@@ -164,6 +164,13 @@ class OfflineLibraryProof(private val context: Context, private val probe: Dispo
         }
     }
 
+    /** The app opens its account beside the screen and goes on with the next frame, and a test rule draws one only when asked. */
+    private fun await(what: String, timeoutMillis: Long = 60_000, condition: () -> Boolean) =
+        com.legitimateapps.dulcet.emulator.await(what, timeoutMillis) {
+            DesignTourShots.awaitComposeIdle?.invoke()
+            condition()
+        }
+
     private fun localFile(plan: com.legitimateapps.dulcet.core.LocalPlaybackPlan): File =
         File(context.noBackupFilesDir, "downloads").listFiles().orEmpty()
             .single { it.isFile && it.name.startsWith(plan.downloadId.value + ".") && !it.name.endsWith(".partial") }
