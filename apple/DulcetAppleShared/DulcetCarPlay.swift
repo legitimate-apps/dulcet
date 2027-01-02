@@ -776,8 +776,7 @@ private final class DulcetCarPlayList: DulcetCarPlayPage {
         let chosen = category.flatMap { DulcetListOrders(category: $0, offered: offered).chosen(session.libraryDepth.sorts[$0])?.name }
         named = model.query == .genres || (chosen != nil && (own == nil ? window?.listOrder ?? "title" : chosen) == "title")
         // The rows are still in the order before the one just chosen.
-        let awaitsOrder = own == nil && session.isOnline && window?.freshness.isConnectionFailure != true
-            && chosen != nil && window?.listOrder.map { $0 != chosen } == true
+        let awaitsOrder = own == nil && session.isOnline && window?.awaits(order: chosen) == true
         let next = Shown(items: page, header: window?.header, first: first, more: more, order: chosen, awaitsOrder: awaitsOrder)
         guard next != shown else { return }
         shown = next
