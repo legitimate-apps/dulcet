@@ -2391,7 +2391,8 @@ public final class DulcetAVPlayerEngine: DulcetApplePlaybackEngine, @unchecked S
     /// Where in the file the song that shows is at `time`; nil for a part of it the file doesn't have.
     private func place(at time: TimeInterval) -> TimeInterval? {
         guard let entrance = current?.plan.entrance else { return time }
-        if change != nil { return time >= entrance.exitAt ? time - entrance.exitAt : nil }
+        // While a change is heard, the rest of the song before it is only in that song's own file.
+        if change != nil { return (entrance.exitAt ..< entrance.exitAt + entrance.takesOver).contains(time) ? time - entrance.exitAt : nil }
         return time - entrance.offset >= entrance.takesOver ? time - entrance.offset : nil
     }
 

@@ -3229,6 +3229,8 @@ final class DulcetCorePlaybackController: DulcetPlaybackControlling, DulcetQueue
             resumePositionMilliseconds: max(0, position), shouldAutoPlay: routePlaybackWanted)
         guard transition.errorKind == nil, let directive = transition.startDirective else { publish(transition); return true }
         preloadLog.append("mix-left")
+        // The core would go on from the last place that was heard.
+        restoredStart = (directive.attemptId, max(0, position))
         execute(.stop(commandID: commandID("leave-mix")))
         start(directive, allowsUnavailableServerProbe: true,
               continuingAtBoundary: progressingSessions.contains(session.playbackSessionId))

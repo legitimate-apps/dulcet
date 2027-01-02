@@ -71,7 +71,7 @@ struct DulcetDJJoint: View {
             Circle().frame(width: disc, height: disc)
             Circle().frame(width: disc, height: disc)
         }
-        .foregroundStyle(.primary)
+        .foregroundStyle(.primary) // dulcet-contrast-waiver: decorative-artwork-overlay
         .opacity(0.6)
         .animation(.snappy, value: together)
         .accessibilityHidden(true)
