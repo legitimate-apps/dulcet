@@ -17,7 +17,8 @@ internal data class DjRequest(val songs: List<String>, val keep: Int, val show: 
 
 internal class Dj(private val ctx: ServerContext) {
     val files = DjFiles(ctx.config)
-    private data class Client(val user: String, val name: String)
+    /** One player: two of one person's devices name the same app, and each has its own song playing. */
+    private data class Client(val user: String, val name: String, val playing: String?)
     private class Row(val user: String, val request: DjRequest, var seen: Long) {
         val id = UUID.randomUUID().toString().replace("-", "")
         var claimed: Long? = null
@@ -49,7 +50,7 @@ internal class Dj(private val ctx: ServerContext) {
     }
 
     fun changes(user: String, name: String, request: DjRequest): JsonObject {
-        val client = Client(user, name)
+        val client = Client(user, name, request.songs.firstOrNull())
         val (worker, answer) = ctx.db.read {
             synchronized(rows) {
                 val at = now()

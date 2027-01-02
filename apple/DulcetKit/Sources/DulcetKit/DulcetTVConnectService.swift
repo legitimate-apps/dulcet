@@ -129,11 +129,12 @@ private struct TVServices: View {
 
     private func connectRow(_ service: String, repair: DulcetStreamingConnection? = nil) -> some View {
         let kind = services.kinds[service]
+        let isShared = services.connections.contains { $0.service == service }
         return Button {
             last = .service(service)
             services.connect(service)
         } label: {
-            serviceLabel(service, detail: repair?.detail ?? kind?.needs, needsApp: kind?.needsApp == true,
+            serviceLabel(service, detail: repair?.detail ?? (isShared ? DulcetStrings.streamingOwnAccount : kind?.needs), needsApp: kind?.needsApp == true,
                          status: repair == nil ? nil : DulcetStrings.streamingSignInAgain)
         }
         .focused($focused, equals: .service(service))

@@ -37,7 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 @Composable
 public fun StreamingConnection.details(): List<String> {
     val credit = sharedBy?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.streaming_shared_by, it) }
-    val help = if (!working && !own && credit == null) stringResource(R.string.streaming_ask_sharer) else null
+    val help = if (own || credit != null) null else stringResource(if (working) R.string.streaming_shared else R.string.streaming_ask_sharer)
     return listOfNotNull(label, account, credit, help).filter { it.isNotBlank() }.distinct()
 }
 
