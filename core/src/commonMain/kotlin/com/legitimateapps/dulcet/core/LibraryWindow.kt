@@ -424,8 +424,14 @@ internal abstract class ReaderHandle(
         reader.checkConfined()
         if (!forCar || retired || covered == value) return
         covered = value
-        if (covered) leaveScreen() else reader.show(this)
+        if (covered) leaveScreen() else {
+            uncovered()
+            reader.show(this)
+        }
     }
+
+    /** About to be shown again. What was chosen meanwhile never reached this screen. */
+    protected open fun uncovered() = Unit
 
     override fun close() {
         reader.checkConfined()
@@ -962,6 +968,10 @@ internal class ListWindow(
             }
             else -> LibrarySongsOrder(LibrarySongsOrder.SERVER, choosable = false, whole = false)
         }
+    }
+
+    override fun uncovered() {
+        if (query is LibraryQuery.Songs || query == LibraryQuery.AllAlbums) followChoice()
     }
 
     override fun orderChanged() {
